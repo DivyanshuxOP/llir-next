@@ -1729,30 +1729,35 @@ impl Compiler {
                 }
             }
             let mut srv_body = String::new();
-            srv_body.push_str("    llir_req_arena_enter();\n");
             if sw.is_tls {
                 srv_body.push_str(&format!(
-                    "    if (!llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); llir_req_arena_leave(); llir_scratch_reset(); return; }}\n",
+                    "    if (!llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); return; }}\n",
                     sw.id
                 ));
             }
-            srv_body.push_str("    int llir_v_last = -1;\n");
-            srv_body.push_str("    int llir_v_client = llir_req_sock;\n");
-            srv_body.push_str("    LlirHttpRequest* llir_curr_req = llir_sock_read_req(llir_req_sock);\n");
-            srv_body.push_str("    (void)llir_v_last; (void)llir_v_client;\n");
-            srv_body.push_str("    llir_tls_set_req(llir_curr_req, llir_req_sock);\n");
-            srv_body.push_str("    int llir_handled = 0;\n");
+            srv_body.push_str("    LlirConnBuf llir_cbuf = {0};\n");
+            srv_body.push_str("    for (int llir_ka_iter = 0; llir_ka_iter < 64; llir_ka_iter++) {\n");
+            srv_body.push_str("        llir_req_arena_enter();\n");
+            srv_body.push_str("        int llir_v_last = -1;\n");
+            srv_body.push_str("        int llir_v_client = llir_req_sock;\n");
+            srv_body.push_str("        LlirHttpRequest* llir_curr_req = llir_sock_read_req_ka(llir_req_sock, &llir_cbuf);\n");
+            srv_body.push_str("        (void)llir_v_last; (void)llir_v_client;\n");
+            srv_body.push_str("        if (!llir_curr_req) { llir_req_arena_leave(); llir_scratch_reset(); break; }\n");
+            srv_body.push_str("        int llir_keep = (llir_curr_req->valid && llir_cbuf.keep_alive && llir_ka_iter < 63) ? 1 : 0;\n");
+            srv_body.push_str("        llir_tls_set_keep_alive(llir_keep);\n");
+            srv_body.push_str("        llir_tls_set_req(llir_curr_req, llir_req_sock);\n");
+            srv_body.push_str("        int llir_handled = 0;\n");
 
             let mut sorted_srv_locals: Vec<String> = srv_locals.keys().cloned().collect();
             sorted_srv_locals.sort();
             for vname in &sorted_srv_locals {
                 if vname != "last" && vname != "client" && !main_locals.contains_key(vname) {
-                    srv_body.push_str(&Self::emit_local_decl(vname, srv_locals[vname], 4));
+                    srv_body.push_str(&Self::emit_local_decl(vname, srv_locals[vname], 8));
                 }
             }
 
             let done_lbl = format!("llir_req_done_{}", sw.id);
-            srv_body.push_str("    if (llir_curr_req && llir_curr_req->valid) {\n");
+            srv_body.push_str("        if (llir_curr_req->valid) {\n");
             let mut srv_thread_idx = 0usize;
             let mut srv_cb_idx = 0usize;
             let mut srv_nested_idx = sw.id;
@@ -1773,21 +1778,26 @@ impl Compiler {
                     fn_ret_type: Some(ValType::Void),
                 };
                 for item in &sw.body {
-                    srv_body.push_str(&Self::lower_stmt(item, &mut ctx, 8, 0)?);
+                    srv_body.push_str(&Self::lower_stmt(item, &mut ctx, 12, 0)?);
                 }
             }
-            srv_body.push_str("    } else {\n");
-            srv_body.push_str("        llir_sock_resp(llir_req_sock, 400, \"text/plain\", \"Bad Request\");\n");
-            srv_body.push_str("        llir_handled = 1;\n");
+            srv_body.push_str("        } else {\n");
+            srv_body.push_str("            llir_tls_set_keep_alive(0);\n");
+            srv_body.push_str("            llir_sock_resp(llir_req_sock, 400, \"text/plain\", \"Bad Request\");\n");
+            srv_body.push_str("            llir_handled = 1;\n");
+            srv_body.push_str("            llir_keep = 0;\n");
+            srv_body.push_str("        }\n");
+            srv_body.push_str(&format!("        {}:;\n", done_lbl));
+            srv_body.push_str("        if (!llir_handled && llir_tls_get_sock() >= 0) {\n");
+            srv_body.push_str("            llir_sock_resp(llir_tls_get_sock(), 404, \"application/json\", \"{\\\"error\\\":\\\"not found\\\"}\");\n");
+            srv_body.push_str("        }\n");
+            srv_body.push_str("        llir_req_arena_leave();\n");
+            srv_body.push_str("        llir_scratch_reset();\n");
+            srv_body.push_str("        if (!llir_keep || llir_tls_get_sock() < 0) break;\n");
             srv_body.push_str("    }\n");
-            srv_body.push_str(&format!("    {}:;\n", done_lbl));
-            srv_body.push_str("    if (!llir_handled && llir_tls_get_sock() >= 0) {\n");
-            srv_body.push_str("        llir_sock_resp(llir_tls_get_sock(), 404, \"application/json\", \"{\\\"error\\\":\\\"not found\\\"}\");\n");
-            srv_body.push_str("    }\n");
+            srv_body.push_str("    llir_tls_set_keep_alive(0);\n");
             srv_body.push_str("    if (llir_tls_get_sock() >= 0) llir_sock_close(llir_tls_get_sock());\n");
             srv_body.push_str("    llir_tls_set_req(NULL, -1);\n");
-            srv_body.push_str("    llir_req_arena_leave();\n");
-            srv_body.push_str("    llir_scratch_reset();\n");
 
             top_level.push_str(&format!(
                 "static void llir_serve_worker_{}(int llir_req_sock) {{\n{}}}\n\n",

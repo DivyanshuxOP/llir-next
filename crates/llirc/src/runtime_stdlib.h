@@ -1601,6 +1601,7 @@ LLIR_FN char* llir_scratch_strdup(const char* s) {
 LLIR_GLOBAL _Thread_local char g_llir_err_buf[256] = {0};
 LLIR_GLOBAL _Thread_local LlirHttpRequest* g_llir_tls_req = NULL;
 LLIR_GLOBAL _Thread_local int g_llir_tls_sock = -1;
+LLIR_GLOBAL _Thread_local int g_llir_tls_keep_alive = 0;
 LLIR_GLOBAL _Thread_local int g_llir_tls_http_status = 0;
 LLIR_GLOBAL _Thread_local int g_llir_tls_sql_last_id = 0;
 LLIR_GLOBAL _Thread_local int g_llir_tls_sql_changes = 0;
@@ -1651,6 +1652,17 @@ LLIR_FN void llir_tls_set_req(LlirHttpRequest* req, int client_sock) {
 
 LLIR_FN LlirHttpRequest* llir_tls_get_req(void) {
     return g_llir_tls_req;
+}
+
+LLIR_FN void llir_tls_set_keep_alive(int ka) {
+    g_llir_tls_keep_alive = ka ? 1 : 0;
+}
+
+LLIR_FN void llir_sec_log(const char* tag, const char* detail) {
+    const char* en = getenv("LLIR_SECURITY_LOG");
+    if (en && en[0] == '1') {
+        fprintf(stderr, "[llir-sec:%s] %s\n", tag ? tag : "warn", detail ? detail : "");
+    }
 }
 
 LLIR_FN int llir_tls_get_sock(void) {
@@ -3294,17 +3306,20 @@ LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* bo
         llir_sock_close(s);
         return;
     }
+    int ka = g_llir_tls_keep_alive;
     int n = snprintf(
         resp, hcap,
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-        status, reason, ct, blen, b
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
+        status, reason, ct, blen, ka ? "keep-alive" : "close", b
     );
     if (n > 0) {
         llir_sock_write(s, resp);
     }
-    llir_sock_close(s);
-    if (s == g_llir_tls_sock) {
-        g_llir_tls_sock = -1;
+    if (!ka) {
+        llir_sock_close(s);
+        if (s == g_llir_tls_sock) {
+            g_llir_tls_sock = -1;
+        }
     }
 }
 
@@ -3509,7 +3524,13 @@ LLIR_FN const char* llir_sock_find_eoh(const char* buf, size_t len, size_t* out_
     return NULL;
 }
 
-LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
+typedef struct LlirConnBuf {
+    char leftover[16384];
+    size_t leftover_len;
+    int keep_alive;
+} LlirConnBuf;
+
+LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
     if (s < 0) {
         return llir_http_make_invalid();
     }
@@ -3523,22 +3544,51 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
     const char* hdr_end = NULL;
     size_t eoh_sep = 0;
 
-    while (total < MAX_HDR) {
+    if (cbuf && cbuf->leftover_len > 0) {
+        size_t copy_n = cbuf->leftover_len;
+        if (copy_n > MAX_HDR) copy_n = MAX_HDR;
+        memcpy(buf, cbuf->leftover, copy_n);
+        total = copy_n;
+        cbuf->leftover_len = 0;
+        buf[total] = '\0';
+        hdr_end = llir_sock_find_eoh(buf, total, &eoh_sep);
+    }
+
+    while (!hdr_end && total < MAX_HDR) {
         int n = llir_sock_recv_raw(s, buf + total, (int)(MAX_HDR - total));
         if (n <= 0) break;
         total += (size_t)n;
         buf[total] = '\0';
         hdr_end = llir_sock_find_eoh(buf, total, &eoh_sep);
-        if (hdr_end) break;
+    }
+    if (total == 0 && cbuf != NULL) {
+        return NULL; /* Clean EOF between keep-alive requests */
     }
     if (!hdr_end) {
+        llir_sec_log("http", "400 Bad Request: incomplete or oversized headers");
         return llir_http_make_invalid();
     }
 
     size_t hdr_bytes = (size_t)(hdr_end - buf) + eoh_sep;
     size_t cl = 0;
     int seen_cl = 0;
+    int is_http10 = 0;
+    int conn_close = 0;
+    int conn_ka = 0;
+
     const char* nl0 = (const char*)memchr(buf, '\n', (size_t)(hdr_end - buf));
+    if (nl0) {
+        size_t rl_len = (size_t)(nl0 - buf);
+        if (rl_len >= 8 && memcmp(nl0 - 8, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        } else if (rl_len >= 9 && nl0[-1] == '\r' && memcmp(nl0 - 9, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        }
+    }
+    const char* allowed_origin = getenv("LLIR_ALLOWED_ORIGIN");
+    int origin_checked = (allowed_origin == NULL || allowed_origin[0] == '\0');
+    int origin_ok = origin_checked;
+
     const char* scan = nl0 ? (nl0 + 1) : hdr_end;
     while (scan < hdr_end) {
         const char* nl = (const char*)memchr(scan, '\n', (size_t)(hdr_end - scan));
@@ -3546,20 +3596,42 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
         const char* clean_end = (line_end > scan && line_end[-1] == '\r') ? (line_end - 1) : line_end;
         size_t hlen = (size_t)(clean_end - scan);
         if (hlen >= 18 && llir_ascii_strncasecmp(scan, "Transfer-Encoding:", 18) == 0) {
+            llir_sec_log("http", "400 Bad Request: disallowed Transfer-Encoding");
             return llir_http_make_invalid();
+        }
+        if (hlen >= 11 && llir_ascii_strncasecmp(scan, "Connection:", 11) == 0) {
+            const char* cp = scan + 11;
+            while (cp < clean_end && (*cp == ' ' || *cp == '\t')) cp++;
+            size_t clen = (size_t)(clean_end - cp);
+            if (clen >= 5 && llir_ascii_strncasecmp(cp, "close", 5) == 0) {
+                conn_close = 1;
+            } else if (clen >= 10 && llir_ascii_strncasecmp(cp, "keep-alive", 10) == 0) {
+                conn_ka = 1;
+            }
+        }
+        if (!origin_checked && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
+            const char* op = scan + 7;
+            while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
+            size_t olen = (size_t)(clean_end - op);
+            size_t alen = strlen(allowed_origin);
+            origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
+            origin_checked = 1;
         }
         if (hlen >= 15 && llir_ascii_strncasecmp(scan, "Content-Length:", 15) == 0) {
             if (seen_cl) {
+                llir_sec_log("http", "400 Bad Request: duplicate Content-Length");
                 return llir_http_make_invalid();
             }
             const char* p = scan + 15;
             while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
             if (p >= clean_end || *p < '0' || *p > '9') {
+                llir_sec_log("http", "400 Bad Request: invalid Content-Length");
                 return llir_http_make_invalid();
             }
             while (p < clean_end && *p >= '0' && *p <= '9') {
                 size_t d = (size_t)(*p - '0');
                 if (cl > (MAX_BODY - d) / 10) {
+                    llir_sec_log("http", "400 Bad Request: Content-Length exceeds 256 KiB");
                     return llir_http_make_invalid();
                 }
                 cl = cl * 10 + d;
@@ -3567,12 +3639,21 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
             }
             while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
             if (p != clean_end) {
+                llir_sec_log("http", "400 Bad Request: trailing chars in Content-Length");
                 return llir_http_make_invalid();
             }
             seen_cl = 1;
         }
         if (!nl) break;
         scan = nl + 1;
+    }
+
+    if (!origin_ok) {
+        llir_sec_log("http", "400 Bad Request: Origin mismatch against LLIR_ALLOWED_ORIGIN");
+        return llir_http_make_invalid();
+    }
+    if (cbuf) {
+        cbuf->keep_alive = conn_close ? 0 : (is_http10 ? conn_ka : 1);
     }
 
     size_t want = hdr_bytes + cl;
@@ -3593,8 +3674,20 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
             total += (size_t)m;
         }
         buf[total] = '\0';
+    } else if (cbuf && total > want) {
+        size_t extra = total - want;
+        if (extra > sizeof(cbuf->leftover)) {
+            extra = sizeof(cbuf->leftover);
+        }
+        memcpy(cbuf->leftover, buf + want, extra);
+        cbuf->leftover_len = extra;
+        buf[want] = '\0';
     }
-    return llir_http_parse(buf, total);
+    return llir_http_parse(buf, want);
+}
+
+LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
+    return llir_sock_read_req_ka(s, NULL);
 }
 
 LLIR_FN void llir_win_msg(const char* title, const char* body) {

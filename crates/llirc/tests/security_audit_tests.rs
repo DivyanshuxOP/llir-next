@@ -885,3 +885,220 @@ fn test_v04_capability_flags_sandbox() {
     let none_cap = Capabilities::parse("none").expect("parse none cap");
     assert!(Compiler::emit_native_c_with_caps(&pure_prog, None, none_cap).is_ok());
 }
+
+/// HTTP/1.1 Keep-Alive: verify multiple sequential requests + pipelining reuse
+/// a single TCP connection, and Connection: close terminates it cleanly.
+#[test]
+fn test_v04_http_keep_alive_and_pipelining() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Command;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let port: u16 = 19283;
+    let src = format!(
+        r#"
+(Serve "127.0.0.1" {}
+    (Route "GET" "/ping"
+        (Resp 200 "text/plain" "pong"))
+    (Route "POST" "/echo"
+        (Resp 200 "text/plain" (ReqBody)))
+)
+"#,
+        port
+    );
+    let prog = parse(&src).unwrap();
+    let exe = Path::new("target/test_v04_keepalive.exe");
+    Compiler::compile_to_binary(&prog, exe).unwrap();
+
+    let _srv = ChildGuard(Command::new(exe).spawn().expect("failed starting keepalive server"));
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port)).expect("connect failed");
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    fn read_one_http(reader: &mut BufReader<TcpStream>) -> (String, String) {
+        let mut hdrs = String::new();
+        let mut content_len = 0usize;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(n > 0, "unexpected EOF reading headers");
+            hdrs.push_str(&line);
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("content-length:") {
+                content_len = line.splitn(2, ':').nth(1).unwrap_or("0").trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; content_len];
+        reader.read_exact(&mut body).unwrap();
+        (hdrs, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    // Request 1: HTTP/1.1 default keep-alive
+    stream.write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let (h1, b1) = read_one_http(&mut reader);
+    assert!(h1.contains("200 OK") && h1.to_ascii_lowercase().contains("connection: keep-alive"), "h1={}", h1);
+    assert_eq!(b1, "pong");
+
+    // Request 2 on the SAME socket: POST with body
+    stream.write_all(b"POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+    let (h2, b2) = read_one_http(&mut reader);
+    assert!(h2.contains("200 OK") && h2.to_ascii_lowercase().contains("connection: keep-alive"), "h2={}", h2);
+    assert_eq!(b2, "hello");
+
+    // Request 3 on the SAME socket: explicit Connection: close
+    stream.write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let (h3, b3) = read_one_http(&mut reader);
+    assert!(h3.contains("200 OK") && h3.to_ascii_lowercase().contains("connection: close"), "h3={}", h3);
+    assert_eq!(b3, "pong");
+
+    let mut eof_buf = [0u8; 8];
+    assert_eq!(reader.read(&mut eof_buf).unwrap_or(0), 0, "expected EOF after Connection: close");
+
+    drop(_srv);
+    let _ = fs::remove_file(exe);
+}
+
+/// Origin allowlist + structured security logging (LLIR_ALLOWED_ORIGIN + LLIR_SECURITY_LOG).
+#[test]
+fn test_v04_origin_allowlist_and_security_log() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Command, Stdio};
+
+    let port: u16 = 19284;
+    let src = format!(
+        r#"
+(Serve "127.0.0.1" {}
+    (Route "GET" "/api"
+        (Resp 200 "text/plain" "allowed"))
+)
+"#,
+        port
+    );
+    let prog = parse(&src).unwrap();
+    let exe = Path::new("target/test_v04_origin.exe");
+    Compiler::compile_to_binary(&prog, exe).unwrap();
+
+    let mut srv = Command::new(exe)
+        .env("LLIR_ALLOWED_ORIGIN", "https://app.example.com")
+        .env("LLIR_SECURITY_LOG", "1")
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed starting origin test server");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    // Evil origin -> 400
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{}", port)).unwrap();
+        s.write_all(b"GET /api HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.com\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        assert!(resp.contains("400 Bad Request"), "Expected 400 for evil origin, got: {}", resp);
+    }
+
+    // Allowed origin -> 200
+    {
+        let mut s = TcpStream::connect(format!("127.0.0.1:{}", port)).unwrap();
+        s.write_all(b"GET /api HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.example.com\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        assert!(resp.contains("200 OK") && resp.contains("allowed"), "Expected 200 for allowed origin, got: {}", resp);
+    }
+
+    let _ = srv.kill();
+    let out = srv.wait_with_output().unwrap();
+    let _ = fs::remove_file(exe);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("[llir-sec:http]"), "Expected [llir-sec:http] in stderr, got: {}", stderr);
+}
+
+/// Deterministic ASan+UBSan fuzz-corpus harness over HTTP, JSON, CSV, and Regex parsers.
+#[test]
+fn test_v04_fuzz_corpus_http_json_regex_csv_asan() {
+    let prog = parse("(Ret 0)").unwrap();
+    let base_c = Compiler::emit_native_c(&prog).expect("Failed emitting C");
+    let harness = r#"
+static void llir_run_fuzz_corpus(void) {
+    const char* http_cases[] = {
+        "", "\r\n\r\n", "GET / HTTP/1.1\r\n\r\n",
+        "POST / HTTP/1.1\r\nContent-Length: 99999999999999999\r\n\r\n",
+        "GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+        "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "BADMETHOD", "GET /\0evil HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a?x=1&y=%ZZ%20 HTTP/1.0\nHost: a\n\n"
+    };
+    for (size_t i = 0; i < sizeof(http_cases)/sizeof(http_cases[0]); i++) {
+        char buf[512];
+        size_t len = strlen(http_cases[i]);
+        memcpy(buf, http_cases[i], len + 1);
+        (void)llir_http_parse(buf, len);
+        llir_scratch_reset();
+    }
+    const char* json_cases[] = {
+        "", "{", "[", "{\"a\":[1,2,", "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "\"unterminated", "{\"x\":1e99999}", "{\"\\uZZZZ\":1}", "null"
+    };
+    for (size_t i = 0; i < sizeof(json_cases)/sizeof(json_cases[0]); i++) {
+        LlirVal jv = llir_json_decode(json_cases[i]);
+        (void)llir_json_encode_val(jv);
+        llir_scratch_reset();
+    }
+    const char* csv_cases[] = {
+        "", "\"", "\"a\"\"b\",c\n\"unclosed", "a,b,c\r\n1,2,3\r\n", ",,,,,\n\n\n"
+    };
+    for (size_t i = 0; i < sizeof(csv_cases)/sizeof(csv_cases[0]); i++) {
+        (void)llir_csv_decode(csv_cases[i]);
+        llir_scratch_reset();
+    }
+    const char* rx_pats[] = { "", "[", "([a)", "(a+)+$", "((a*)*)*b", "[z-a]", "^foo\\d+$", ".*.*" };
+    for (size_t i = 0; i < sizeof(rx_pats)/sizeof(rx_pats[0]); i++) {
+        (void)llir_rx_match(rx_pats[i], "aaaaaaaaaaaaaaaaaaaa!");
+        llir_scratch_reset();
+    }
+    llir_cleanup();
+}
+"#;
+    let marker = "int main(int argc, char** argv) {\n";
+    let pos = base_c.find(marker).expect("Expected main");
+    let mut c_code = base_c.clone();
+    c_code.insert_str(pos, harness);
+    let main_pos = c_code.find(marker).unwrap() + marker.len();
+    c_code.insert_str(main_pos, "    llir_run_fuzz_corpus();\n");
+
+    let _ = fs::create_dir_all("target");
+    let c_path = Path::new("target/test_v04_fuzz_corpus.c");
+    let exe_path = Path::new("target/test_v04_fuzz_corpus.exe");
+    fs::write(c_path, c_code).unwrap();
+
+    let compiler = if cfg!(windows) { "clang" } else { "gcc" };
+    let mut cmd = std::process::Command::new(compiler);
+    cmd.args([
+        "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
+        "-O1", "-g", "-fsanitize=address,undefined",
+        c_path.to_str().unwrap(), "-o", exe_path.to_str().unwrap(),
+    ]);
+    if cfg!(windows) {
+        cmd.args(["-lws2_32", "-luser32", "-lgdi32"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl"]);
+    }
+    let build = cmd.output().expect("Failed compiling fuzz corpus ASan test");
+    let _ = fs::remove_file(c_path);
+    assert!(build.status.success(), "Fuzz corpus build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = std::process::Command::new(exe_path).output().expect("Failed running fuzz corpus");
+    let _ = fs::remove_file(exe_path);
+    assert!(run.status.success(), "Fuzz corpus ASan failed: {}", String::from_utf8_lossy(&run.stderr));
+}

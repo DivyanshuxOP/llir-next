@@ -4,11 +4,13 @@ An ultra-compact, type-checked, memory-safe systems language built for LLMs and 
 Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero runtime bloat.
 
 ## Highlights
-- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`) backed by a 16-thread worker pool (256-slot queue), per-request heap arena (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
+- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`) backed by a 16-thread worker pool (256-slot queue), HTTP/1.1 `Connection: keep-alive` (up to 64 requests/conn with pipelining buffer), per-request heap arena (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
 - **Security & Sandboxing:**
   - **Capability Flags (`--cap`):** Restrict untrusted scripts at compile time (`--cap=net,sqlite,gpu,sh,fs` or `none`).
   - **SSRF Guard (`LLIR_BLOCK_PRIVATE_NET=1`):** Blocks loopback, RFC 1918, link-local (`169.254/16`), CGNAT, and private IPv6 ranges with DNS-pinning and redirect disabling.
+  - **Origin & Security Logging:** `LLIR_ALLOWED_ORIGIN=<origin>` enforces strict `Origin` matching on server requests; `LLIR_SECURITY_LOG=1` emits `[llir-sec:...]` audit logs to `stderr`.
   - **Hardened URL & WebSockets:** Strict URL validation, CSPRNG `Sec-WebSocket-Key` + SHA-1 `Sec-WebSocket-Accept` verification, and concurrent-close-safe WS handles.
+  - **Platform Backends:** Uses WinHTTP/Schannel on Windows and `libcurl`/`OpenSSL` system CA store on Linux (`gcc`/`clang` with `-ffunction-sections -fdata-sections -Wl,--gc-sections` + cached precompiled runtime).
 - **In-Process Integrations (No Subprocess Bloat):**
   - **SQLite (`?`-bound):** `dlopen("libsqlite3.so.0")` on Linux, `winsqlite3.dll` on Windows.
   - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` on Linux, `winhttp.dll` on Windows (`curl` fallback).
@@ -60,4 +62,4 @@ llirc examples/api.llir --cap=net,sqlite     # Sandbox untrusted script capabili
 ```bash
 cargo test --workspace
 ```
-Includes parser tests, codegen/e2e tests, 35 security audit tests (arena isolation, SSRF, CSPRNG WS, `--cap` sandboxing, ASan/UBSan checks), concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification.
+Includes parser tests, codegen/e2e tests, 38 security audit tests (keep-alive, Origin allowlist, arena isolation, SSRF, CSPRNG WS, `--cap` sandboxing, ASan/UBSan + fuzz-corpus checks), concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification. See `fuzz/README.md` for standalone `libFuzzer` harnesses.

@@ -166,6 +166,8 @@ extern const char* llir_err_get(void);
 extern void llir_err_clr(void);
 
 extern void llir_tls_set_req(LlirHttpRequest* req, int client_sock);
+extern void llir_tls_set_keep_alive(int ka);
+extern void llir_sec_log(const char* tag, const char* detail);
 extern LlirHttpRequest* llir_tls_get_req(void);
 extern int llir_tls_get_sock(void);
 extern const char* llir_req_method_safe(LlirHttpRequest* r);
@@ -190,8 +192,14 @@ extern void llir_tls_srv_ctx_free(void* ctx);
 extern void llir_sock_listen(int sock);
 extern int llir_sock_accept(int sock);
 extern void llir_sock_write(int s, const char* data);
+typedef struct LlirConnBuf {
+    char leftover[16384];
+    size_t leftover_len;
+    int keep_alive;
+} LlirConnBuf;
 extern void llir_sock_resp(int s, int status, const char* ctype, const char* body);
 extern LlirHttpRequest* llir_sock_read_req(int s);
+extern LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf);
 
 extern const char* llir_env_get(const char* name, const char* fallback);
 extern const char* llir_sh_exec_line(const char* cmd);
