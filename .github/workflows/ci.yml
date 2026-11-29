@@ -19,7 +19,7 @@ jobs:
         run: cargo test --workspace
       - name: Verify install.sh & strict C11 build
         run: |
-          ./install.sh
+          bash ./install.sh
           ~/.local/bin/llirc examples/gpu_compute.llir -c -o /tmp/gpu.c
           gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter /tmp/gpu.c -o /tmp/gpu -lpthread -ldl
           /tmp/gpu
@@ -29,6 +29,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          path-type: minimal
+          install: >-
+            mingw-w64-x86_64-clang
+            mingw-w64-x86_64-lld
+            mingw-w64-x86_64-compiler-rt
       - name: Check clang availability
         run: clang --version
       - name: Run workspace tests
