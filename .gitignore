@@ -10,3 +10,5 @@ kv_*.dat
 __pycache__/
 .DS_Store
 tmp/
+
+!crates/llirc/src/rt/*.c

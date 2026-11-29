@@ -1,0 +1,2756 @@
+#include "rt_prelude.h"
+
+/* =========================================================================
+ * 6. HTTP Request Parser (llir_http_parse)
+ * ========================================================================= */
+
+#ifndef LLIR_RT_EXPORT
+typedef struct LlirHttpRequest {
+    const char* method;
+    const char* path;
+    const char* body;
+    size_t body_len;
+    int valid;
+} LlirHttpRequest;
+#endif
+
+LLIR_FN int llir_ascii_strncasecmp(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)tolower((unsigned char)a[i]);
+        unsigned char cb = (unsigned char)tolower((unsigned char)b[i]);
+        if (ca != cb) {
+            return (int)ca - (int)cb;
+        }
+        if (ca == '\0') {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+LLIR_FN LlirHttpRequest* llir_http_make_invalid(void) {
+    LlirHttpRequest* req = (LlirHttpRequest*)llir_scratch_alloc(sizeof(LlirHttpRequest));
+    if (!req) {
+        return NULL;
+    }
+    req->method = "";
+    req->path = "";
+    req->body = "";
+    req->body_len = 0;
+    req->valid = 0;
+    return req;
+}
+
+#ifndef LLIR_RT_EXPORT
+typedef struct LlirHttpRequestExt {
+    LlirHttpRequest base;
+    uint32_t magic;
+    const char* query;
+    const char* headers_raw;
+    size_t headers_len;
+} LlirHttpRequestExt;
+
+#define LLIR_HTTP_EXT_MAGIC 0x4C485251U
+#endif
+
+LLIR_FN LlirHttpRequest* llir_http_parse(const char* buf, size_t len) {
+    if (!buf || len == 0) {
+        return llir_http_make_invalid();
+    }
+
+    size_t line_end = 0;
+    int found_nl = 0;
+    while (line_end < len) {
+        if (buf[line_end] == '\n') {
+            found_nl = 1;
+            break;
+        }
+        if (buf[line_end] == '\0') {
+            return llir_http_make_invalid();
+        }
+        line_end++;
+    }
+    if (!found_nl) {
+        return llir_http_make_invalid();
+    }
+    size_t line_clean_end = line_end;
+    if (line_clean_end > 0 && buf[line_clean_end - 1] == '\r') {
+        line_clean_end--;
+    }
+
+    size_t i = 0;
+    size_t m_start = 0;
+    while (i < line_clean_end && buf[i] != ' ') {
+        unsigned char c = (unsigned char)buf[i];
+        if (!isupper(c) && c != '-' && c != '_') {
+            return llir_http_make_invalid();
+        }
+        i++;
+    }
+    size_t m_len = i - m_start;
+    if (m_len == 0 || i >= line_clean_end) {
+        return llir_http_make_invalid();
+    }
+    while (i < line_clean_end && buf[i] == ' ') {
+        i++;
+    }
+
+    size_t t_start = i;
+    while (i < line_clean_end && buf[i] != ' ') {
+        i++;
+    }
+    size_t t_len = i - t_start;
+    if (t_len == 0 || buf[t_start] != '/') {
+        return llir_http_make_invalid();
+    }
+    size_t path_len = t_len;
+    for (size_t k = 0; k < t_len; k++) {
+        if (buf[t_start + k] == '?') {
+            path_len = k;
+            break;
+        }
+    }
+    if (path_len == 0) {
+        return llir_http_make_invalid();
+    }
+
+    while (i < line_clean_end && buf[i] == ' ') {
+        i++;
+    }
+
+    size_t v_len = line_clean_end - i;
+    if (v_len < 7 || memcmp(buf + i, "HTTP/", 5) != 0) {
+        return llir_http_make_invalid();
+    }
+
+    size_t hdr_pos = line_end + 1;
+    size_t body_offset = 0;
+    int found_eoh = 0;
+    int has_content_length = 0;
+    size_t content_length = 0;
+
+    while (hdr_pos < len) {
+        if (buf[hdr_pos] == '\n') {
+            body_offset = hdr_pos + 1;
+            found_eoh = 1;
+            break;
+        }
+        if (hdr_pos + 1 < len && buf[hdr_pos] == '\r' && buf[hdr_pos + 1] == '\n') {
+            body_offset = hdr_pos + 2;
+            found_eoh = 1;
+            break;
+        }
+
+        size_t h_end = hdr_pos;
+        while (h_end < len && buf[h_end] != '\n') {
+            if (buf[h_end] == '\0') {
+                return llir_http_make_invalid();
+            }
+            h_end++;
+        }
+        if (h_end >= len) {
+            return llir_http_make_invalid();
+        }
+        size_t h_clean_end = h_end;
+        if (h_clean_end > hdr_pos && buf[h_clean_end - 1] == '\r') {
+            h_clean_end--;
+        }
+
+        size_t h_len = h_clean_end - hdr_pos;
+        if (h_len == 0 || memchr(buf + hdr_pos, '\r', h_len) != NULL || memchr(buf + hdr_pos, ':', h_len) == NULL) {
+            return llir_http_make_invalid();
+        }
+        if (h_len >= 18 && llir_ascii_strncasecmp(buf + hdr_pos, "Transfer-Encoding:", 18) == 0) {
+            /* Disallow Transfer-Encoding to prevent CL.TE / TE.CL HTTP request smuggling */
+            return llir_http_make_invalid();
+        }
+        if (h_len >= 15 && llir_ascii_strncasecmp(buf + hdr_pos, "Content-Length:", 15) == 0) {
+            if (has_content_length) {
+                /* Reject duplicate Content-Length headers to prevent CL.CL smuggling */
+                return llir_http_make_invalid();
+            }
+            size_t p = hdr_pos + 15;
+            while (p < h_clean_end && (buf[p] == ' ' || buf[p] == '\t')) {
+                p++;
+            }
+            if (p >= h_clean_end || buf[p] < '0' || buf[p] > '9') {
+                return llir_http_make_invalid();
+            }
+            size_t cl = 0;
+            while (p < h_clean_end && buf[p] >= '0' && buf[p] <= '9') {
+                size_t d = (size_t)(buf[p] - '0');
+                if (cl > (SIZE_MAX - d) / 10) {
+                    return llir_http_make_invalid();
+                }
+                cl = cl * 10 + d;
+                p++;
+            }
+            while (p < h_clean_end && (buf[p] == ' ' || buf[p] == '\t')) {
+                p++;
+            }
+            if (p != h_clean_end) {
+                return llir_http_make_invalid();
+            }
+            has_content_length = 1;
+            content_length = cl;
+        }
+
+        hdr_pos = h_end + 1;
+    }
+
+    if (!found_eoh) {
+        return llir_http_make_invalid();
+    }
+
+    size_t remaining = (body_offset <= len) ? (len - body_offset) : 0;
+    if (has_content_length && content_length > remaining) {
+        return llir_http_make_invalid();
+    }
+    size_t actual_body_len = has_content_length ? content_length : remaining;
+
+    LlirHttpRequestExt* ext = (LlirHttpRequestExt*)llir_scratch_alloc(sizeof(LlirHttpRequestExt));
+    if (!ext) {
+        return NULL;
+    }
+
+    size_t q_len = (path_len < t_len && buf[t_start + path_len] == '?')
+        ? (t_len - path_len - 1)
+        : 0;
+    size_t hdr_block_start = line_end + 1;
+    size_t hdr_block_len = (body_offset >= hdr_block_start) ? (body_offset - hdr_block_start) : 0;
+
+    char* method_str = (char*)llir_scratch_alloc(m_len + 1);
+    char* path_str = (char*)llir_scratch_alloc(path_len + 1);
+    char* query_str = (char*)llir_scratch_alloc(q_len + 1);
+    char* hdr_str = (char*)llir_scratch_alloc(hdr_block_len + 1);
+    char* body_str = (char*)llir_scratch_alloc(actual_body_len + 1);
+    if (!method_str || !path_str || !query_str || !hdr_str || !body_str) {
+        return llir_http_make_invalid();
+    }
+
+    memcpy(method_str, buf + m_start, m_len);
+    method_str[m_len] = '\0';
+
+    memcpy(path_str, buf + t_start, path_len);
+    path_str[path_len] = '\0';
+
+    if (q_len > 0) {
+        memcpy(query_str, buf + t_start + path_len + 1, q_len);
+    }
+    query_str[q_len] = '\0';
+
+    if (hdr_block_len > 0) {
+        memcpy(hdr_str, buf + hdr_block_start, hdr_block_len);
+    }
+    hdr_str[hdr_block_len] = '\0';
+
+    if (actual_body_len > 0) {
+        memcpy(body_str, buf + body_offset, actual_body_len);
+    }
+    body_str[actual_body_len] = '\0';
+
+    ext->base.method = method_str;
+    ext->base.path = path_str;
+    ext->base.body = body_str;
+    ext->base.body_len = actual_body_len;
+    ext->base.valid = 1;
+    ext->magic = LLIR_HTTP_EXT_MAGIC;
+    ext->query = query_str;
+    ext->headers_raw = hdr_str;
+    ext->headers_len = hdr_block_len;
+    return &ext->base;
+}
+
+
+#ifdef LLIR_OS_RUNTIME
+LLIR_FN void llir_s3_load_sym(llir_s3_lib_t lib, const char* name, void* dst, size_t sz) {
+#ifdef _WIN32
+    FARPROC p = GetProcAddress(lib, name);
+    memcpy(dst, &p, sz);
+#else
+    void* p = dlsym(lib, name);
+    memcpy(dst, &p, sz);
+#endif
+}
+
+LLIR_GLOBAL volatile sig_atomic_t g_llir_stop = 0;
+
+static void llir_sig_handler(int sig) {
+    (void)sig;
+    g_llir_stop = 1;
+}
+
+LLIR_FN void llir_install_sig_handlers(void) {
+    signal(SIGINT, llir_sig_handler);
+#ifdef SIGTERM
+    signal(SIGTERM, llir_sig_handler);
+#endif
+}
+
+typedef struct LlirUrlParts {
+    int is_tls;
+    int port;
+    char host[256];
+    char path[1024];
+} LlirUrlParts;
+
+LLIR_FN int llir_parse_url(const char* url, LlirUrlParts* out) {
+    if (!url || !out) return 0;
+    memset(out, 0, sizeof(*out));
+    const char* p = url;
+    if (llir_ascii_strncasecmp(p, "https://", 8) == 0 || llir_ascii_strncasecmp(p, "wss://", 6) == 0) {
+        out->is_tls = 1;
+        out->port = 443;
+        p = strchr(p, '/') + 2;
+    } else if (llir_ascii_strncasecmp(p, "http://", 7) == 0 || llir_ascii_strncasecmp(p, "ws://", 5) == 0) {
+        out->is_tls = 0;
+        out->port = 80;
+        p = strchr(p, '/') + 2;
+    } else {
+        return 0;
+    }
+    const char* slash = strchr(p, '/');
+    const char* qm = strchr(p, '?');
+    const char* frag = strchr(p, '#');
+    const char* host_end = slash;
+    if (qm && (!host_end || qm < host_end)) host_end = qm;
+    if (frag && (!host_end || frag < host_end)) host_end = frag;
+    if (!host_end) host_end = p + strlen(p);
+
+    for (const char* c = p; c < host_end; c++) {
+        if (*c == '@') return 0; /* Reject userinfo authority confusion */
+    }
+
+    const char* hstart = p;
+    const char* hstop = host_end;
+    const char* colon = NULL;
+    if (*p == '[') {
+        const char* rb = (const char*)memchr(p + 1, ']', (size_t)(host_end - p - 1));
+        if (!rb) return 0;
+        hstart = p + 1;
+        hstop = rb;
+        if (rb + 1 < host_end) {
+            if (rb[1] != ':') return 0;
+            colon = rb + 1;
+        }
+    } else {
+        for (const char* c = p; c < host_end; c++) {
+            if (*c == ':') { colon = c; hstop = c; break; }
+        }
+    }
+    size_t hlen = (size_t)(hstop - hstart);
+    if (hlen == 0 || hlen >= sizeof(out->host)) return 0;
+    memcpy(out->host, hstart, hlen);
+    out->host[hlen] = '\0';
+    if (colon) {
+        if (colon + 1 >= host_end) return 0;
+        long pt = 0;
+        for (const char* d = colon + 1; d < host_end; d++) {
+            if (*d < '0' || *d > '9') return 0;
+            pt = pt * 10 + (*d - '0');
+            if (pt > 65535) return 0;
+        }
+        if (pt <= 0) return 0;
+        out->port = (int)pt;
+    }
+    if (*host_end == '/') {
+        snprintf(out->path, sizeof(out->path), "%s", host_end);
+    } else if (*host_end == '?') {
+        snprintf(out->path, sizeof(out->path), "/%s", host_end);
+    } else {
+        snprintf(out->path, sizeof(out->path), "/");
+    }
+    return 1;
+}
+
+LLIR_FN int llir_private_net_blocked(void) {
+#ifdef LLIR_BLOCK_PRIVATE_NET
+    return 1;
+#else
+    const char* v = getenv("LLIR_BLOCK_PRIVATE_NET");
+    return (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+#endif
+}
+
+LLIR_FN int llir_ipv4_is_private(uint32_t ip_be) {
+    uint32_t ip = ntohl(ip_be);
+    uint8_t b0 = (uint8_t)((ip >> 24) & 0xFFu);
+    uint8_t b1 = (uint8_t)((ip >> 16) & 0xFFu);
+    uint8_t b2 = (uint8_t)((ip >> 8) & 0xFFu);
+    if (b0 == 0) return 1;                                /* 0.0.0.0/8 */
+    if (b0 == 10) return 1;                               /* 10.0.0.0/8 */
+    if (b0 == 100 && b1 >= 64 && b1 <= 127) return 1;     /* 100.64.0.0/10 CGNAT */
+    if (b0 == 127) return 1;                              /* 127.0.0.0/8 loopback */
+    if (b0 == 169 && b1 == 254) return 1;                 /* 169.254.0.0/16 link-local / cloud metadata */
+    if (b0 == 172 && b1 >= 16 && b1 <= 31) return 1;      /* 172.16.0.0/12 */
+    if (b0 == 192 && b1 == 0 && b2 == 0) return 1;        /* 192.0.0.0/24 */
+    if (b0 == 192 && b1 == 0 && b2 == 2) return 1;        /* TEST-NET-1 */
+    if (b0 == 192 && b1 == 168) return 1;                 /* 192.168.0.0/16 */
+    if (b0 == 198 && (b1 == 18 || b1 == 19)) return 1;    /* 198.18.0.0/15 */
+    if (b0 >= 224) return 1;                              /* multicast / reserved / broadcast */
+    return 0;
+}
+
+LLIR_FN int llir_sockaddr_is_private(const struct sockaddr* sa) {
+    if (!sa) return 1;
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in* in4 = (const struct sockaddr_in*)sa;
+        return llir_ipv4_is_private(in4->sin_addr.s_addr);
+    }
+    if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6* in6 = (const struct sockaddr_in6*)sa;
+        const uint8_t* a = (const uint8_t*)in6->sin6_addr.s6_addr;
+        static const uint8_t zeros16[16] = {0};
+        if (memcmp(a, zeros16, 16) == 0) return 1; /* :: */
+        static const uint8_t loop16[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+        if (memcmp(a, loop16, 16) == 0) return 1;  /* ::1 */
+        if ((a[0] & 0xFEu) == 0xFCu) return 1;     /* fc00::/7 ULA */
+        if (a[0] == 0xFEu && (a[1] & 0xC0u) == 0x80u) return 1; /* fe80::/10 link-local */
+        if (a[0] == 0xFFu) return 1;               /* ff00::/8 multicast */
+        static const uint8_t v4map[12] = {0,0,0,0,0,0,0,0,0,0,0xFF,0xFF};
+        if (memcmp(a, v4map, 12) == 0) {
+            uint32_t v4_be;
+            memcpy(&v4_be, a + 12, 4);
+            return llir_ipv4_is_private(v4_be);
+        }
+        return 0;
+    }
+    return 1;
+}
+
+LLIR_FN int llir_resolve_validate_host(const char* host, int port, int block_private, char* ip_buf, size_t ip_cap) {
+    if (!host || host[0] == '\0') return 0;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", port);
+    if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) {
+        return 0;
+    }
+    int found = 0;
+    for (struct addrinfo* cur = res; cur != NULL; cur = cur->ai_next) {
+        if (cur->ai_family != AF_INET && cur->ai_family != AF_INET6) continue;
+        if (block_private && llir_sockaddr_is_private(cur->ai_addr)) {
+            freeaddrinfo(res);
+            return 0;
+        }
+        if (!found && ip_buf && ip_cap > 0) {
+            const void* src = (cur->ai_family == AF_INET)
+                ? (const void*)&((const struct sockaddr_in*)cur->ai_addr)->sin_addr
+                : (const void*)&((const struct sockaddr_in6*)cur->ai_addr)->sin6_addr;
+            if (inet_ntop(cur->ai_family, (void*)src, ip_buf, (
+#ifdef _WIN32
+                socklen_t
+#else
+                socklen_t
+#endif
+            )ip_cap) != NULL) {
+                found = 1;
+            }
+        } else if (!found) {
+            found = 1;
+        }
+    }
+    freeaddrinfo(res);
+    return found;
+}
+
+LLIR_FN void llir_net_init(void) {
+#ifdef _WIN32
+    static int inited = 0;
+    if (!inited) {
+        WSADATA llir_wsa;
+        WSAStartup(MAKEWORD(2, 2), &llir_wsa);
+        atexit((void (*)(void))WSACleanup);
+        inited = 1;
+    }
+#endif
+}
+
+LLIR_FN void llir_sleep(int ms) {
+    if (ms <= 0) {
+        return;
+    }
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+LLIR_FN void llir_sock_close(int s) {
+    if (s < 0) {
+        return;
+    }
+    if (s == g_llir_tls_sock && g_llir_tls_srv_ssl && g_llir_tls_srv_free) {
+        g_llir_tls_srv_free(g_llir_tls_srv_ssl);
+        g_llir_tls_srv_ssl = NULL;
+    }
+#ifdef _WIN32
+    shutdown((SOCKET)s, SD_SEND);
+    closesocket((SOCKET)s);
+#else
+    shutdown(s, SHUT_WR);
+    close(s);
+#endif
+}
+
+LLIR_FN int llir_sock_create(void) {
+    llir_net_init();
+    return (int)socket(AF_INET, SOCK_STREAM, 0);
+}
+
+LLIR_FN void llir_sock_bind(int sock, const char* ip, int port) {
+    if (sock < 0 || !ip || port < 0 || port > 65535) {
+        return;
+    }
+    int opt = 1;
+#ifdef _WIN32
+    setsockopt((SOCKET)sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+#else
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, ip, &addr.sin_addr) == 1) {
+        if (bind((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+            fprintf(stderr, "LLIR bind failed\n");
+        }
+    }
+}
+
+LLIR_FN int llir_sock_serve_bind(const char* ip, int port) {
+    int s = llir_sock_create();
+    if (s < 0) {
+        llir_set_err("socket create failed");
+        return -1;
+    }
+    int opt = 1;
+#ifdef _WIN32
+    DWORD rto = 5000;
+    setsockopt((SOCKET)s, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+    setsockopt((SOCKET)s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rto, sizeof(rto));
+#else
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    const char* bind_ip = (ip && ip[0] != '\0') ? ip : "0.0.0.0";
+    if (inet_pton(AF_INET, bind_ip, &addr.sin_addr) != 1 ||
+        bind((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )s, (struct sockaddr*)&addr, sizeof(addr)) < 0 ||
+        listen((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )s, 128) < 0) {
+        llir_set_err("bind/listen failed");
+        llir_sock_close(s);
+        return -1;
+    }
+    return s;
+}
+
+LLIR_FN void llir_sock_listen(int sock) {
+    if (sock >= 0) {
+        if (listen((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )sock, 128) < 0) {
+            fprintf(stderr, "LLIR listen failed\n");
+        }
+    }
+}
+
+LLIR_FN int llir_sock_accept(int sock) {
+    if (sock < 0) {
+        return -1;
+    }
+    return (int)accept((
+#ifdef _WIN32
+        SOCKET
+#else
+        int
+#endif
+    )sock, NULL, NULL);
+}
+
+LLIR_FN int llir_sock_recv_raw(int s, char* buf, int cap) {
+    if (s == g_llir_tls_sock && g_llir_tls_srv_ssl && g_llir_tls_srv_read) {
+        return g_llir_tls_srv_read(g_llir_tls_srv_ssl, buf, cap);
+    }
+    return (int)recv((
+#ifdef _WIN32
+        SOCKET
+#else
+        int
+#endif
+    )s, buf, cap, 0);
+}
+
+LLIR_FN void llir_sock_write(int s, const char* data) {
+    if (s < 0 || !data) {
+        return;
+    }
+    size_t total = strlen(data);
+    size_t sent = 0;
+    int is_tls = (s == g_llir_tls_sock && g_llir_tls_srv_ssl && g_llir_tls_srv_write);
+    while (sent < total) {
+        int chunk = (total - sent > 65536) ? 65536 : (int)(total - sent);
+        int n = is_tls
+            ? g_llir_tls_srv_write(g_llir_tls_srv_ssl, data + sent, chunk)
+            : (int)send((
+#ifdef _WIN32
+                SOCKET
+#else
+                int
+#endif
+            )s, data + sent, chunk, 0);
+        if (n <= 0) {
+            break;
+        }
+        sent += (size_t)n;
+    }
+}
+
+LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* body) {
+    if (s < 0) {
+        return;
+    }
+    const char* b = body ? body : "";
+    const char* ct = (ctype && ctype[0] != '\0') ? ctype : "text/plain";
+    for (const char* q = ct; *q; q++) {
+        if (*q == '\r' || *q == '\n') {
+            ct = "text/plain";
+            break;
+        }
+    }
+    const char* reason = (status == 200) ? "OK" :
+                         (status == 201) ? "Created" :
+                         (status == 400) ? "Bad Request" :
+                         (status == 401) ? "Unauthorized" :
+                         (status == 404) ? "Not Found" : "Internal Server Error";
+    size_t blen = strlen(b);
+    size_t ctlen = strlen(ct);
+    if (blen > SIZE_MAX - ctlen - 256) {
+        llir_sock_close(s);
+        return;
+    }
+    size_t hcap = blen + ctlen + 256;
+    char sbuf[1024];
+    char* resp = (hcap <= sizeof(sbuf)) ? sbuf : (char*)llir_scratch_alloc(hcap);
+    if (!resp) {
+        llir_sock_close(s);
+        return;
+    }
+    int ka = g_llir_tls_keep_alive;
+    int n = snprintf(
+        resp, hcap,
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
+        status, reason, ct, blen, ka ? "keep-alive" : "close", b
+    );
+    if (n > 0) {
+        llir_sock_write(s, resp);
+    }
+    if (!ka) {
+        llir_sock_close(s);
+        if (s == g_llir_tls_sock) {
+            g_llir_tls_sock = -1;
+        }
+    }
+}
+
+typedef void (*LlirServeWorker)(int client_sock);
+
+#define LLIR_SERVE_POOL_THREADS 16
+#define LLIR_SERVE_QUEUE_CAP 256
+
+typedef struct LlirServePool {
+    int socks[LLIR_SERVE_QUEUE_CAP];
+    int head;
+    int tail;
+    int count;
+    int stop;
+    LlirServeWorker worker;
+#ifdef _WIN32
+    CRITICAL_SECTION mu;
+    CONDITION_VARIABLE cv_nonempty;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t cv_nonempty;
+#endif
+} LlirServePool;
+
+#ifdef _WIN32
+static DWORD WINAPI llir_serve_pool_win_worker(LPVOID p) {
+    LlirServePool* pool = (LlirServePool*)p;
+    for (;;) {
+        EnterCriticalSection(&pool->mu);
+        while (pool->count == 0 && !pool->stop) {
+            SleepConditionVariableCS(&pool->cv_nonempty, &pool->mu, INFINITE);
+        }
+        if (pool->count == 0 && pool->stop) {
+            LeaveCriticalSection(&pool->mu);
+            break;
+        }
+        int csock = pool->socks[pool->head];
+        pool->head = (pool->head + 1) % LLIR_SERVE_QUEUE_CAP;
+        pool->count--;
+        LeaveCriticalSection(&pool->mu);
+
+        pool->worker(csock);
+        llir_req_arena_leave();
+        llir_scratch_reset();
+    }
+    llir_scratch_thread_cleanup();
+    return 0;
+}
+#else
+static void* llir_serve_pool_posix_worker(void* p) {
+    LlirServePool* pool = (LlirServePool*)p;
+    for (;;) {
+        pthread_mutex_lock(&pool->mu);
+        while (pool->count == 0 && !pool->stop) {
+            pthread_cond_wait(&pool->cv_nonempty, &pool->mu);
+        }
+        if (pool->count == 0 && pool->stop) {
+            pthread_mutex_unlock(&pool->mu);
+            break;
+        }
+        int csock = pool->socks[pool->head];
+        pool->head = (pool->head + 1) % LLIR_SERVE_QUEUE_CAP;
+        pool->count--;
+        pthread_mutex_unlock(&pool->mu);
+
+        pool->worker(csock);
+        llir_req_arena_leave();
+        llir_scratch_reset();
+    }
+    llir_scratch_thread_cleanup();
+    return NULL;
+}
+#endif
+
+LLIR_FN void llir_sock_serve_run(int listen_sock, LlirServeWorker worker) {
+    if (listen_sock < 0 || !worker) return;
+    llir_install_sig_handlers();
+    g_llir_stop = 0;
+
+    LlirServePool pool;
+    memset(&pool, 0, sizeof(pool));
+    pool.worker = worker;
+#ifdef _WIN32
+    InitializeCriticalSection(&pool.mu);
+    InitializeConditionVariable(&pool.cv_nonempty);
+    HANDLE threads[LLIR_SERVE_POOL_THREADS];
+    int spawned = 0;
+    for (int i = 0; i < LLIR_SERVE_POOL_THREADS; i++) {
+        HANDLE h = CreateThread(NULL, 0, llir_serve_pool_win_worker, &pool, 0, NULL);
+        if (h) threads[spawned++] = h;
+    }
+#else
+    pthread_mutex_init(&pool.mu, NULL);
+    pthread_cond_init(&pool.cv_nonempty, NULL);
+    pthread_t threads[LLIR_SERVE_POOL_THREADS];
+    int spawned = 0;
+    for (int i = 0; i < LLIR_SERVE_POOL_THREADS; i++) {
+        if (pthread_create(&threads[spawned], NULL, llir_serve_pool_posix_worker, &pool) == 0) {
+            spawned++;
+        }
+    }
+#endif
+
+    while (!g_llir_stop) {
+#ifdef _WIN32
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET((SOCKET)listen_sock, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 200000;
+        int ready = select(listen_sock + 1, &rfds, NULL, NULL, &tv);
+#else
+        struct pollfd pfd;
+        pfd.fd = listen_sock;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int ready = poll(&pfd, 1, 200);
+#endif
+        if (ready <= 0) continue;
+
+        int csock = llir_sock_accept(listen_sock);
+        if (csock < 0) continue;
+
+#ifdef _WIN32
+        DWORD rto = 5000;
+        setsockopt((SOCKET)csock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rto, sizeof(rto));
+#else
+        struct timeval ctv;
+        ctv.tv_sec = 5;
+        ctv.tv_usec = 0;
+        setsockopt(csock, SOL_SOCKET, SO_RCVTIMEO, &ctv, sizeof(ctv));
+#endif
+
+        int queued = 0;
+        if (spawned > 0) {
+#ifdef _WIN32
+            EnterCriticalSection(&pool.mu);
+            if (pool.count < LLIR_SERVE_QUEUE_CAP) {
+                pool.socks[pool.tail] = csock;
+                pool.tail = (pool.tail + 1) % LLIR_SERVE_QUEUE_CAP;
+                pool.count++;
+                queued = 1;
+                WakeConditionVariable(&pool.cv_nonempty);
+            }
+            LeaveCriticalSection(&pool.mu);
+#else
+            pthread_mutex_lock(&pool.mu);
+            if (pool.count < LLIR_SERVE_QUEUE_CAP) {
+                pool.socks[pool.tail] = csock;
+                pool.tail = (pool.tail + 1) % LLIR_SERVE_QUEUE_CAP;
+                pool.count++;
+                queued = 1;
+                pthread_cond_signal(&pool.cv_nonempty);
+            }
+            pthread_mutex_unlock(&pool.mu);
+#endif
+        }
+        if (!queued) {
+            /* Backpressure: execute inline if pool unavailable or queue saturated */
+            worker(csock);
+            llir_req_arena_leave();
+            llir_scratch_reset();
+        }
+    }
+
+#ifdef _WIN32
+    EnterCriticalSection(&pool.mu);
+    pool.stop = 1;
+    WakeAllConditionVariable(&pool.cv_nonempty);
+    LeaveCriticalSection(&pool.mu);
+    if (spawned > 0) {
+        WaitForMultipleObjects((DWORD)spawned, threads, TRUE, 3000);
+        for (int i = 0; i < spawned; i++) CloseHandle(threads[i]);
+    }
+    DeleteCriticalSection(&pool.mu);
+#else
+    pthread_mutex_lock(&pool.mu);
+    pool.stop = 1;
+    pthread_cond_broadcast(&pool.cv_nonempty);
+    pthread_mutex_unlock(&pool.mu);
+    for (int i = 0; i < spawned; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    pthread_mutex_destroy(&pool.mu);
+    pthread_cond_destroy(&pool.cv_nonempty);
+#endif
+    llir_sock_close(listen_sock);
+}
+
+LLIR_FN const char* llir_sock_find_eoh(const char* buf, size_t len, size_t* out_sep) {
+    for (size_t i = 0; i < len; i++) {
+        if (i + 3 < len && buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            *out_sep = 4;
+            return buf + i;
+        }
+        if (i + 1 < len && buf[i] == '\n' && buf[i + 1] == '\n') {
+            *out_sep = 2;
+            return buf + i;
+        }
+    }
+    return NULL;
+}
+
+#ifndef LLIR_RT_EXPORT
+typedef struct LlirConnBuf {
+    char leftover[16384];
+    size_t leftover_len;
+    int keep_alive;
+} LlirConnBuf;
+#endif
+
+LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
+    if (s < 0) {
+        return llir_http_make_invalid();
+    }
+    const size_t MAX_HDR = 16384;
+    const size_t MAX_BODY = 262144;
+    char* buf = (char*)llir_scratch_alloc(MAX_HDR + 1);
+    if (!buf) {
+        return llir_http_make_invalid();
+    }
+    size_t total = 0;
+    const char* hdr_end = NULL;
+    size_t eoh_sep = 0;
+
+    if (cbuf && cbuf->leftover_len > 0) {
+        size_t copy_n = cbuf->leftover_len;
+        if (copy_n > MAX_HDR) copy_n = MAX_HDR;
+        memcpy(buf, cbuf->leftover, copy_n);
+        total = copy_n;
+        cbuf->leftover_len = 0;
+        buf[total] = '\0';
+        hdr_end = llir_sock_find_eoh(buf, total, &eoh_sep);
+    }
+
+    while (!hdr_end && total < MAX_HDR) {
+        int n = llir_sock_recv_raw(s, buf + total, (int)(MAX_HDR - total));
+        if (n <= 0) break;
+        total += (size_t)n;
+        buf[total] = '\0';
+        hdr_end = llir_sock_find_eoh(buf, total, &eoh_sep);
+    }
+    if (total == 0 && cbuf != NULL) {
+        return NULL; /* Clean EOF between keep-alive requests */
+    }
+    if (!hdr_end) {
+        llir_sec_log("http", "400 Bad Request: incomplete or oversized headers");
+        return llir_http_make_invalid();
+    }
+
+    size_t hdr_bytes = (size_t)(hdr_end - buf) + eoh_sep;
+    size_t cl = 0;
+    int seen_cl = 0;
+    int is_http10 = 0;
+    int conn_close = 0;
+    int conn_ka = 0;
+
+    const char* nl0 = (const char*)memchr(buf, '\n', (size_t)(hdr_end - buf));
+    if (nl0) {
+        size_t rl_len = (size_t)(nl0 - buf);
+        if (rl_len >= 8 && memcmp(nl0 - 8, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        } else if (rl_len >= 9 && nl0[-1] == '\r' && memcmp(nl0 - 9, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        }
+    }
+    const char* allowed_origin = getenv("LLIR_ALLOWED_ORIGIN");
+    int origin_checked = (allowed_origin == NULL || allowed_origin[0] == '\0');
+    int origin_ok = origin_checked;
+
+    const char* scan = nl0 ? (nl0 + 1) : hdr_end;
+    while (scan < hdr_end) {
+        const char* nl = (const char*)memchr(scan, '\n', (size_t)(hdr_end - scan));
+        const char* line_end = nl ? nl : hdr_end;
+        const char* clean_end = (line_end > scan && line_end[-1] == '\r') ? (line_end - 1) : line_end;
+        size_t hlen = (size_t)(clean_end - scan);
+        if (hlen >= 18 && llir_ascii_strncasecmp(scan, "Transfer-Encoding:", 18) == 0) {
+            llir_sec_log("http", "400 Bad Request: disallowed Transfer-Encoding");
+            return llir_http_make_invalid();
+        }
+        if (hlen >= 11 && llir_ascii_strncasecmp(scan, "Connection:", 11) == 0) {
+            const char* cp = scan + 11;
+            while (cp < clean_end && (*cp == ' ' || *cp == '\t')) cp++;
+            size_t clen = (size_t)(clean_end - cp);
+            if (clen >= 5 && llir_ascii_strncasecmp(cp, "close", 5) == 0) {
+                conn_close = 1;
+            } else if (clen >= 10 && llir_ascii_strncasecmp(cp, "keep-alive", 10) == 0) {
+                conn_ka = 1;
+            }
+        }
+        if (!origin_checked && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
+            const char* op = scan + 7;
+            while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
+            size_t olen = (size_t)(clean_end - op);
+            size_t alen = strlen(allowed_origin);
+            origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
+            origin_checked = 1;
+        }
+        if (hlen >= 15 && llir_ascii_strncasecmp(scan, "Content-Length:", 15) == 0) {
+            if (seen_cl) {
+                llir_sec_log("http", "400 Bad Request: duplicate Content-Length");
+                return llir_http_make_invalid();
+            }
+            const char* p = scan + 15;
+            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
+            if (p >= clean_end || *p < '0' || *p > '9') {
+                llir_sec_log("http", "400 Bad Request: invalid Content-Length");
+                return llir_http_make_invalid();
+            }
+            while (p < clean_end && *p >= '0' && *p <= '9') {
+                size_t d = (size_t)(*p - '0');
+                if (cl > (MAX_BODY - d) / 10) {
+                    llir_sec_log("http", "400 Bad Request: Content-Length exceeds 256 KiB");
+                    return llir_http_make_invalid();
+                }
+                cl = cl * 10 + d;
+                p++;
+            }
+            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
+            if (p != clean_end) {
+                llir_sec_log("http", "400 Bad Request: trailing chars in Content-Length");
+                return llir_http_make_invalid();
+            }
+            seen_cl = 1;
+        }
+        if (!nl) break;
+        scan = nl + 1;
+    }
+
+    if (!origin_ok) {
+        llir_sec_log("http", "400 Bad Request: Origin mismatch against LLIR_ALLOWED_ORIGIN");
+        return llir_http_make_invalid();
+    }
+    if (cbuf) {
+        cbuf->keep_alive = conn_close ? 0 : (is_http10 ? conn_ka : 1);
+    }
+
+    size_t want = hdr_bytes + cl;
+    if (want > total) {
+        if (want > MAX_HDR) {
+            char* big = (char*)llir_scratch_alloc(want + 1);
+            if (!big) {
+                return llir_http_make_invalid();
+            }
+            memcpy(big, buf, total);
+            buf = big;
+        }
+        while (total < want) {
+            int m = llir_sock_recv_raw(s, buf + total, (int)(want - total));
+            if (m <= 0) {
+                return llir_http_make_invalid();
+            }
+            total += (size_t)m;
+        }
+        buf[total] = '\0';
+    } else if (cbuf && total > want) {
+        size_t extra = total - want;
+        if (extra > sizeof(cbuf->leftover)) {
+            extra = sizeof(cbuf->leftover);
+        }
+        memcpy(cbuf->leftover, buf + want, extra);
+        cbuf->leftover_len = extra;
+        buf[want] = '\0';
+    }
+    return llir_http_parse(buf, want);
+}
+
+LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
+    return llir_sock_read_req_ka(s, NULL);
+}
+
+LLIR_FN void llir_win_msg(const char* title, const char* body) {
+#ifdef _WIN32
+    MessageBoxA(NULL, body ? body : "", title ? title : "", MB_OK | MB_ICONINFORMATION);
+#else
+    printf("[%s] %s\n", title ? title : "", body ? body : "");
+#endif
+}
+
+LLIR_FN void llir_win_create(const char* title, int width, int height) {
+#ifdef _WIN32
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = GetModuleHandle(NULL);
+    wc.lpszClassName = "LLIR_WinClass";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    RegisterClassA(&wc);
+    HWND hwnd = CreateWindowExA(
+        0, "LLIR_WinClass", title ? title : "LLIR",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+        NULL, NULL, wc.hInstance, NULL
+    );
+    if (hwnd != NULL) {
+        MSG msg;
+        while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+#else
+    printf("[Native Window: %s (%dx%d)]\n", title ? title : "", width, height);
+#endif
+}
+
+#ifdef _WIN32
+LLIR_FN void llir_win32_append_arg(char** buf, size_t* len, size_t* cap, const char* arg) {
+    size_t alen = strlen(arg);
+    size_t needed = *len + alen * 2 + 5;
+    if (needed > *cap) {
+        size_t ncap = needed * 2;
+        char* nb = (char*)llir_realloc(*buf, ncap);
+        if (!nb) return;
+        *buf = nb;
+        *cap = ncap;
+    }
+    if (*len > 0) {
+        (*buf)[(*len)++] = ' ';
+    }
+    (*buf)[(*len)++] = '"';
+    for (size_t i = 0; i < alen; i++) {
+        size_t bs = 0;
+        while (i < alen && arg[i] == '\\') {
+            bs++;
+            i++;
+        }
+        if (i == alen) {
+            for (size_t k = 0; k < bs * 2; k++) (*buf)[(*len)++] = '\\';
+            break;
+        } else if (arg[i] == '"') {
+            for (size_t k = 0; k < bs * 2 + 1; k++) (*buf)[(*len)++] = '\\';
+            (*buf)[(*len)++] = '"';
+        } else {
+            for (size_t k = 0; k < bs; k++) (*buf)[(*len)++] = '\\';
+            (*buf)[(*len)++] = arg[i];
+        }
+    }
+    (*buf)[(*len)++] = '"';
+    (*buf)[*len] = '\0';
+}
+#endif
+
+LLIR_FN const char* llir_exec_argv_status(const char* const* argv, int* out_code) {
+    if (out_code) *out_code = -1;
+    if (!argv || !argv[0]) return "";
+#ifdef _WIN32
+    size_t cap = 512;
+    size_t len = 0;
+    char* cmdline = (char*)llir_alloc(cap);
+    if (!cmdline) return "";
+    for (size_t i = 0; argv[i] != NULL; i++) {
+        llir_win32_append_arg(&cmdline, &len, &cap, argv[i]);
+    }
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    HANDLE hRead = NULL, hWrite = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        llir_free(cmdline);
+        return "";
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.dwFlags |= STARTF_USESTDHANDLES;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    BOOL ok = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(hWrite);
+    llir_free(cmdline);
+    if (!ok) {
+        CloseHandle(hRead);
+        return "";
+    }
+    size_t out_cap = 4096;
+    size_t out_len = 0;
+    const size_t max_out = 16U * 1024U * 1024U;
+    char* out_buf = (char*)llir_alloc(out_cap);
+    if (out_buf) {
+        for (;;) {
+            if (out_len + 1 >= out_cap) {
+                if (out_cap >= max_out) break;
+                size_t ncap = (out_cap <= max_out / 2) ? (out_cap * 2) : (max_out + 1);
+                char* nb = (char*)llir_realloc(out_buf, ncap);
+                if (!nb) break;
+                out_buf = nb;
+                out_cap = ncap;
+            }
+            DWORD bytes_read = 0;
+            if (!ReadFile(hRead, out_buf + out_len, (DWORD)(out_cap - out_len - 1), &bytes_read, NULL) || bytes_read == 0) {
+                break;
+            }
+            out_len += (size_t)bytes_read;
+        }
+        out_buf[out_len] = '\0';
+    }
+    CloseHandle(hRead);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 0;
+    if (GetExitCodeProcess(pi.hProcess, &exit_code) && out_code) {
+        *out_code = (int)exit_code;
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return out_buf ? out_buf : "";
+#else
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return "";
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return "";
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        execvp(argv[0], (char* const*)argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    size_t out_cap = 4096;
+    size_t out_len = 0;
+    const size_t max_out = 16U * 1024U * 1024U;
+    char* out_buf = (char*)llir_alloc(out_cap);
+    if (out_buf) {
+        for (;;) {
+            if (out_len + 1 >= out_cap) {
+                if (out_cap >= max_out) break;
+                size_t ncap = (out_cap <= max_out / 2) ? (out_cap * 2) : (max_out + 1);
+                char* nb = (char*)llir_realloc(out_buf, ncap);
+                if (!nb) break;
+                out_buf = nb;
+                out_cap = ncap;
+            }
+            ssize_t nr = read(pipefd[0], out_buf + out_len, out_cap - out_len - 1);
+            if (nr <= 0) break;
+            out_len += (size_t)nr;
+        }
+        out_buf[out_len] = '\0';
+    }
+    close(pipefd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (out_code) {
+        if (WIFEXITED(status)) *out_code = WEXITSTATUS(status);
+        else *out_code = -1;
+    }
+    return out_buf ? out_buf : "";
+#endif
+}
+
+LLIR_FN const char* llir_exec_argv(const char* const* argv) {
+    return llir_exec_argv_status(argv, NULL);
+}
+
+LLIR_FN const char* llir_env_get(const char* name, const char* fallback) {
+    if (!name || name[0] == '\0') return fallback ? fallback : "";
+    const char* v = getenv(name);
+    if (!v) return fallback ? fallback : "";
+    return v;
+}
+
+LLIR_FN const char* llir_sh_exec_line(const char* cmd) {
+    if (!cmd || cmd[0] == '\0') return "";
+    const char* argv[65];
+    int argc = 0;
+    const char* p = cmd;
+    while (*p && argc < 64) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (!*p) break;
+        char quote = 0;
+        if (*p == '"' || *p == '\'') quote = *p++;
+        const char* st = p;
+        if (quote) {
+            while (*p && *p != quote) p++;
+        } else {
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+        }
+        size_t len = (size_t)(p - st);
+        char* arg = (char*)llir_scratch_alloc(len + 1);
+        if (!arg) break;
+        if (len > 0) memcpy(arg, st, len);
+        arg[len] = '\0';
+        argv[argc++] = arg;
+        if (quote && *p == quote) p++;
+    }
+    argv[argc] = NULL;
+    if (argc == 0) return "";
+    int code = 0;
+    const char* out = llir_exec_argv_status(argv, &code);
+    if (code != 0) llir_set_err("command failed");
+    return out;
+}
+
+LLIR_FN const char* llir_sh_exec_argv(int argc, const char* const* argv) {
+    if (argc <= 0 || !argv) return "";
+    int code = 0;
+    const char* out = llir_exec_argv_status(argv, &code);
+    if (code != 0) llir_set_err("command failed");
+    return out;
+}
+
+LLIR_FN int llir_hdr_is_safe(const char* s) {
+    if (!s) return 0;
+    for (const char* p = s; *p; p++) {
+        if (*p == '\r' || *p == '\n' || *p == '\0') return 0;
+    }
+    return 1;
+}
+
+#ifndef _WIN32
+typedef void LLIR_CURL;
+typedef struct llir_curl_slist llir_curl_slist;
+typedef LLIR_CURL* (*llir_curl_init_fn)(void);
+typedef void (*llir_curl_cleanup_fn)(LLIR_CURL*);
+typedef int (*llir_curl_setopt_fn)(LLIR_CURL*, int, ...);
+typedef int (*llir_curl_perform_fn)(LLIR_CURL*);
+typedef int (*llir_curl_getinfo_fn)(LLIR_CURL*, int, ...);
+typedef llir_curl_slist* (*llir_curl_slist_append_fn)(llir_curl_slist*, const char*);
+typedef void (*llir_curl_slist_free_fn)(llir_curl_slist*);
+
+typedef struct LlirCurlApi {
+    int loaded;
+    int ok;
+    llir_curl_init_fn easy_init;
+    llir_curl_cleanup_fn easy_cleanup;
+    llir_curl_setopt_fn easy_setopt;
+    llir_curl_perform_fn easy_perform;
+    llir_curl_getinfo_fn easy_getinfo;
+    llir_curl_slist_append_fn slist_append;
+    llir_curl_slist_free_fn slist_free_all;
+} LlirCurlApi;
+
+LLIR_GLOBAL LlirCurlApi g_llir_curl = {0};
+
+LLIR_FN int llir_curl_ensure(void) {
+    if (g_llir_curl.loaded) return g_llir_curl.ok;
+    g_llir_curl.loaded = 1;
+    void* lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl-gnutls.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) return 0;
+    llir_s3_load_sym(lib, "curl_easy_init", &g_llir_curl.easy_init, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_easy_cleanup", &g_llir_curl.easy_cleanup, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_easy_setopt", &g_llir_curl.easy_setopt, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_easy_perform", &g_llir_curl.easy_perform, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_easy_getinfo", &g_llir_curl.easy_getinfo, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_slist_append", &g_llir_curl.slist_append, sizeof(void*));
+    llir_s3_load_sym(lib, "curl_slist_free_all", &g_llir_curl.slist_free_all, sizeof(void*));
+    g_llir_curl.ok = (g_llir_curl.easy_init && g_llir_curl.easy_cleanup &&
+                      g_llir_curl.easy_setopt && g_llir_curl.easy_perform &&
+                      g_llir_curl.easy_getinfo) ? 1 : 0;
+    return g_llir_curl.ok;
+}
+
+static size_t llir_curl_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    if (size > 0 && nmemb > SIZE_MAX / size) return 0;
+    size_t total = size * nmemb;
+    LlirSB* sb = (LlirSB*)userdata;
+    if (!sb) return 0;
+    const size_t max_body = 16U * 1024U * 1024U;
+    if (total > max_body || sb->len > max_body - total) {
+        return 0;
+    }
+    if (ptr && total > 0) llir_sb_append_n(sb, ptr, total);
+    return total;
+}
+
+LLIR_FN const char* llir_http_inproc(
+    const char* method, const char* url, const char* body,
+    const char** hdrs, int nhdrs, int* handled
+) {
+    *handled = 0;
+    if (!llir_curl_ensure()) return "";
+    LLIR_CURL* c = g_llir_curl.easy_init();
+    if (!c) return "";
+    *handled = 1;
+
+    LlirSB sb;
+    llir_sb_init(&sb);
+    llir_curl_slist* list = NULL;
+    llir_curl_slist* resolve_list = NULL;
+    for (int i = 0; i < nhdrs && g_llir_curl.slist_append; i++) {
+        list = g_llir_curl.slist_append(list, hdrs[i]);
+    }
+    int block_priv = llir_private_net_blocked();
+    if (block_priv) {
+        LlirUrlParts up;
+        char pin_ip[128] = {0};
+        if (!llir_parse_url(url, &up) || !llir_resolve_validate_host(up.host, up.port, 1, pin_ip, sizeof(pin_ip))) {
+            if (list && g_llir_curl.slist_free_all) g_llir_curl.slist_free_all(list);
+            g_llir_curl.easy_cleanup(c);
+            llir_set_err("private network target blocked");
+            return "";
+        }
+        if (g_llir_curl.slist_append && pin_ip[0] != '\0') {
+            char rspec[512];
+            snprintf(rspec, sizeof(rspec), "%s:%d:%s", up.host, up.port, pin_ip);
+            resolve_list = g_llir_curl.slist_append(NULL, rspec);
+            if (resolve_list) g_llir_curl.easy_setopt(c, 10203 /*CURLOPT_RESOLVE*/, resolve_list);
+        }
+    }
+    g_llir_curl.easy_setopt(c, 10002 /*URL*/, url);
+    g_llir_curl.easy_setopt(c, 10036 /*CUSTOMREQUEST*/, method);
+    g_llir_curl.easy_setopt(c, 13 /*TIMEOUT*/, 30L);
+    g_llir_curl.easy_setopt(c, 52 /*FOLLOWLOCATION*/, block_priv ? 0L : 1L);
+    g_llir_curl.easy_setopt(c, 68 /*MAXREDIRS*/, block_priv ? 0L : 10L);
+    g_llir_curl.easy_setopt(c, 181 /*CURLOPT_PROTOCOLS*/, 3L /*HTTP|HTTPS*/);
+    g_llir_curl.easy_setopt(c, 182 /*CURLOPT_REDIR_PROTOCOLS*/, 3L /*HTTP|HTTPS*/);
+    g_llir_curl.easy_setopt(c, 99 /*NOSIGNAL*/, 1L);
+    g_llir_curl.easy_setopt(c, 20011 /*WRITEFUNCTION*/, llir_curl_write_cb);
+    g_llir_curl.easy_setopt(c, 10001 /*WRITEDATA*/, &sb);
+    if (list) g_llir_curl.easy_setopt(c, 10023 /*HTTPHEADER*/, list);
+    if (body && body[0] != '\0') {
+        size_t blen = strlen(body);
+        g_llir_curl.easy_setopt(c, 10015 /*POSTFIELDS*/, body);
+        g_llir_curl.easy_setopt(c, 60 /*POSTFIELDSIZE*/, (long)blen);
+    }
+
+    int rc = g_llir_curl.easy_perform(c);
+    long status = 0;
+    if (rc == 0) {
+        g_llir_curl.easy_getinfo(c, 0x200002 /*CURLINFO_RESPONSE_CODE*/, &status);
+        g_llir_tls_http_status = (int)status;
+    } else {
+        llir_set_err("http request failed");
+    }
+    if (list && g_llir_curl.slist_free_all) g_llir_curl.slist_free_all(list);
+    if (resolve_list && g_llir_curl.slist_free_all) g_llir_curl.slist_free_all(resolve_list);
+    g_llir_curl.easy_cleanup(c);
+    return llir_sb_finish_scratch(&sb);
+}
+#else
+typedef void* LLIR_HINTERNET;
+typedef LLIR_HINTERNET (WINAPI *llir_wh_open_fn)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
+typedef LLIR_HINTERNET (WINAPI *llir_wh_connect_fn)(LLIR_HINTERNET, LPCWSTR, unsigned short, DWORD);
+typedef LLIR_HINTERNET (WINAPI *llir_wh_openreq_fn)(LLIR_HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR*, DWORD);
+typedef BOOL (WINAPI *llir_wh_addhdr_fn)(LLIR_HINTERNET, LPCWSTR, DWORD, DWORD);
+typedef BOOL (WINAPI *llir_wh_send_fn)(LLIR_HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
+typedef BOOL (WINAPI *llir_wh_recv_fn)(LLIR_HINTERNET, LPVOID);
+typedef BOOL (WINAPI *llir_wh_qhdr_fn)(LLIR_HINTERNET, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
+typedef BOOL (WINAPI *llir_wh_qavail_fn)(LLIR_HINTERNET, LPDWORD);
+typedef BOOL (WINAPI *llir_wh_read_fn)(LLIR_HINTERNET, LPVOID, DWORD, LPDWORD);
+typedef BOOL (WINAPI *llir_wh_close_fn)(LLIR_HINTERNET);
+typedef BOOL (WINAPI *llir_wh_timeout_fn)(LLIR_HINTERNET, int, int, int, int);
+typedef BOOL (WINAPI *llir_wh_setopt_fn)(LLIR_HINTERNET, DWORD, LPVOID, DWORD);
+
+typedef struct LlirWinHttpApi {
+    int loaded;
+    int ok;
+    llir_wh_open_fn open;
+    llir_wh_connect_fn connect;
+    llir_wh_openreq_fn open_req;
+    llir_wh_addhdr_fn add_hdr;
+    llir_wh_send_fn send_req;
+    llir_wh_recv_fn recv_resp;
+    llir_wh_qhdr_fn query_hdrs;
+    llir_wh_qavail_fn query_avail;
+    llir_wh_read_fn read_data;
+    llir_wh_close_fn close_h;
+    llir_wh_timeout_fn set_to;
+    llir_wh_setopt_fn set_opt;
+} LlirWinHttpApi;
+
+LLIR_GLOBAL LlirWinHttpApi g_llir_wh = {0};
+
+LLIR_FN int llir_winhttp_ensure(void) {
+    if (g_llir_wh.loaded) return g_llir_wh.ok;
+    g_llir_wh.loaded = 1;
+    HMODULE lib = LoadLibraryA("winhttp.dll");
+    if (!lib) return 0;
+    llir_s3_load_sym(lib, "WinHttpOpen", &g_llir_wh.open, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpConnect", &g_llir_wh.connect, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpOpenRequest", &g_llir_wh.open_req, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpAddRequestHeaders", &g_llir_wh.add_hdr, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpSendRequest", &g_llir_wh.send_req, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpReceiveResponse", &g_llir_wh.recv_resp, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpQueryHeaders", &g_llir_wh.query_hdrs, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpQueryDataAvailable", &g_llir_wh.query_avail, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpReadData", &g_llir_wh.read_data, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpCloseHandle", &g_llir_wh.close_h, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpSetTimeouts", &g_llir_wh.set_to, sizeof(void*));
+    llir_s3_load_sym(lib, "WinHttpSetOption", &g_llir_wh.set_opt, sizeof(void*));
+    g_llir_wh.ok = (g_llir_wh.open && g_llir_wh.connect && g_llir_wh.open_req &&
+                    g_llir_wh.send_req && g_llir_wh.recv_resp && g_llir_wh.query_hdrs &&
+                    g_llir_wh.query_avail && g_llir_wh.read_data && g_llir_wh.close_h) ? 1 : 0;
+    return g_llir_wh.ok;
+}
+
+LLIR_FN const char* llir_http_inproc(
+    const char* method, const char* url, const char* body,
+    const char** hdrs, int nhdrs, int* handled
+) {
+    *handled = 0;
+    LlirUrlParts up;
+    if (!llir_parse_url(url, &up) || !llir_winhttp_ensure()) return "";
+    *handled = 1;
+
+    WCHAR whost[256], wpath[1024], wmeth[32];
+    if (MultiByteToWideChar(CP_UTF8, 0, up.host, -1, whost, 256) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, 0, up.path, -1, wpath, 1024) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, 0, method, -1, wmeth, 32) <= 0) {
+        llir_set_err("http url/method encoding error");
+        return "";
+    }
+    LLIR_HINTERNET sess = g_llir_wh.open(L"llir/0.2", 0, NULL, NULL, 0);
+    if (!sess) { llir_set_err("WinHttpOpen failed"); return ""; }
+    if (g_llir_wh.set_to) g_llir_wh.set_to(sess, 5000, 10000, 30000, 30000);
+    LLIR_HINTERNET conn = g_llir_wh.connect(sess, whost, (unsigned short)up.port, 0);
+    if (!conn) { g_llir_wh.close_h(sess); llir_set_err("WinHttpConnect failed"); return ""; }
+    LLIR_HINTERNET req = g_llir_wh.open_req(
+        conn, wmeth, wpath, NULL, NULL, NULL, up.is_tls ? 0x00800000u : 0u
+    );
+    if (!req) {
+        g_llir_wh.close_h(conn);
+        g_llir_wh.close_h(sess);
+        llir_set_err("WinHttpOpenRequest failed");
+        return "";
+    }
+    if (llir_private_net_blocked() && g_llir_wh.set_opt) {
+        DWORD never_redir = 0u; /* WINHTTP_OPTION_REDIRECT_POLICY_NEVER */
+        g_llir_wh.set_opt(req, 88u /* WINHTTP_OPTION_REDIRECT_POLICY */, &never_redir, sizeof(never_redir));
+    }
+    if (g_llir_wh.add_hdr) {
+        for (int i = 0; i < nhdrs; i++) {
+            WCHAR wh[512];
+            if (MultiByteToWideChar(CP_UTF8, 0, hdrs[i], -1, wh, 512) > 0) {
+                g_llir_wh.add_hdr(req, wh, (DWORD)-1L, 0x20000000u);
+            }
+        }
+    }
+    DWORD blen = (body && body[0] != '\0') ? (DWORD)strlen(body) : 0;
+    BOOL ok = g_llir_wh.send_req(req, NULL, 0, (LPVOID)(blen ? body : NULL), blen, blen, 0);
+    if (ok) ok = g_llir_wh.recv_resp(req, NULL);
+    LlirSB sb;
+    llir_sb_init(&sb);
+    const size_t max_body = 16U * 1024U * 1024U;
+    if (ok) {
+        DWORD st = 0, st_sz = sizeof(st);
+        if (g_llir_wh.query_hdrs(req, 0x20000013u, NULL, &st, &st_sz, NULL)) {
+            g_llir_tls_http_status = (int)st;
+        }
+        DWORD avail = 0;
+        while (sb.len < max_body && g_llir_wh.query_avail(req, &avail) && avail > 0) {
+            if (avail > 65536u) avail = 65536u;
+            if ((size_t)avail > max_body - sb.len) avail = (DWORD)(max_body - sb.len);
+            char chunk[65536];
+            DWORD read_n = 0;
+            if (!g_llir_wh.read_data(req, chunk, avail, &read_n) || read_n == 0) break;
+            llir_sb_append_n(&sb, chunk, read_n);
+        }
+    } else {
+        llir_set_err("http request failed");
+    }
+    g_llir_wh.close_h(req);
+    g_llir_wh.close_h(conn);
+    g_llir_wh.close_h(sess);
+    return llir_sb_finish_scratch(&sb);
+}
+#endif
+
+LLIR_FN const char* llir_http_exec_ex(
+    const char* method, const char* url, const char* body,
+    const LlirMap* hmap, const LlirDynMap* dhmap, const char* raw_hdr
+) {
+    g_llir_tls_http_status = 0;
+    if (!method || !url || !llir_hdr_is_safe(method) || !llir_hdr_is_safe(url)) return "";
+    if (llir_ascii_strncasecmp(url, "http://", 7) != 0 &&
+        llir_ascii_strncasecmp(url, "https://", 8) != 0) {
+        llir_set_err("unsupported url scheme");
+        return "";
+    }
+    int block_priv = llir_private_net_blocked();
+    char pin_ip[128] = {0};
+    char resolve_arg[512] = {0};
+    if (block_priv) {
+        LlirUrlParts up;
+        llir_net_init();
+        if (!llir_parse_url(url, &up) || !llir_resolve_validate_host(up.host, up.port, 1, pin_ip, sizeof(pin_ip))) {
+            llir_set_err("private network target blocked");
+            return "";
+        }
+        if (pin_ip[0] != '\0') {
+            snprintf(resolve_arg, sizeof(resolve_arg), "%s:%d:%s", up.host, up.port, pin_ip);
+        }
+    }
+
+    const char* hdrs[64];
+    int nhdrs = 0;
+    int has_ct = 0;
+    if (hmap && hmap->buckets) {
+        for (size_t i = 0; i < hmap->cap && nhdrs < 60; i++) {
+            LlirMapEntry* e = hmap->buckets[i];
+            while (e && nhdrs < 60) {
+                if (llir_hdr_is_safe(e->key) && llir_hdr_is_safe(e->val)) {
+                    if (llir_ascii_strncasecmp(e->key, "content-type", 12) == 0 && strlen(e->key) == 12) {
+                        has_ct = 1;
+                    }
+                    hdrs[nhdrs++] = llir_str_concat(e->key, llir_str_concat(": ", e->val));
+                }
+                e = e->next;
+            }
+        }
+    }
+    if (dhmap && dhmap->buckets) {
+        for (size_t i = 0; i < dhmap->cap && nhdrs < 60; i++) {
+            LlirDynMapEntry* e = dhmap->buckets[i];
+            while (e && nhdrs < 60) {
+                const char* val_s = llir_val_to_str(e->val);
+                if (llir_hdr_is_safe(e->key) && llir_hdr_is_safe(val_s)) {
+                    if (llir_ascii_strncasecmp(e->key, "content-type", 12) == 0 && strlen(e->key) == 12) {
+                        has_ct = 1;
+                    }
+                    hdrs[nhdrs++] = llir_str_concat(e->key, llir_str_concat(": ", val_s));
+                }
+                e = e->next;
+            }
+        }
+    }
+    if (raw_hdr && raw_hdr[0] != '\0' && llir_hdr_is_safe(raw_hdr) && nhdrs < 60) {
+        if (llir_ascii_strncasecmp(raw_hdr, "content-type:", 13) == 0) has_ct = 1;
+        hdrs[nhdrs++] = raw_hdr;
+    }
+    if (body && body[0] != '\0' && !has_ct && nhdrs < 62) {
+        hdrs[nhdrs++] = "Content-Type: application/json";
+    }
+
+    int handled = 0;
+    const char* inproc = llir_http_inproc(method, url, body, hdrs, nhdrs, &handled);
+    if (handled) return inproc;
+
+    const char* tool =
+#ifdef _WIN32
+        "curl.exe";
+#else
+        "curl";
+#endif
+    const char* argv[140];
+    int argc = 0;
+    argv[argc++] = tool;
+    argv[argc++] = "-sS";
+    argv[argc++] = "--proto";
+    argv[argc++] = "=http,https";
+    argv[argc++] = "--proto-redir";
+    argv[argc++] = "=http,https";
+    argv[argc++] = "--max-redirs";
+    argv[argc++] = block_priv ? "0" : "10";
+    if (block_priv && resolve_arg[0] != '\0') {
+        argv[argc++] = "--resolve";
+        argv[argc++] = resolve_arg;
+    }
+    argv[argc++] = "--max-time";
+    argv[argc++] = "30";
+    argv[argc++] = "-X";
+    argv[argc++] = method;
+    for (int i = 0; i < nhdrs && argc + 2 < 130; i++) {
+        argv[argc++] = "-H";
+        argv[argc++] = hdrs[i];
+    }
+    if (body && body[0] != '\0') {
+        argv[argc++] = "-d";
+        argv[argc++] = body;
+    }
+    argv[argc++] = "-w";
+    argv[argc++] = "\n__LLIR_HTTP_ST__:%{http_code}";
+    argv[argc++] = url;
+    argv[argc] = NULL;
+
+    int exit_code = 0;
+    const char* raw_out = llir_exec_argv_status(argv, &exit_code);
+    if (!raw_out) return "";
+    const char* marker = "\n__LLIR_HTTP_ST__:";
+    const char* pos = strstr(raw_out, marker);
+    if (pos) {
+        const char* next = pos;
+        while ((next = strstr(next + 1, marker)) != NULL) {
+            pos = next;
+        }
+        g_llir_tls_http_status = llir_str_to_int(pos + strlen(marker));
+        return llir_scratch_strndup(raw_out, (size_t)(pos - raw_out));
+    }
+    if (exit_code != 0) llir_set_err("http request failed");
+    return raw_out;
+}
+
+LLIR_FN const char* llir_http_exec(const char* method, const char* url, const char* body) {
+    return llir_http_exec_ex(method, url, body, NULL, NULL, NULL);
+}
+
+/* Parameterized SQLite Engine (in-process libsqlite3 via dlopen on Linux, safe fallback on Win32) */
+
+#define LLIR_SQL_BIND_TEXT 0
+#define LLIR_SQL_BIND_INT  1
+#define LLIR_SQL_BIND_FLT  2
+
+#ifndef LLIR_RT_EXPORT
+typedef struct LlirSqlBind {
+    int kind;
+    int64_t i;
+    double f;
+    const char* s;
+} LlirSqlBind;
+#endif
+
+LLIR_FN LlirSqlBind llir_sql_bind_str(const char* s) {
+    LlirSqlBind b;
+    b.kind = LLIR_SQL_BIND_TEXT;
+    b.i = 0;
+    b.f = 0.0;
+    b.s = s ? s : "";
+    return b;
+}
+
+LLIR_FN LlirSqlBind llir_sql_bind_int(int64_t i) {
+    LlirSqlBind b;
+    b.kind = LLIR_SQL_BIND_INT;
+    b.i = i;
+    b.f = 0.0;
+    b.s = NULL;
+    return b;
+}
+
+LLIR_FN LlirSqlBind llir_sql_bind_flt(double f) {
+    LlirSqlBind b;
+    b.kind = LLIR_SQL_BIND_FLT;
+    b.i = 0;
+    b.f = f;
+    b.s = NULL;
+    return b;
+}
+
+LLIR_FN LlirSqlBind llir_sql_bind_val(LlirVal v) {
+    if (v.tag == LLIR_VAL_INT) return llir_sql_bind_int(v.i);
+    if (v.tag == LLIR_VAL_FLT) return llir_sql_bind_flt(v.f);
+    return llir_sql_bind_str(llir_val_to_str(v));
+}
+
+LLIR_FN const char* llir_sql_format_cli_query(const char* sql, int nparams, const LlirSqlBind* params) {
+    if (!sql) return "";
+    if (nparams <= 0 || !params) return sql;
+    LlirSB sb;
+    llir_sb_init(&sb);
+    int pi = 0;
+    int in_sq = 0;
+    int in_line_cmt = 0;
+    int in_blk_cmt = 0;
+    for (const char* p = sql; *p; p++) {
+        if (in_line_cmt) {
+            llir_sb_append_n(&sb, p, 1);
+            if (*p == '\n') in_line_cmt = 0;
+        } else if (in_blk_cmt) {
+            if (*p == '*' && p[1] == '/') {
+                llir_sb_append_n(&sb, "*/", 2);
+                in_blk_cmt = 0;
+                p++;
+            } else {
+                llir_sb_append_n(&sb, p, 1);
+            }
+        } else if (in_sq) {
+            if (*p == '\'') {
+                if (p[1] == '\'') {
+                    llir_sb_append_n(&sb, "''", 2);
+                    p++;
+                } else {
+                    in_sq = 0;
+                    llir_sb_append_n(&sb, p, 1);
+                }
+            } else {
+                llir_sb_append_n(&sb, p, 1);
+            }
+        } else if (*p == '-' && p[1] == '-') {
+            in_line_cmt = 1;
+            llir_sb_append_n(&sb, "--", 2);
+            p++;
+        } else if (*p == '/' && p[1] == '*') {
+            in_blk_cmt = 1;
+            llir_sb_append_n(&sb, "/*", 2);
+            p++;
+        } else if (*p == '\'') {
+            in_sq = 1;
+            llir_sb_append_n(&sb, p, 1);
+        } else if (*p == '?' && pi < nparams) {
+            const LlirSqlBind* b = &params[pi++];
+            char nbuf[64];
+            if (b->kind == LLIR_SQL_BIND_INT) {
+                snprintf(nbuf, sizeof(nbuf), "%lld", (long long)b->i);
+                llir_sb_append(&sb, nbuf);
+            } else if (b->kind == LLIR_SQL_BIND_FLT) {
+                if (!isfinite(b->f)) {
+                    llir_sb_append(&sb, "NULL");
+                } else {
+                    snprintf(nbuf, sizeof(nbuf), "%.15g", b->f);
+                    llir_sb_append(&sb, nbuf);
+                }
+            } else {
+                llir_sb_append_n(&sb, "'", 1);
+                const char* s = b->s ? b->s : "";
+                for (const char* sp = s; *sp; sp++) {
+                    if (*sp == '\'') llir_sb_append_n(&sb, "''", 2);
+                    else llir_sb_append_n(&sb, sp, 1);
+                }
+                llir_sb_append_n(&sb, "'", 1);
+            }
+        } else {
+            llir_sb_append_n(&sb, p, 1);
+        }
+    }
+    return llir_sb_finish_scratch(&sb);
+}
+
+LLIR_FN int llir_file_exists(const char* path) {
+    if (!path || path[0] == '\0') return 0;
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
+#else
+    struct stat st;
+    return (stat(path, &st) == 0) ? 1 : 0;
+#endif
+}
+
+LLIR_FN int llir_mkdir(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+#ifdef _WIN32
+    if (_mkdir(path) == 0) return 0;
+#else
+    if (mkdir(path, 0755) == 0) return 0;
+#endif
+    return llir_file_exists(path) ? 0 : -1;
+}
+
+LLIR_FN LlirDynVec* llir_dir_list(const char* path) {
+    LlirDynVec* dv = llir_dynvec_new();
+    if (!dv || !path || path[0] == '\0') return dv;
+#ifdef _WIN32
+    char pat[1024];
+    size_t plen = strlen(path);
+    if (plen + 4 >= sizeof(pat)) return dv;
+    if (path[plen - 1] == '/' || path[plen - 1] == '\\') {
+        snprintf(pat, sizeof(pat), "%s*", path);
+    } else {
+        snprintf(pat, sizeof(pat), "%s\\*", path);
+    }
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0) {
+                llir_dynvec_push(dv, llir_val_str(fd.cFileName));
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR* d = opendir(path);
+    if (d) {
+        struct dirent* ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+                llir_dynvec_push(dv, llir_val_str(ent->d_name));
+            }
+        }
+        closedir(d);
+    }
+#endif
+    return dv;
+}
+
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+
+typedef int (*llir_s3_open_fn)(const char*, sqlite3**);
+typedef int (*llir_s3_close_fn)(sqlite3*);
+typedef int (*llir_s3_busy_fn)(sqlite3*, int);
+typedef int (*llir_s3_prep_fn)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
+typedef int (*llir_s3_btext_fn)(sqlite3_stmt*, int, const char*, int, void(*)(void*));
+typedef int (*llir_s3_bint64_fn)(sqlite3_stmt*, int, int64_t);
+typedef int (*llir_s3_bdbl_fn)(sqlite3_stmt*, int, double);
+typedef int (*llir_s3_step_fn)(sqlite3_stmt*);
+typedef int (*llir_s3_fin_fn)(sqlite3_stmt*);
+typedef int (*llir_s3_colcnt_fn)(sqlite3_stmt*);
+typedef const char* (*llir_s3_colname_fn)(sqlite3_stmt*, int);
+typedef int (*llir_s3_coltype_fn)(sqlite3_stmt*, int);
+typedef int64_t (*llir_s3_colint_fn)(sqlite3_stmt*, int);
+typedef double (*llir_s3_coldbl_fn)(sqlite3_stmt*, int);
+typedef const unsigned char* (*llir_s3_coltxt_fn)(sqlite3_stmt*, int);
+typedef int (*llir_s3_colbytes_fn)(sqlite3_stmt*, int);
+typedef int (*llir_s3_changes_fn)(sqlite3*);
+typedef int64_t (*llir_s3_lastid_fn)(sqlite3*);
+typedef const char* (*llir_s3_errmsg_fn)(sqlite3*);
+
+typedef struct LlirSqliteApi {
+    int loaded;
+    int ok;
+    llir_s3_open_fn open;
+    llir_s3_close_fn close;
+    llir_s3_busy_fn busy_timeout;
+    llir_s3_prep_fn prepare_v2;
+    llir_s3_btext_fn bind_text;
+    llir_s3_bint64_fn bind_int64;
+    llir_s3_bdbl_fn bind_double;
+    llir_s3_step_fn step;
+    llir_s3_fin_fn finalize;
+    llir_s3_colcnt_fn column_count;
+    llir_s3_colname_fn column_name;
+    llir_s3_coltype_fn column_type;
+    llir_s3_colint_fn column_int64;
+    llir_s3_coldbl_fn column_double;
+    llir_s3_coltxt_fn column_text;
+    llir_s3_colbytes_fn column_bytes;
+    llir_s3_changes_fn changes;
+    llir_s3_lastid_fn last_insert_rowid;
+    llir_s3_errmsg_fn errmsg;
+} LlirSqliteApi;
+
+LLIR_GLOBAL LlirSqliteApi g_llir_s3 = {0};
+
+LLIR_FN int llir_s3_ensure(void) {
+    if (g_llir_s3.loaded) return g_llir_s3.ok;
+    g_llir_s3.loaded = 1;
+#ifdef _WIN32
+    llir_s3_lib_t lib = LoadLibraryA("winsqlite3.dll");
+    if (!lib) lib = LoadLibraryA("sqlite3.dll");
+#else
+    llir_s3_lib_t lib = dlopen("libsqlite3.so.0", RTLD_LAZY);
+    if (!lib) lib = dlopen("libsqlite3.so", RTLD_LAZY);
+#endif
+    if (!lib) {
+        g_llir_s3.ok = 0;
+        return 0;
+    }
+    llir_s3_load_sym(lib, "sqlite3_open", &g_llir_s3.open, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_close", &g_llir_s3.close, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_busy_timeout", &g_llir_s3.busy_timeout, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_prepare_v2", &g_llir_s3.prepare_v2, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_bind_text", &g_llir_s3.bind_text, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_bind_int64", &g_llir_s3.bind_int64, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_bind_double", &g_llir_s3.bind_double, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_step", &g_llir_s3.step, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_finalize", &g_llir_s3.finalize, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_count", &g_llir_s3.column_count, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_name", &g_llir_s3.column_name, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_type", &g_llir_s3.column_type, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_int64", &g_llir_s3.column_int64, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_double", &g_llir_s3.column_double, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_text", &g_llir_s3.column_text, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_column_bytes", &g_llir_s3.column_bytes, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_changes", &g_llir_s3.changes, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_last_insert_rowid", &g_llir_s3.last_insert_rowid, sizeof(void*));
+    llir_s3_load_sym(lib, "sqlite3_errmsg", &g_llir_s3.errmsg, sizeof(void*));
+    g_llir_s3.ok = (g_llir_s3.open && g_llir_s3.close && g_llir_s3.prepare_v2 &&
+                    g_llir_s3.step && g_llir_s3.finalize) ? 1 : 0;
+    return g_llir_s3.ok;
+}
+
+LLIR_FN const char* llir_sql_exec_params(const char* db_path, const char* query, int nparams, const LlirSqlBind* params) {
+    if (!db_path || !query) return "[]";
+    if (llir_s3_ensure()) {
+        sqlite3* db = NULL;
+        if (g_llir_s3.open(db_path, &db) != 0) {
+            llir_set_err(db && g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite open failed");
+            if (db) g_llir_s3.close(db);
+            return "[]";
+        }
+        if (g_llir_s3.busy_timeout) g_llir_s3.busy_timeout(db, 3000);
+        sqlite3_stmt* stmt = NULL;
+        if (g_llir_s3.prepare_v2(db, query, -1, &stmt, NULL) != 0) {
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite prepare failed");
+            g_llir_s3.close(db);
+            return "[]";
+        }
+        for (int i = 0; i < nparams && params; i++) {
+            const LlirSqlBind* b = &params[i];
+            if (b->kind == LLIR_SQL_BIND_INT && g_llir_s3.bind_int64) {
+                g_llir_s3.bind_int64(stmt, i + 1, b->i);
+            } else if (b->kind == LLIR_SQL_BIND_FLT && g_llir_s3.bind_double) {
+                g_llir_s3.bind_double(stmt, i + 1, b->f);
+            } else if (g_llir_s3.bind_text) {
+                g_llir_s3.bind_text(stmt, i + 1, b->s ? b->s : "", -1, (void(*)(void*))(intptr_t)-1);
+            }
+        }
+        LlirSB sb;
+        llir_sb_init(&sb);
+        llir_sb_append_n(&sb, "[", 1);
+        int ncols = g_llir_s3.column_count(stmt);
+        int first_row = 1;
+        int rc;
+        while ((rc = g_llir_s3.step(stmt)) == 100) { /* SQLITE_ROW == 100 */
+            if (!first_row) llir_sb_append_n(&sb, ",", 1);
+            first_row = 0;
+            llir_sb_append_n(&sb, "{", 1);
+            for (int c = 0; c < ncols; c++) {
+                if (c > 0) llir_sb_append_n(&sb, ",", 1);
+                const char* cname = g_llir_s3.column_name(stmt, c);
+                llir_sb_append_json_str(&sb, cname ? cname : "");
+                llir_sb_append_n(&sb, ":", 1);
+                int ctype = g_llir_s3.column_type(stmt, c);
+                char nbuf[64];
+                if (ctype == 1) { /* SQLITE_INTEGER */
+                    snprintf(nbuf, sizeof(nbuf), "%lld", (long long)g_llir_s3.column_int64(stmt, c));
+                    llir_sb_append(&sb, nbuf);
+                } else if (ctype == 2) { /* SQLITE_FLOAT */
+                    double fv = g_llir_s3.column_double(stmt, c);
+                    if (!isfinite(fv)) {
+                        llir_sb_append(&sb, "null");
+                    } else {
+                        snprintf(nbuf, sizeof(nbuf), "%.15g", fv);
+                        llir_sb_append(&sb, nbuf);
+                    }
+                } else if (ctype == 5) { /* SQLITE_NULL */
+                    llir_sb_append(&sb, "null");
+                } else {
+                    const unsigned char* txt = g_llir_s3.column_text(stmt, c);
+                    llir_sb_append_json_str(&sb, txt ? (const char*)txt : "");
+                }
+            }
+            llir_sb_append_n(&sb, "}", 1);
+        }
+        llir_sb_append_n(&sb, "]", 1);
+        if (rc != 101 && rc != 100) { /* SQLITE_DONE == 101 */
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite step error");
+        }
+        g_llir_tls_sql_changes = g_llir_s3.changes ? g_llir_s3.changes(db) : 0;
+        g_llir_tls_sql_last_id = g_llir_s3.last_insert_rowid ? (int)g_llir_s3.last_insert_rowid(db) : 0;
+        g_llir_s3.finalize(stmt);
+        g_llir_s3.close(db);
+        return llir_sb_finish_scratch(&sb);
+    }
+    const char* eff_q = llir_sql_format_cli_query(query, nparams, params);
+    const char* tool =
+#ifdef _WIN32
+        "sqlite3.exe";
+#else
+        "sqlite3";
+#endif
+    const char* argv[] = { tool, "-json", db_path, eff_q, NULL };
+    int code = 0;
+    const char* res = llir_exec_argv_status(argv, &code);
+    if (code != 0) llir_set_err("sqlite command failed");
+    return (res && res[0] != '\0') ? res : "[]";
+}
+
+LLIR_FN int llir_sql_stmt_params(const char* db_path, const char* query, int nparams, const LlirSqlBind* params) {
+    if (!db_path || !query) return 0;
+    if (llir_s3_ensure()) {
+        sqlite3* db = NULL;
+        if (g_llir_s3.open(db_path, &db) != 0) {
+            llir_set_err(db && g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite open failed");
+            if (db) g_llir_s3.close(db);
+            return -1;
+        }
+        if (g_llir_s3.busy_timeout) g_llir_s3.busy_timeout(db, 3000);
+        sqlite3_stmt* stmt = NULL;
+        if (g_llir_s3.prepare_v2(db, query, -1, &stmt, NULL) != 0) {
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite prepare failed");
+            g_llir_s3.close(db);
+            return -1;
+        }
+        for (int i = 0; i < nparams && params; i++) {
+            const LlirSqlBind* b = &params[i];
+            if (b->kind == LLIR_SQL_BIND_INT && g_llir_s3.bind_int64) {
+                g_llir_s3.bind_int64(stmt, i + 1, b->i);
+            } else if (b->kind == LLIR_SQL_BIND_FLT && g_llir_s3.bind_double) {
+                g_llir_s3.bind_double(stmt, i + 1, b->f);
+            } else if (g_llir_s3.bind_text) {
+                g_llir_s3.bind_text(stmt, i + 1, b->s ? b->s : "", -1, (void(*)(void*))(intptr_t)-1);
+            }
+        }
+        int rc = g_llir_s3.step(stmt);
+        while (rc == 100) {
+            rc = g_llir_s3.step(stmt);
+        }
+        int chg = g_llir_s3.changes ? g_llir_s3.changes(db) : 0;
+        g_llir_tls_sql_changes = chg;
+        g_llir_tls_sql_last_id = g_llir_s3.last_insert_rowid ? (int)g_llir_s3.last_insert_rowid(db) : 0;
+        if (rc != 101) {
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite exec failed");
+            chg = -1;
+        }
+        g_llir_s3.finalize(stmt);
+        g_llir_s3.close(db);
+        return chg;
+    }
+    const char* eff_q = llir_sql_format_cli_query(query, nparams, params);
+    const char* wrapped = llir_str_concat(eff_q, "; SELECT changes() AS c, last_insert_rowid() AS id;");
+    const char* tool =
+#ifdef _WIN32
+        "sqlite3.exe";
+#else
+        "sqlite3";
+#endif
+    const char* argv[] = { tool, "-json", db_path, wrapped, NULL };
+    int code = 0;
+    const char* out = llir_exec_argv_status(argv, &code);
+    if (code != 0) {
+        llir_set_err("sqlite stmt failed");
+        return -1;
+    }
+    if (out && out[0] == '[') {
+        const char* id_s = llir_json_get(out + 1, "id");
+        const char* chg_s = llir_json_get(out + 1, "c");
+        if (id_s) g_llir_tls_sql_last_id = llir_str_to_int(id_s);
+        if (chg_s) g_llir_tls_sql_changes = llir_str_to_int(chg_s);
+    }
+    return g_llir_tls_sql_changes;
+}
+
+LLIR_FN const char* llir_sql_exec(const char* db_path, const char* query) {
+    return llir_sql_exec_params(db_path, query, 0, NULL);
+}
+
+/* =========================================================================
+ * WebSocket Client Engine (RFC 6455 ws:// & wss:// via OpenSSL dlopen)
+ * ========================================================================= */
+
+typedef struct LLIR_SSL LLIR_SSL;
+typedef struct LLIR_SSL_CTX LLIR_SSL_CTX;
+typedef struct LLIR_SSL_METHOD LLIR_SSL_METHOD;
+
+typedef const LLIR_SSL_METHOD* (*llir_tls_method_fn)(void);
+typedef LLIR_SSL_CTX* (*llir_ssl_ctx_new_fn)(const LLIR_SSL_METHOD*);
+typedef void (*llir_ssl_ctx_free_fn)(LLIR_SSL_CTX*);
+typedef int (*llir_ssl_ctx_defverify_fn)(LLIR_SSL_CTX*);
+typedef LLIR_SSL* (*llir_ssl_new_fn)(LLIR_SSL_CTX*);
+typedef void (*llir_ssl_free_fn)(LLIR_SSL*);
+typedef int (*llir_ssl_set_fd_fn)(LLIR_SSL*, int);
+typedef long (*llir_ssl_ctrl_fn)(LLIR_SSL*, int, long, void*);
+typedef int (*llir_ssl_connect_fn)(LLIR_SSL*);
+typedef int (*llir_ssl_accept_fn)(LLIR_SSL*);
+typedef int (*llir_ssl_use_cert_fn)(LLIR_SSL_CTX*, const char*);
+typedef int (*llir_ssl_use_key_fn)(LLIR_SSL_CTX*, const char*, int);
+typedef int (*llir_ssl_check_key_fn)(const LLIR_SSL_CTX*);
+typedef void (*llir_ssl_ctx_set_verify_fn)(LLIR_SSL_CTX*, int, void*);
+typedef int (*llir_ssl_set1_host_fn)(LLIR_SSL*, const char*);
+typedef void* (*llir_ssl_get0_param_fn)(LLIR_SSL*);
+typedef int (*llir_x509_set1_ip_asc_fn)(void*, const char*);
+typedef int (*llir_ssl_read_fn)(LLIR_SSL*, void*, int);
+typedef int (*llir_ssl_write_fn)(LLIR_SSL*, const void*, int);
+
+typedef struct LlirSslApi {
+    int loaded;
+    int ok;
+    llir_tls_method_fn client_method;
+    llir_tls_method_fn server_method;
+    llir_ssl_ctx_new_fn ctx_new;
+    llir_ssl_ctx_free_fn ctx_free;
+    llir_ssl_ctx_defverify_fn ctx_defverify;
+    llir_ssl_ctx_set_verify_fn ctx_set_verify;
+    llir_ssl_use_cert_fn ctx_use_chain;
+    llir_ssl_use_key_fn ctx_use_key;
+    llir_ssl_check_key_fn ctx_check_key;
+    llir_ssl_new_fn ssl_new;
+    llir_ssl_free_fn ssl_free;
+    llir_ssl_set_fd_fn ssl_set_fd;
+    llir_ssl_ctrl_fn ssl_ctrl;
+    llir_ssl_set1_host_fn ssl_set1_host;
+    llir_ssl_get0_param_fn ssl_get0_param;
+    llir_x509_set1_ip_asc_fn param_set1_ip_asc;
+    llir_ssl_connect_fn ssl_connect;
+    llir_ssl_accept_fn ssl_accept;
+    llir_ssl_read_fn ssl_read;
+    llir_ssl_write_fn ssl_write;
+    LLIR_SSL_CTX* shared_ctx;
+} LlirSslApi;
+
+LLIR_GLOBAL LlirSslApi g_llir_ssl = {0};
+
+LLIR_FN int llir_ssl_ensure(void) {
+    if (g_llir_ssl.loaded) return g_llir_ssl.ok;
+    g_llir_ssl.loaded = 1;
+#ifdef _WIN32
+    llir_s3_lib_t lib = LoadLibraryA("libssl-3-x64.dll");
+    if (!lib) lib = LoadLibraryA("libssl-1_1-x64.dll");
+#else
+    llir_s3_lib_t lib = dlopen("libssl.so.3", RTLD_LAZY);
+    if (!lib) lib = dlopen("libssl.so.1.1", RTLD_LAZY);
+    if (!lib) lib = dlopen("libssl.so", RTLD_LAZY);
+#endif
+    if (!lib) return 0;
+    llir_s3_load_sym(lib, "TLS_client_method", &g_llir_ssl.client_method, sizeof(void*));
+    if (!g_llir_ssl.client_method) llir_s3_load_sym(lib, "SSLv23_client_method", &g_llir_ssl.client_method, sizeof(void*));
+    llir_s3_load_sym(lib, "TLS_server_method", &g_llir_ssl.server_method, sizeof(void*));
+    if (!g_llir_ssl.server_method) llir_s3_load_sym(lib, "SSLv23_server_method", &g_llir_ssl.server_method, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_new", &g_llir_ssl.ctx_new, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_free", &g_llir_ssl.ctx_free, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_set_default_verify_paths", &g_llir_ssl.ctx_defverify, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_set_verify", &g_llir_ssl.ctx_set_verify, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_use_certificate_chain_file", &g_llir_ssl.ctx_use_chain, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_use_PrivateKey_file", &g_llir_ssl.ctx_use_key, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_CTX_check_private_key", &g_llir_ssl.ctx_check_key, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_new", &g_llir_ssl.ssl_new, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_free", &g_llir_ssl.ssl_free, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_set_fd", &g_llir_ssl.ssl_set_fd, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_ctrl", &g_llir_ssl.ssl_ctrl, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_set1_host", &g_llir_ssl.ssl_set1_host, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_get0_param", &g_llir_ssl.ssl_get0_param, sizeof(void*));
+    llir_s3_load_sym(lib, "X509_VERIFY_PARAM_set1_ip_asc", &g_llir_ssl.param_set1_ip_asc, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_connect", &g_llir_ssl.ssl_connect, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_accept", &g_llir_ssl.ssl_accept, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_read", &g_llir_ssl.ssl_read, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_write", &g_llir_ssl.ssl_write, sizeof(void*));
+    if (g_llir_ssl.client_method && g_llir_ssl.ctx_new && g_llir_ssl.ssl_new &&
+        g_llir_ssl.ssl_set_fd && g_llir_ssl.ssl_connect && g_llir_ssl.ssl_read && g_llir_ssl.ssl_write) {
+        g_llir_ssl.shared_ctx = g_llir_ssl.ctx_new(g_llir_ssl.client_method());
+        if (g_llir_ssl.shared_ctx) {
+            if (g_llir_ssl.ctx_defverify) g_llir_ssl.ctx_defverify(g_llir_ssl.shared_ctx);
+            if (g_llir_ssl.ctx_set_verify) g_llir_ssl.ctx_set_verify(g_llir_ssl.shared_ctx, 1 /*SSL_VERIFY_PEER*/, NULL);
+            g_llir_ssl.ok = 1;
+        }
+    }
+    return g_llir_ssl.ok;
+}
+
+static int llir_tls_srv_read_shim(void* ssl, void* buf, int n) {
+    return g_llir_ssl.ssl_read((LLIR_SSL*)ssl, buf, n);
+}
+
+static int llir_tls_srv_write_shim(void* ssl, const void* buf, int n) {
+    return g_llir_ssl.ssl_write((LLIR_SSL*)ssl, buf, n);
+}
+
+static void llir_tls_srv_free_shim(void* ssl) {
+    if (g_llir_ssl.ssl_free) g_llir_ssl.ssl_free((LLIR_SSL*)ssl);
+}
+
+LLIR_FN void* llir_tls_srv_bind(const char* cert_path, const char* key_path) {
+    if (!cert_path || !key_path || !llir_ssl_ensure() ||
+        !g_llir_ssl.server_method || !g_llir_ssl.ctx_use_chain ||
+        !g_llir_ssl.ctx_use_key || !g_llir_ssl.ssl_accept) {
+        llir_set_err("libssl server support unavailable");
+        return NULL;
+    }
+    LLIR_SSL_CTX* ctx = g_llir_ssl.ctx_new(g_llir_ssl.server_method());
+    if (!ctx) { llir_set_err("SSL_CTX_new failed"); return NULL; }
+    if (g_llir_ssl.ctx_use_chain(ctx, cert_path) <= 0 ||
+        g_llir_ssl.ctx_use_key(ctx, key_path, 1 /*SSL_FILETYPE_PEM*/) <= 0 ||
+        (g_llir_ssl.ctx_check_key && g_llir_ssl.ctx_check_key(ctx) <= 0)) {
+        llir_set_err("invalid TLS cert or private key");
+        if (g_llir_ssl.ctx_free) g_llir_ssl.ctx_free(ctx);
+        return NULL;
+    }
+    return (void*)ctx;
+}
+
+LLIR_FN int llir_tls_srv_accept(void* ctx_ptr, int sock) {
+    if (!ctx_ptr || sock < 0 || !llir_ssl_ensure()) return 0;
+    LLIR_SSL* ssl = g_llir_ssl.ssl_new((LLIR_SSL_CTX*)ctx_ptr);
+    if (!ssl) return 0;
+    g_llir_ssl.ssl_set_fd(ssl, sock);
+    if (g_llir_ssl.ssl_accept(ssl) <= 0) {
+        g_llir_ssl.ssl_free(ssl);
+        return 0;
+    }
+    g_llir_tls_sock = sock;
+    g_llir_tls_srv_ssl = (void*)ssl;
+    g_llir_tls_srv_read = llir_tls_srv_read_shim;
+    g_llir_tls_srv_write = llir_tls_srv_write_shim;
+    g_llir_tls_srv_free = llir_tls_srv_free_shim;
+    return 1;
+}
+
+LLIR_FN void llir_tls_srv_ctx_free(void* ctx_ptr) {
+    if (ctx_ptr && g_llir_ssl.ctx_free) g_llir_ssl.ctx_free((LLIR_SSL_CTX*)ctx_ptr);
+}
+
+#define LLIR_MAX_WS 32
+typedef struct LlirWsConn {
+    int open;
+    int closing;
+    int busy;
+    int sock;
+    LLIR_SSL* ssl;
+    unsigned int rng;
+} LlirWsConn;
+
+LLIR_GLOBAL LlirWsConn g_llir_ws[LLIR_MAX_WS];
+LLIR_GLOBAL atomic_flag g_llir_ws_lock = ATOMIC_FLAG_INIT;
+
+LLIR_FN void llir_csprng_bytes(unsigned char* out, size_t len) {
+    if (!out || len == 0) return;
+#ifdef _WIN32
+    typedef LONG (WINAPI *llir_bcrypt_gen_fn)(void*, unsigned char*, ULONG, ULONG);
+    HMODULE bc = LoadLibraryA("bcrypt.dll");
+    if (bc) {
+        llir_bcrypt_gen_fn gen = NULL;
+        llir_s3_load_sym(bc, "BCryptGenRandom", &gen, sizeof(void*));
+        if (gen && gen(NULL, out, (ULONG)len, 2u /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0) {
+            return;
+        }
+    }
+#else
+    FILE* uf = fopen("/dev/urandom", "rb");
+    if (uf) {
+        size_t rd = fread(out, 1, len, uf);
+        fclose(uf);
+        if (rd == len) return;
+    }
+#endif
+    uint64_t seed = (uint64_t)(uintptr_t)out ^ (uint64_t)llir_time_epoch() ^ 0x9E3779B97F4A7C15ULL;
+    for (size_t i = 0; i < len; i++) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        out[i] = (unsigned char)((seed >> 24) & 0xFFu);
+    }
+}
+
+LLIR_FN void llir_sha1_raw(const unsigned char* data, size_t len, unsigned char out[20]) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    size_t padded_len = ((len + 9u + 63u) / 64u) * 64u;
+    unsigned char* buf = (unsigned char*)calloc(1, padded_len);
+    if (!buf) { memset(out, 0, 20); return; }
+    if (len > 0) memcpy(buf, data, len);
+    buf[len] = 0x80u;
+    uint64_t bits = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) buf[padded_len - 1u - (size_t)i] = (unsigned char)((bits >> (i * 8)) & 0xFFu);
+    for (size_t off = 0; off < padded_len; off += 64u) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) {
+            const unsigned char* p = buf + off + (size_t)i * 4u;
+            w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+        }
+        for (int i = 16; i < 80; i++) {
+            uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = (v << 1) | (v >> 31);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            uint32_t tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(buf);
+    uint32_t hs[5] = { h0, h1, h2, h3, h4 };
+    for (int i = 0; i < 5; i++) {
+        out[i * 4 + 0] = (unsigned char)((hs[i] >> 24) & 0xFFu);
+        out[i * 4 + 1] = (unsigned char)((hs[i] >> 16) & 0xFFu);
+        out[i * 4 + 2] = (unsigned char)((hs[i] >> 8) & 0xFFu);
+        out[i * 4 + 3] = (unsigned char)(hs[i] & 0xFFu);
+    }
+}
+
+LLIR_FN void llir_b64_encode(const unsigned char* in, size_t len, char* out, size_t cap) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t wi = 0;
+    for (size_t i = 0; i < len && wi + 5 <= cap; i += 3) {
+        uint32_t b0 = in[i];
+        uint32_t b1 = (i + 1 < len) ? in[i + 1] : 0;
+        uint32_t b2 = (i + 2 < len) ? in[i + 2] : 0;
+        uint32_t tri = (b0 << 16) | (b1 << 8) | b2;
+        out[wi++] = tbl[(tri >> 18) & 0x3Fu];
+        out[wi++] = tbl[(tri >> 12) & 0x3Fu];
+        out[wi++] = (i + 1 < len) ? tbl[(tri >> 6) & 0x3Fu] : '=';
+        out[wi++] = (i + 2 < len) ? tbl[tri & 0x3Fu] : '=';
+    }
+    if (wi < cap) out[wi] = '\0';
+}
+
+LLIR_FN int llir_ws_io_write(LlirWsConn* c, const unsigned char* buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        int n = c->ssl
+            ? g_llir_ssl.ssl_write(c->ssl, buf + off, (int)(len - off))
+            : (int)send((
+#ifdef _WIN32
+                SOCKET
+#else
+                int
+#endif
+            )c->sock, (const char*)(buf + off), (int)(len - off), 0);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+LLIR_FN int llir_ws_io_read_exact(LlirWsConn* c, unsigned char* buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        int n = c->ssl
+            ? g_llir_ssl.ssl_read(c->ssl, buf + off, (int)(len - off))
+            : (int)recv((
+#ifdef _WIN32
+                SOCKET
+#else
+                int
+#endif
+            )c->sock, (char*)(buf + off), (int)(len - off), 0);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+LLIR_FN void llir_ws_destroy_conn(LlirWsConn* c) {
+    if (!c) return;
+    if (c->ssl && g_llir_ssl.ssl_free) g_llir_ssl.ssl_free(c->ssl);
+    if (c->sock >= 0) llir_sock_close(c->sock);
+}
+
+LLIR_FN int llir_ws_acquire(int handle, LlirWsConn* out_c) {
+    if (handle < 0 || handle >= LLIR_MAX_WS || !out_c) return 0;
+    while (atomic_flag_test_and_set_explicit(&g_llir_ws_lock, memory_order_acquire)) {}
+    LlirWsConn* s = &g_llir_ws[handle];
+    int ok = (s->open && !s->closing);
+    if (ok) {
+        s->busy++;
+        *out_c = *s;
+    }
+    atomic_flag_clear_explicit(&g_llir_ws_lock, memory_order_release);
+    return ok;
+}
+
+LLIR_FN void llir_ws_release(int handle, unsigned int new_rng) {
+    if (handle < 0 || handle >= LLIR_MAX_WS) return;
+    LlirWsConn to_free = {0};
+    int should_free = 0;
+    while (atomic_flag_test_and_set_explicit(&g_llir_ws_lock, memory_order_acquire)) {}
+    LlirWsConn* s = &g_llir_ws[handle];
+    if (s->open) {
+        s->rng = new_rng;
+        if (s->busy > 0) s->busy--;
+        if (s->closing && s->busy == 0) {
+            to_free = *s;
+            memset(s, 0, sizeof(*s));
+            s->sock = -1;
+            should_free = 1;
+        }
+    }
+    atomic_flag_clear_explicit(&g_llir_ws_lock, memory_order_release);
+    if (should_free) llir_ws_destroy_conn(&to_free);
+}
+
+LLIR_FN void llir_ws_close(int handle) {
+    if (handle < 0 || handle >= LLIR_MAX_WS) return;
+    LlirWsConn to_free = {0};
+    int should_free = 0;
+    int wake_sock = -1;
+    while (atomic_flag_test_and_set_explicit(&g_llir_ws_lock, memory_order_acquire)) {}
+    LlirWsConn* s = &g_llir_ws[handle];
+    if (s->open) {
+        s->closing = 1;
+        if (s->busy == 0) {
+            to_free = *s;
+            memset(s, 0, sizeof(*s));
+            s->sock = -1;
+            should_free = 1;
+        } else {
+            wake_sock = s->sock;
+        }
+    }
+    atomic_flag_clear_explicit(&g_llir_ws_lock, memory_order_release);
+    if (wake_sock >= 0) {
+#ifdef _WIN32
+        shutdown((SOCKET)wake_sock, 2);
+#else
+        shutdown(wake_sock, 2);
+#endif
+    }
+    if (should_free) llir_ws_destroy_conn(&to_free);
+}
+
+LLIR_FN int llir_ws_send_frame(LlirWsConn* c, unsigned char opcode, const unsigned char* payload, size_t plen) {
+    unsigned char hdr[14];
+    size_t hlen = 2;
+    hdr[0] = (unsigned char)(0x80u | (opcode & 0x0Fu));
+    if (plen <= 125) {
+        hdr[1] = (unsigned char)(0x80u | plen);
+    } else if (plen <= 65535) {
+        hdr[1] = (unsigned char)(0x80u | 126u);
+        hdr[2] = (unsigned char)((plen >> 8) & 0xFFu);
+        hdr[3] = (unsigned char)(plen & 0xFFu);
+        hlen = 4;
+    } else {
+        hdr[1] = (unsigned char)(0x80u | 127u);
+        uint64_t l64 = (uint64_t)plen;
+        for (int i = 0; i < 8; i++) hdr[2 + i] = (unsigned char)((l64 >> ((7 - i) * 8)) & 0xFFu);
+        hlen = 10;
+    }
+    unsigned char mask[4] = {0};
+    llir_csprng_bytes(mask, 4);
+    memcpy(hdr + hlen, mask, 4);
+    hlen += 4;
+    if (llir_ws_io_write(c, hdr, hlen) != 0) return -1;
+    if (plen > 0 && payload) {
+        unsigned char* masked = (unsigned char*)malloc(plen);
+        if (!masked) return -1;
+        for (size_t i = 0; i < plen; i++) masked[i] = (unsigned char)(payload[i] ^ mask[i & 3u]);
+        int rc = llir_ws_io_write(c, masked, plen);
+        free(masked);
+        return rc;
+    }
+    return 0;
+}
+
+LLIR_FN int llir_ws_is_ipv4(const char* s) {
+    if (!s || s[0] == '\0') return 0;
+    int dots = 0, part = 0, digits = 0;
+    for (const char* p = s; *p; p++) {
+        if (*p >= '0' && *p <= '9') {
+            part = part * 10 + (*p - '0');
+            if (part > 255 || ++digits > 3) return 0;
+        } else if (*p == '.') {
+            if (digits == 0 || ++dots > 3) return 0;
+            part = 0; digits = 0;
+        } else {
+            return 0;
+        }
+    }
+    return (dots == 3 && digits > 0);
+}
+
+LLIR_FN int llir_ws_has_hdr_ci(const char* hbuf, const char* name, const char* expected) {
+    if (!hbuf || !name || !expected) return 0;
+    size_t nlen = strlen(name);
+    size_t elen = strlen(expected);
+    const char* p = hbuf;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+        if (llen > 0 && p[llen - 1] == '\r') llen--;
+        if (llen > nlen && p[nlen] == ':' && llir_ascii_strncasecmp(p, name, nlen) == 0) {
+            size_t vs = nlen + 1;
+            while (vs < llen && (p[vs] == ' ' || p[vs] == '\t')) vs++;
+            size_t ve = llen;
+            while (ve > vs && (p[ve - 1] == ' ' || p[ve - 1] == '\t')) ve--;
+            if (ve - vs == elen && llir_ascii_strncasecmp(p + vs, expected, elen) == 0) return 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+LLIR_FN int llir_ws_connect(const char* url) {
+    LlirUrlParts up;
+    if (!llir_parse_url(url, &up)) {
+        llir_set_err("invalid WebSocket URL");
+        return -1;
+    }
+    if (!llir_hdr_is_safe(up.host) || !llir_hdr_is_safe(up.path)) {
+        llir_set_err("unsafe WebSocket URL");
+        return -1;
+    }
+    if (up.is_tls && !llir_ssl_ensure()) {
+        llir_set_err("libssl not available for wss://");
+        return -1;
+    }
+    llir_net_init();
+    int block_priv = llir_private_net_blocked();
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", up.port);
+    if (getaddrinfo(up.host, port_s, &hints, &res) != 0 || !res) {
+        llir_set_err("WebSocket DNS resolve failed");
+        return -1;
+    }
+    if (block_priv) {
+        for (struct addrinfo* cur = res; cur != NULL; cur = cur->ai_next) {
+            if (llir_sockaddr_is_private(cur->ai_addr)) {
+                freeaddrinfo(res);
+                llir_set_err("private network target blocked");
+                return -1;
+            }
+        }
+    }
+    int sock = -1;
+    for (struct addrinfo* cur = res; cur != NULL; cur = cur->ai_next) {
+        if (cur->ai_family != AF_INET && cur->ai_family != AF_INET6) continue;
+        sock = (int)socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
+        if (sock < 0) continue;
+        if (connect((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )sock, cur->ai_addr, (int)cur->ai_addrlen) == 0) {
+            break;
+        }
+        llir_sock_close(sock);
+        sock = -1;
+    }
+    freeaddrinfo(res);
+    if (sock < 0) {
+        llir_set_err("WebSocket TCP connect failed");
+        return -1;
+    }
+
+#ifdef _WIN32
+    DWORD wto = 30000;
+    setsockopt((SOCKET)sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wto, sizeof(wto));
+    setsockopt((SOCKET)sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&wto, sizeof(wto));
+#else
+    struct timeval wtv;
+    wtv.tv_sec = 30;
+    wtv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &wtv, sizeof(wtv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &wtv, sizeof(wtv));
+#endif
+
+    LLIR_SSL* ssl = NULL;
+    if (up.is_tls) {
+        ssl = g_llir_ssl.ssl_new(g_llir_ssl.shared_ctx);
+        if (!ssl) { llir_sock_close(sock); llir_set_err("SSL_new failed"); return -1; }
+        g_llir_ssl.ssl_set_fd(ssl, sock);
+        if (g_llir_ssl.ssl_ctrl && !llir_ws_is_ipv4(up.host) && strchr(up.host, ':') == NULL) {
+            g_llir_ssl.ssl_ctrl(ssl, 55 /*SNI*/, 0, up.host);
+        }
+        if (llir_ws_is_ipv4(up.host) || strchr(up.host, ':') != NULL) {
+            if (g_llir_ssl.ssl_get0_param && g_llir_ssl.param_set1_ip_asc) {
+                void* vp = g_llir_ssl.ssl_get0_param(ssl);
+                if (vp) g_llir_ssl.param_set1_ip_asc(vp, up.host);
+            }
+        } else if (g_llir_ssl.ssl_set1_host) {
+            g_llir_ssl.ssl_set1_host(ssl, up.host);
+        }
+        if (g_llir_ssl.ssl_connect(ssl) <= 0) {
+            g_llir_ssl.ssl_free(ssl);
+            llir_sock_close(sock);
+            llir_set_err("TLS handshake/verification failed");
+            return -1;
+        }
+    }
+
+    unsigned char nonce_raw[16];
+    llir_csprng_bytes(nonce_raw, sizeof(nonce_raw));
+    char ws_key[64] = {0};
+    llir_b64_encode(nonce_raw, sizeof(nonce_raw), ws_key, sizeof(ws_key));
+
+    char key_guid[128];
+    snprintf(key_guid, sizeof(key_guid), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", ws_key);
+    unsigned char accept_digest[20];
+    llir_sha1_raw((const unsigned char*)key_guid, strlen(key_guid), accept_digest);
+    char expected_accept[64] = {0};
+    llir_b64_encode(accept_digest, sizeof(accept_digest), expected_accept, sizeof(expected_accept));
+
+    LlirWsConn conn = {1, 0, 0, sock, ssl, (unsigned int)llir_time_epoch() ^ (unsigned int)sock};
+    char req[2048];
+    int rlen = snprintf(
+        req, sizeof(req),
+        "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        up.path, up.host, up.port, ws_key
+    );
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req) ||
+        llir_ws_io_write(&conn, (const unsigned char*)req, (size_t)rlen) != 0) {
+        if (ssl) g_llir_ssl.ssl_free(ssl);
+        llir_sock_close(sock);
+        llir_set_err("WebSocket handshake send failed");
+        return -1;
+    }
+
+    char hbuf[4096];
+    size_t hoff = 0;
+    int upgraded = 0;
+    while (hoff + 1 < sizeof(hbuf)) {
+        unsigned char ch = 0;
+        if (llir_ws_io_read_exact(&conn, &ch, 1) != 0) break;
+        hbuf[hoff++] = (char)ch;
+        hbuf[hoff] = '\0';
+        if (hoff >= 4 && strcmp(hbuf + hoff - 4, "\r\n\r\n") == 0) {
+            int status_101 = (llir_ascii_strncasecmp(hbuf, "HTTP/1.1 101", 12) == 0 ||
+                              llir_ascii_strncasecmp(hbuf, "HTTP/1.0 101", 12) == 0);
+            int has_upg = llir_ws_has_hdr_ci(hbuf, "Upgrade", "websocket");
+            int has_accept = llir_ws_has_hdr_ci(hbuf, "Sec-WebSocket-Accept", expected_accept);
+            if (status_101 && has_upg && has_accept) upgraded = 1;
+            break;
+        }
+    }
+    if (!upgraded) {
+        if (ssl) g_llir_ssl.ssl_free(ssl);
+        llir_sock_close(sock);
+        llir_set_err("WebSocket server did not upgrade cleanly (101/accept)");
+        return -1;
+    }
+
+    int slot = -1;
+    while (atomic_flag_test_and_set_explicit(&g_llir_ws_lock, memory_order_acquire)) {}
+    for (int i = 0; i < LLIR_MAX_WS; i++) {
+        if (!g_llir_ws[i].open) {
+            g_llir_ws[i] = conn;
+            slot = i;
+            break;
+        }
+    }
+    atomic_flag_clear_explicit(&g_llir_ws_lock, memory_order_release);
+    if (slot < 0) {
+        if (ssl) g_llir_ssl.ssl_free(ssl);
+        llir_sock_close(sock);
+        llir_set_err("WebSocket pool full");
+    }
+    return slot;
+}
+
+LLIR_FN int llir_ws_send(int handle, const char* msg) {
+    LlirWsConn c;
+    if (!llir_ws_acquire(handle, &c)) return -1;
+    const char* s = msg ? msg : "";
+    int rc = llir_ws_send_frame(&c, 0x01u, (const unsigned char*)s, strlen(s));
+    llir_ws_release(handle, c.rng);
+    return rc;
+}
+
+LLIR_FN const char* llir_ws_recv(int handle) {
+    LlirWsConn c;
+    if (!llir_ws_acquire(handle, &c)) return "";
+    const char* result = "";
+    for (int guard = 0; guard < 16; guard++) {
+        unsigned char hdr[2];
+        if (llir_ws_io_read_exact(&c, hdr, 2) != 0) {
+            llir_set_err("WebSocket read closed");
+            break;
+        }
+        unsigned char op = (unsigned char)(hdr[0] & 0x0Fu);
+        int masked = (hdr[1] & 0x80u) != 0;
+        uint64_t plen = (uint64_t)(hdr[1] & 0x7Fu);
+        if (plen == 126u) {
+            unsigned char ext[2];
+            if (llir_ws_io_read_exact(&c, ext, 2) != 0) break;
+            plen = ((uint64_t)ext[0] << 8) | ext[1];
+        } else if (plen == 127u) {
+            unsigned char ext[8];
+            if (llir_ws_io_read_exact(&c, ext, 8) != 0) break;
+            plen = 0;
+            for (int i = 0; i < 8; i++) plen = (plen << 8) | ext[i];
+        }
+        unsigned char mask[4] = {0};
+        if (masked && llir_ws_io_read_exact(&c, mask, 4) != 0) break;
+        if (plen > 16ULL * 1024ULL * 1024ULL) {
+            llir_set_err("WebSocket frame too large");
+            break;
+        }
+        char* buf = (char*)llir_scratch_alloc((size_t)plen + 1);
+        if (!buf) break;
+        if (plen > 0 && llir_ws_io_read_exact(&c, (unsigned char*)buf, (size_t)plen) != 0) break;
+        if (masked) {
+            for (size_t i = 0; i < (size_t)plen; i++) buf[i] = (char)((unsigned char)buf[i] ^ mask[i & 3u]);
+        }
+        buf[plen] = '\0';
+        if (op == 0x09u) { /* PING -> reply PONG */
+            llir_ws_send_frame(&c, 0x0Au, (const unsigned char*)buf, (size_t)plen);
+            continue;
+        }
+        if (op == 0x08u) { /* CLOSE */
+            llir_ws_release(handle, c.rng);
+            llir_ws_close(handle);
+            return "";
+        }
+        result = buf;
+        break;
+    }
+    llir_ws_release(handle, c.rng);
+    return result;
+}
+
+
+#endif
