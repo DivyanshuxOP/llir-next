@@ -623,6 +623,18 @@ fn test_security_asan_ubsan_leaks_redos_malformed_inputs() {
 // v0.4 Hardening Tests
 // ============================================================================
 
+/// Wait up to 5s for a locally spawned Serve binary to bind its TCP port.
+fn wait_for_port(port: u16) -> std::net::TcpStream {
+    let addr = format!("127.0.0.1:{}", port);
+    for _ in 0..100 {
+        if let Ok(s) = std::net::TcpStream::connect(&addr) {
+            return s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::net::TcpStream::connect(&addr).expect("timed out waiting for test server port")
+}
+
 /// Per-request arena: compile + run a Serve program that handles 10 loopback
 /// requests each parsing JSON — the global arena must stay bounded (< 1 MB
 /// residual after serving), proving allocations went through the per-request
@@ -656,7 +668,7 @@ fn test_v04_per_request_arena_no_global_leak() {
     Compiler::compile_to_binary(&prog, exe).unwrap();
 
     let _srv = ChildGuard(Command::new(exe).spawn().expect("failed to start arena test server"));
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    drop(wait_for_port(port));
 
     // Fire 10 requests
     for i in 0..10u32 {
@@ -830,7 +842,7 @@ fn test_v04_serve_pool_concurrent_32_requests() {
     Compiler::compile_to_binary(&prog, exe).unwrap();
 
     let _srv = ChildGuard(Command::new(exe).spawn().expect("failed to start pool test server"));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    drop(wait_for_port(port));
 
     let ok_count = Arc::new(AtomicU32::new(0));
     let handles: Vec<_> = (0..32).map(|_| {
@@ -919,9 +931,7 @@ fn test_v04_http_keep_alive_and_pipelining() {
     Compiler::compile_to_binary(&prog, exe).unwrap();
 
     let _srv = ChildGuard(Command::new(exe).spawn().expect("failed starting keepalive server"));
-    std::thread::sleep(std::time::Duration::from_millis(250));
-
-    let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port)).expect("connect failed");
+    let mut stream = wait_for_port(port);
     stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
 
@@ -997,7 +1007,7 @@ fn test_v04_origin_allowlist_and_security_log() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("failed starting origin test server");
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    drop(wait_for_port(port));
 
     // Evil origin -> 400
     {
