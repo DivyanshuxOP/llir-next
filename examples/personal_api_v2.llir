@@ -1,0 +1,58 @@
+; LLIR v0.2 Full-Parity Personal API Server
+; Replaces FastAPI + Uvicorn + Pydantic with ~18 KB native binary (<2 MB RAM)
+
+(Set db_path (Env "LLIR_DB_PATH" "personal_notes.db"))
+(Set api_key (Env "PERSONAL_API_KEY" "dev-secret-key"))
+(Set port (Int (Env "PERSONAL_API_PORT" "8089")))
+(If (<= port 0) (Set port 8089))
+
+(SQLExec db_path "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+(Fn require_auth ()
+    (If (Not (EqS (ReqHeader "x-api-key") api_key))
+        (Do
+            (Resp 401 "application/json" "{\"error\":\"unauthorized\"}")
+            (Ret 0)))
+    (Ret 1))
+
+(P (Cat "LLIR v0.2 Personal API listening on 127.0.0.1:" (Str port) "\n"))
+
+(Serve "127.0.0.1" port
+    (Route "GET" "/health"
+        (Resp 200 "application/json"
+            (JEnc (M "status" "ok" "engine" "llir-0.2" "time" (TFmt (Epoch) "%Y-%m-%d %H:%M:%S" "IST")))))
+
+    (Route "GET" "/notes"
+        (If (Not (Call require_auth)) (Ret))
+        (Set rows (SQL db_path "SELECT id, title, body, created_at FROM notes ORDER BY id DESC LIMIT 100"))
+        (Resp 200 "application/json" rows))
+
+    (Route "GET" "/notes/{id}"
+        (If (Not (Call require_auth)) (Ret))
+        (Set nid (Int (Param "id")))
+        (Set matched (JDec (SQL db_path "SELECT id, title, body, created_at FROM notes WHERE id = ?" nid)))
+        (If (<= (VLen matched) 0)
+            (Resp 404 "application/json" "{\"error\":\"note not found\"}")
+            (Resp 200 "application/json" (JEnc (VGet matched 0)))))
+
+    (Route "POST" "/notes"
+        (If (Not (Call require_auth)) (Ret))
+        (Set body (JDec (ReqBody)))
+        (Set title (Trim (JGet body "title")))
+        (Set text (JGet body "body"))
+        (If (== (Len title) 0)
+            (Do
+                (Resp 400 "application/json" "{\"error\":\"title required\"}")
+                (Ret)))
+        (Set now_ist (TFmt (Epoch) "%Y-%m-%d %H:%M:%S" "IST"))
+        (SQLExec db_path "INSERT INTO notes(title, body, created_at) VALUES(?, ?, ?)" title text now_ist)
+        (Set nid (SQLId))
+        (Resp 201 "application/json" (JEnc (M "id" nid "title" title "created_at" now_ist))))
+
+    (Route "DELETE" "/notes/{id}"
+        (If (Not (Call require_auth)) (Ret))
+        (Set nid (Int (Param "id")))
+        (Set chg (SQLExec db_path "DELETE FROM notes WHERE id = ?" nid))
+        (If (<= chg 0)
+            (Resp 404 "application/json" "{\"error\":\"note not found\"}")
+            (Resp 200 "application/json" (JEnc (M "deleted" nid))))))

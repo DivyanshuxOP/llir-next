@@ -1,0 +1,11 @@
+; LLIR Live Show Tracker & Discord Webhook Notifier
+(P "LLIR Show Tracker starting...\n")
+
+; 1. Define Discord Webhook URL
+(Set webhook "https://discord.com/api/webhooks/1553313795709997066/cFdYq-FJdVkqUbVV-84tNcRzdSS-rtL0F5D3-qJqlMscOfApEl_fq5HeczVhH2Fse4P_")
+
+; 2. Send Discord Webhook Alert directly using LLIR Http opcode
+(Http "POST" webhook "{\"content\":\"📺 **LLIR Show Tracker**: Native test alert dispatched with Zero Python Bloat!\"}")
+
+(P "Discord alert dispatched successfully!\n")
+(Ret 0)

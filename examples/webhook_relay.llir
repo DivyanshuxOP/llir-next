@@ -1,0 +1,28 @@
+; webhook_relay.llir — compact HTTP JSON webhook forwarder
+(Set port (Int (Env "RELAY_PORT" "8091")))
+(If (<= port 0) (Set port 8091))
+
+(P (Cat "LLIR Webhook Relay listening on 127.0.0.1:" (Str port) "\n"))
+
+(Serve "127.0.0.1" port
+    (Route "GET" "/health"
+        (Resp 200 "application/json" "{\"status\":\"ok\"}"))
+
+    (Route "POST" "/relay"
+        (Set req (JDec (ReqBody)))
+        (Set target (Trim (JGet req "url")))
+        (If (== (Len target) 0)
+            (Do
+                (Resp 400 "application/json" "{\"error\":\"url required\"}")
+                (Ret)))
+        (Set payload (JEnc (JPath req "payload")))
+        (Set hdrs (M "Content-Type" "application/json"))
+        (ErrClr)
+        (Set up_body (Http "POST" target payload hdrs))
+        (Set up_code (HttpStatus))
+        (If (<= up_code 0)
+            (Do
+                (Resp 502 "application/json" (JEnc (M "error" (Err))))
+                (Ret)))
+        (Resp 200 "application/json"
+            (JEnc (M "upstream_status" up_code "upstream_body" up_body)))))

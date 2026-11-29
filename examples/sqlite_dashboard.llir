@@ -1,0 +1,42 @@
+; sqlite_dashboard.llir — native HTML + JSON metrics server backed by SQLite
+(Set db_path (Env "DASHBOARD_DB" "dashboard.db"))
+(Set port (Int (Env "DASHBOARD_PORT" "8092")))
+(If (<= port 0) (Set port 8092))
+
+(SQLExec db_path "CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, value TEXT NOT NULL, ts TEXT NOT NULL)")
+
+(Fn html_esc (s)
+    (Set o (Rep s "&" "&amp;"))
+    (Set o (Rep o "<" "&lt;"))
+    (Set o (Rep o ">" "&gt;"))
+    (Ret o))
+
+(P (Cat "LLIR SQLite Dashboard listening on 127.0.0.1:" (Str port) "\n"))
+
+(Serve "127.0.0.1" port
+    (Route "GET" "/"
+        (Set rows (JDec (SQL db_path "SELECT id, name, value, ts FROM metrics ORDER BY id DESC LIMIT 100")))
+        (Set html "<!doctype html><html><head><meta charset='utf-8'><title>LLIR Metrics</title></head><body><h1>Metrics</h1><table border='1' cellpadding='6'><tr><th>ID</th><th>Name</th><th>Value</th><th>Time (IST)</th></tr>")
+        (Each row rows
+            (Set html (Cat html "<tr><td>" (Call html_esc (Str (JGet row "id")))
+                "</td><td>" (Call html_esc (JGet row "name"))
+                "</td><td>" (Call html_esc (JGet row "value"))
+                "</td><td>" (Call html_esc (JGet row "ts")) "</td></tr>")))
+        (Set html (Cat html "</table></body></html>"))
+        (Resp 200 "text/html; charset=utf-8" html))
+
+    (Route "GET" "/metrics.json"
+        (Set json_rows (SQL db_path "SELECT id, name, value, ts FROM metrics ORDER BY id DESC LIMIT 100"))
+        (Resp 200 "application/json" json_rows))
+
+    (Route "POST" "/metric"
+        (Set body (JDec (ReqBody)))
+        (Set name (Trim (JGet body "name")))
+        (Set value (JGet body "value"))
+        (If (== (Len name) 0)
+            (Do
+                (Resp 400 "application/json" "{\"error\":\"name required\"}")
+                (Ret)))
+        (Set ts (TFmt (Epoch) "%Y-%m-%d %H:%M:%S" "IST"))
+        (SQLExec db_path "INSERT INTO metrics(name, value, ts) VALUES(?, ?, ?)" name value ts)
+        (Resp 201 "application/json" (JEnc (M "id" (SQLId) "name" name "value" value "ts" ts)))))

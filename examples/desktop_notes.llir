@@ -1,0 +1,32 @@
+; LLIR Native Desktop Notes App (Win32 Native Controls - Zero Electron/Node/Chromium)
+; Compile GUI app with: llirc examples/desktop_notes.llir --gui -o desktop_notes.exe
+
+(Set count 0)
+
+(Win "LLIR Desktop Notes (Zero Electron)" 520 400
+    (UILabel status_lbl "Ready - enter a note below and click Add Note" 16 14 488 22)
+    (UIInput note_in "" 16 44 374 26)
+    (UICheck prio_chk "High Priority" 0 16 78 140 22)
+    (UIButton "Add Note" 400 44 104 26
+        (Set txt (Trim (UIGet note_in)))
+        (If (> (Len txt) 0)
+            (Do
+                (Set count (+ count 1))
+                (Set tag (If (== (UIChecked prio_chk) 1) "[HIGH] " "[NORM] "))
+                (Set entry (Cat "#" (Str count) " " tag txt))
+                (UIAdd notes_list entry)
+                (UIAdd detail_txt entry)
+                (UISet note_in "")
+                (UISet status_lbl (Cat "Saved item #" (Str count))))
+            (UISet status_lbl "Type a note first")))
+    (UIButton "Clear" 400 76 104 24
+        (UIClear notes_list)
+        (UIClear detail_txt)
+        (Set count 0)
+        (UISet status_lbl "Cleared all notes"))
+    (UIList notes_list 16 108 488 150
+        (Set picked (UIGet notes_list))
+        (If (> (Len picked) 0)
+            (UISet status_lbl (Cat "Selected: " picked))))
+    (UILabel "Activity Log:" 16 266 150 20)
+    (UIText detail_txt "" 16 290 488 94))

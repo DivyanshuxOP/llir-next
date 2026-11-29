@@ -1,0 +1,12 @@
+; LLIR Ultra-Lightweight Web Server
+(P "Starting LLIR Web Server on http://127.0.0.1:8080\n")
+(S)
+(B last "127.0.0.1" 8080)
+(L last)
+(P "Listening for requests...\n")
+(A last client)
+(W client "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 30\r\n\r\nHello from LLIR! Zero bloat!\n")
+(C client)
+(P "Response sent successfully!\n")
+(C last)
+(Ret 0)

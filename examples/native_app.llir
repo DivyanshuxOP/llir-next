@@ -1,0 +1,15 @@
+; LLIR Native Desktop Application
+; Demonstrates file writing, multi-threading, native alert, and desktop window
+(P "Initializing LLIR Native Desktop App...\n")
+
+; 1. Write an application config file
+(FW "app_config.txt" "mode=production\nengine=llir\nbloat=none\n")
+(P "Wrote app_config.txt\n")
+
+; 2. Spawn a background worker thread that logs pulses
+(T (Loop (Sleep 2000) (P "[Worker Thread] pulse heartbeat\n")))
+
+; 3. Show a native OS dialog box (Zero Electron/Chromium bloat!)
+(Msg "LLIR Native Engine" "Welcome to LLIR Native App!\nNo Electron, No Node.js, 15KB footprint.")
+
+(Ret 0)

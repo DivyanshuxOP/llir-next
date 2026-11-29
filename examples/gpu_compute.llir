@@ -1,0 +1,20 @@
+; gpu_compute.llir — OpenCL GPU vector & matrix compute (with automatic CPU fallback)
+(Set avail (GPUAvailable))
+(Set info (GPUInfo))
+(P (Cat "GPU available: " (Str avail) "\n"))
+(P (Cat "Device info:   " info "\n"))
+
+(Set a (V 1.0 2.0 3.0 4.0))
+(Set b (V 10.0 20.0 30.0 40.0))
+
+(P (Cat "GPUAdd:    " (JEnc (GPUAdd a b)) "\n"))
+(P (Cat "GPUMul:    " (JEnc (GPUMul a b)) "\n"))
+(P (Cat "GPUDot:    " (Str (GPUDot a b)) "\n"))
+(P (Cat "GPUMatMul: " (JEnc (GPUMatMul a b 2 2 2)) "\n"))
+
+(If (== avail 1)
+    (Do
+        (Set k "__kernel void saxpy2(__global const float* x, __global const float* y, __global float* out, uint n) { uint i = get_global_id(0); if (i < n) out[i] = 2.0f * x[i] + y[i]; }")
+        (P (Cat "GPUKernel: " (JEnc (GPUKernel k "saxpy2" a b)) "\n"))))
+
+(Ret 0)

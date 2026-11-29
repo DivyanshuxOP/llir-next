@@ -1,0 +1,14 @@
+; port_scanner.llir — quick TCP port probe via nc (non-shell argv exec)
+(Set host (Env "HOST" "127.0.0.1"))
+(Set ports_raw (Env "PORTS" "22,80,443,3000,8080,8443"))
+(Set ports (Split ports_raw ","))
+
+(Each p ports
+    (Set port (Trim (Str p)))
+    (If (> (Len port) 0)
+        (Do
+            (ErrClr)
+            (Sh "nc" "-z" "-w1" host port)
+            (If (== (Len (Err)) 0)
+                (P (Cat host ":" port " OPEN\n"))
+                (P (Cat host ":" port " closed\n"))))))

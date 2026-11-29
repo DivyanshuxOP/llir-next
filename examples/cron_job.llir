@@ -1,0 +1,17 @@
+; cron_job.llir — periodic HTTPS health-check & append log without shell bloat
+(Set url (Env "HEALTH_URL" "https://httpbin.org/get"))
+(Set logf (Env "HEALTH_LOG" "health_log.txt"))
+(Set interval_ms (Int (Env "CRON_INTERVAL_MS" "60000")))
+(Set run_once (Int (Env "CRON_ONCE" "0")))
+
+(Loop
+    (ErrClr)
+    (Set now (TFmt (Epoch) "%Y-%m-%d %H:%M:%S" "IST"))
+    (Http "GET" url "" (M))
+    (Set code (Str (HttpStatus)))
+    (Set line (Cat "[" now " IST] health: " code))
+    (P (Cat line "\n"))
+    (Set prev (FR logf))
+    (FW logf (Cat prev line "\n"))
+    (If (!= run_once 0) (Ret 0))
+    (Sleep interval_ms))

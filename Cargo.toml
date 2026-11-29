@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "crates/llir-syntax",
+    "crates/llirc",
+]
+resolver = "2"

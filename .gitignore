@@ -1,0 +1,12 @@
+/target/
+**/*.rs.bk
+*.exe
+*.out
+*.o
+*.c
+*.db
+*.log
+kv_*.dat
+__pycache__/
+.DS_Store
+tmp/

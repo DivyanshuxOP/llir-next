@@ -1,0 +1,49 @@
+; LLIR v0.2 Full-Parity Show Tracker (AniList GraphQL + IST timezone + KV Dedup + Discord Webhook)
+
+(Set webhook (Env "DISCORD_WEBHOOK" ""))
+(Set shows_csv (Env "LLIR_SHOWS" "Mushoku Tensei,Frieren"))
+(Set shows (Split shows_csv ","))
+(Set now_ep (Epoch))
+(Set window_secs 86400)
+
+(Fn check_show (raw_name now_ts win_sec hook_url)
+    (Set name (Trim raw_name))
+    (If (== (Len name) 0) (Ret 0))
+    (Set gql "query ($s: String) { Media(search: $s, type: ANIME) { id title { romaji } nextAiringEpisode { episode airingAt } } }")
+    (Set req_json (JEnc (M "query" gql "variables" (M "s" name))))
+    (Set resp_raw (Http "POST" "https://graphql.anilist.co" req_json))
+    (If (!= (HttpStatus) 200)
+        (Do
+            (P (Cat "WARN non-200 for " name " status=" (Str (HttpStatus)) "\n"))
+            (Ret 0)))
+    (Set data (JDec resp_raw))
+    (Set title (JGet data "data.Media.title.romaji"))
+    (Set ep (Int (JGet data "data.Media.nextAiringEpisode.episode")))
+    (Set air_at (Int (JGet data "data.Media.nextAiringEpisode.airingAt")))
+    (If (<= air_at 0)
+        (Do
+            (P (Cat "INFO no upcoming airing date for " title "\n"))
+            (Ret 0)))
+    (Set diff (- air_at now_ts))
+    (Set ist_time (TFmt air_at "%Y-%m-%d %H:%M IST" "IST"))
+    (If (And (>= diff 0) (<= diff win_sec))
+        (Do
+            (Set dedup_key (Rep (Cat "show_" (Lower title) "_" (Str ep)) " " "_"))
+            (If (Not (EqS (KVGet dedup_key) "sent"))
+                (Do
+                    (Set msg (Cat "**" title "** Episode " (Str ep) " airs at " ist_time))
+                    (If (> (Len hook_url) 0)
+                        (Http "POST" hook_url (JEnc (M "content" msg)))
+                        (P (Cat "ALERT: " msg "\n")))
+                    (KVSet dedup_key "sent")
+                    (Ret 1)))))
+    (P (Cat "OK checked " title " next_ep=" (Str ep) " at " ist_time "\n"))
+    (Ret 0))
+
+(Set sent_count 0)
+(Each s shows
+    (Set hit (Call check_show (Str s) now_ep window_secs webhook))
+    (Set sent_count (+ sent_count hit)))
+
+(P (Cat "Show tracker run completed. alerts=" (Str sent_count) "\n"))
+(Ret 0)

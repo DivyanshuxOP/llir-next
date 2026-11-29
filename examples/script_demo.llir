@@ -1,0 +1,15 @@
+; Instant Scripting Demo in LLIR (Python Ergonomics + C++ Speed)
+(Fn fib (n)
+    (If (< n 2)
+        (Ret n)
+        (Ret (+ (Call fib (- n 1)) (Call fib (- n 2))))))
+
+(P "Testing recursive Fibonacci calculation in LLIR script...\n")
+(Set ans (Call fib 10))
+(P "fib(10) = ")
+(P ans)
+
+(P "Executing shell command to prove native integration:\n")
+(Exec "echo Hello from native shell integration!")
+
+(Ret 0)

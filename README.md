@@ -1,0 +1,58 @@
+# LLIR (Low-Level Intermediate Representation) v0.3
+
+An ultra-compact, type-checked, memory-safe systems language built for LLMs and lean servers.  
+Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero runtime bloat.
+
+## Highlights
+- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`), `{param}` routing, isolated per-route scopes, graceful `SIGINT`/`SIGTERM` drain, and ~3.4 MB RSS under load.
+- **In-Process Integrations (No Subprocess Bloat):**
+  - **SQLite (`?`-bound):** `dlopen("libsqlite3.so.0")` on Linux, `winsqlite3.dll` on Windows.
+  - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` on Linux, `winhttp.dll` on Windows (`curl` fallback).
+  - **WebSockets (`ws://` / `wss://`):** RFC 6455 client via OpenSSL (`dlopen("libssl.so.3")`).
+  - **GPU Compute (`OpenCL 1.2` + CPU fallback):** Vector ops, dot product, matrix multiply, and custom OpenCL kernels (`OpenCL.dll` / `libOpenCL.so.1`) with automatic C11 CPU fallback.
+  - **Native Desktop & Terminal UI:** Real Win32 native controls (`--gui`) on Windows; interactive `dlopen` ncurses TUI on Linux.
+- **Batteries Included:** JSON (`JDec`/`JEnc`/`JPath`), CSV (`CSVDec`/`CSVEnc`), ReDoS-guarded Regex (`RxMatch`/`RxFind`/`RxRep`), SHA-256 / HMAC-SHA256, multi-file `(Import ...)`, `(For ...)`, `(Break)`/`(Continue)`, `--watch` hot-reload, and `line:col` compiler diagnostics.
+
+## Quick Start
+
+### Install from Source
+Requires Rust (`cargo`) + `gcc` (Linux) or `clang` (Windows).
+
+**Linux / macOS:**
+```bash
+./install.sh
+```
+
+**Windows (PowerShell):**
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### Usage
+```bash
+llirc run examples/gpu_compute.llir         # Fast compile & run
+llirc watch examples/sqlite_dashboard.llir   # Auto-recompile & restart on edit
+llirc examples/personal_api_v2.llir -o api   # Release native binary (~47 KB ELF)
+llirc examples/desktop_notes.llir --gui      # Zero-console native Win32 GUI
+llirc examples/cron_job.llir -c -o cron.c    # Emit standalone C11 source
+```
+
+## Example: Concurrent HTTPS / SQLite API
+```llir
+(Set db "notes.db")
+(SQLExec db "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT)")
+
+(Serve "127.0.0.1" 8089
+    (Route "GET" "/health"
+        (Resp 200 "application/json" (JEnc (M "ok" 1 "time" (TFmt (Epoch) "%H:%M:%S" "IST")))))
+    (Route "POST" "/notes"
+        (Set b (JDec (ReqBody)))
+        (SQLExec db "INSERT INTO notes(body) VALUES(?)" (JGet b "body"))
+        (Resp 201 "application/json" (JEnc (M "id" (SQLId))))))
+```
+
+## Running Tests
+```bash
+cargo test --workspace
+```
+Includes parser tests, codegen/e2e tests, 22 security audit tests, ASan/UBSan checks, concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification.
