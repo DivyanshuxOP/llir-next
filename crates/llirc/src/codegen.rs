@@ -12,12 +12,57 @@ use std::sync::OnceLock;
 
 const RUNTIME_STDLIB_H: &str = include_str!("runtime_stdlib.h");
 const RUNTIME_FWD_H: &str = include_str!("runtime_fwd.h");
+const RT_PRELUDE_H: &str = include_str!("rt/rt_prelude.h");
+const RT_CORE_C: &str = include_str!("rt/rt_core.c");
+const RT_NET_SQL_C: &str = include_str!("rt/rt_net_sql.c");
+const RT_GPU_C: &str = include_str!("rt/rt_gpu.c");
+const RT_REGEX_CSV_C: &str = include_str!("rt/rt_regex_csv.c");
+const RT_UI_C: &str = include_str!("rt/rt_ui.c");
 const MAX_CODEGEN_DEPTH: usize = 128;
 const MAX_STATIC_ARR_SIZE: i32 = 10_000_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static HAS_LLD: OnceLock<bool> = OnceLock::new();
 static HAS_GOLD: OnceLock<bool> = OnceLock::new();
+static ARCHIVER_CMD: OnceLock<Option<String>> = OnceLock::new();
+static HAS_TCC: OnceLock<bool> = OnceLock::new();
+
+fn find_in_path(names: &[&str]) -> Option<String> {
+    if let Some(paths) = std::env::var_os("PATH") {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&paths).collect();
+        for &name in names {
+            for dir in &dirs {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_archiver() -> Option<&'static str> {
+    ARCHIVER_CMD
+        .get_or_init(|| {
+            if cfg!(windows) {
+                find_in_path(&["llvm-ar.exe", "ar.exe"])
+            } else {
+                find_in_path(&["ar", "llvm-ar"])
+            }
+        })
+        .as_deref()
+}
+
+fn has_tcc() -> bool {
+    *HAS_TCC.get_or_init(|| {
+        if cfg!(windows) {
+            find_in_path(&["tcc.exe"]).is_some()
+        } else {
+            find_in_path(&["tcc"]).is_some()
+        }
+    })
+}
 
 fn has_fast_linker_lld() -> bool {
     *HAS_LLD.get_or_init(|| {
@@ -5781,59 +5826,106 @@ impl Compiler {
         }
     }
 
-    fn ensure_cached_runtime_obj(compiler_cmd: &str) -> Result<PathBuf, CodegenError> {
-        let mut rt_src = String::new();
-        rt_src.push_str("#define _POSIX_C_SOURCE 200809L\n");
-        rt_src.push_str("#define _WIN32_WINNT 0x0601\n");
-        rt_src.push_str("#define LLIR_OS_RUNTIME 1\n");
-        rt_src.push_str("#define LLIR_RT_EXPORT 1\n");
-        rt_src.push_str("#ifdef _WIN32\n");
-        rt_src.push_str("#include <winsock2.h>\n#include <ws2tcpip.h>\n#include <windows.h>\n");
-        rt_src.push_str("#else\n");
-        rt_src.push_str("#include <sys/socket.h>\n#include <sys/wait.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <unistd.h>\n#include <pthread.h>\n#include <time.h>\n");
-        rt_src.push_str("#endif\n");
-        rt_src.push_str(RUNTIME_STDLIB_H);
-
-        let key = format!("{}:{}:{}", compiler_cmd, cfg!(windows), rt_src);
-        let hash = fnv1a_64(key.as_bytes());
-        let rt_obj = std::env::temp_dir().join(format!("llir_rt_{:016x}.o", hash));
-
-        if rt_obj.exists() {
-            return Ok(rt_obj);
+    fn ensure_cached_runtime_libs(compiler_cmd: &str) -> Result<Vec<PathBuf>, CodegenError> {
+        let cache_dir = std::env::temp_dir().join("llir_rt_cache");
+        let _ = fs::create_dir_all(&cache_dir);
+        let fwd_path = cache_dir.join("runtime_fwd.h");
+        let prelude_path = cache_dir.join("rt_prelude.h");
+        let inc_hash = fnv1a_64(format!("{}{}", RUNTIME_FWD_H, RT_PRELUDE_H).as_bytes());
+        let stamp_path = cache_dir.join(format!("hdr_{:016x}.stamp", inc_hash));
+        if !stamp_path.exists() || !fwd_path.exists() || !prelude_path.exists() {
+            fs::write(&fwd_path, RUNTIME_FWD_H)?;
+            fs::write(&prelude_path, RT_PRELUDE_H)?;
+            let _ = fs::write(&stamp_path, b"1");
         }
 
-        let (temp_c, _c_guard) = create_unique_temp_file("c")?;
-        let (temp_o, _o_guard) = create_unique_temp_file("o")?;
-        fs::write(&temp_c, &rt_src)?;
+        let modules: [(&str, &str); 5] = [
+            ("core", RT_CORE_C),
+            ("net_sql", RT_NET_SQL_C),
+            ("gpu", RT_GPU_C),
+            ("regex_csv", RT_REGEX_CSV_C),
+            ("ui", RT_UI_C),
+        ];
 
-        let output = Command::new(compiler_cmd)
-            .args([
-                "-std=c11",
-                "-O2",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-c",
-                temp_c.to_str().unwrap(),
-                "-o",
-                temp_o.to_str().unwrap(),
-            ])
-            .output()?;
+        let mut obj_paths = Vec::with_capacity(modules.len());
+        let mut archive_key = format!("{}:{}:{:016x}", compiler_cmd, cfg!(windows), inc_hash);
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(CodegenError::CompileError(format!(
-                "Failed to compile runtime library: {}",
-                stderr
-            )));
+        for (mod_name, mod_src) in &modules {
+            let key = format!(
+                "{}:{}:{:016x}:{}",
+                compiler_cmd,
+                cfg!(windows),
+                inc_hash,
+                mod_src
+            );
+            let hash = fnv1a_64(key.as_bytes());
+            archive_key.push_str(&format!(":{:016x}", hash));
+            let obj_path = cache_dir.join(format!("llir_mod_{}_{:016x}.o", mod_name, hash));
+
+            if !obj_path.exists() {
+                let (temp_c, _c_guard) = create_unique_temp_file("c")?;
+                let (temp_o, _o_guard) = create_unique_temp_file("o")?;
+                fs::write(&temp_c, mod_src)?;
+
+                let output = Command::new(compiler_cmd)
+                    .args([
+                        "-std=c11",
+                        "-O2",
+                        "-ffunction-sections",
+                        "-fdata-sections",
+                        "-DLLIR_OS_RUNTIME=1",
+                        "-DLLIR_RT_EXPORT=1",
+                        "-DLLIR_RT_FLAT_INC=1",
+                        "-I",
+                        cache_dir.to_str().unwrap(),
+                        "-c",
+                        temp_c.to_str().unwrap(),
+                        "-o",
+                        temp_o.to_str().unwrap(),
+                    ])
+                    .output()?;
+
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    return Err(CodegenError::CompileError(format!(
+                        "Failed to compile runtime module '{}': {}",
+                        mod_name, stderr
+                    )));
+                }
+
+                if let Err(e) = fs::rename(&temp_o, &obj_path) {
+                    if !obj_path.exists() && fs::copy(&temp_o, &obj_path).is_err() {
+                        return Err(CodegenError::IoError(e));
+                    }
+                }
+            }
+            obj_paths.push(obj_path);
         }
 
-        if let Err(e) = fs::rename(&temp_o, &rt_obj) {
-            if !rt_obj.exists() && fs::copy(&temp_o, &rt_obj).is_err() {
-                return Err(CodegenError::IoError(e));
+        if let Some(ar_cmd) = find_archiver() {
+            let arch_hash = fnv1a_64(archive_key.as_bytes());
+            let lib_path = cache_dir.join(format!("libllir_rt_{:016x}.a", arch_hash));
+            if !lib_path.exists() {
+                let (temp_a, _a_guard) = create_unique_temp_file("a")?;
+                let _ = fs::remove_file(&temp_a);
+                let mut ar = Command::new(ar_cmd);
+                ar.arg("rcs").arg(&temp_a);
+                for op in &obj_paths {
+                    ar.arg(op);
+                }
+                let out = ar.output()?;
+                if out.status.success() {
+                    if fs::rename(&temp_a, &lib_path).is_err() && !lib_path.exists() {
+                        let _ = fs::copy(&temp_a, &lib_path);
+                    }
+                }
+            }
+            if lib_path.exists() {
+                return Ok(vec![lib_path]);
             }
         }
 
-        Ok(rt_obj)
+        Ok(obj_paths)
     }
 
     pub fn compile_to_binary(program: &Program, out_path: &Path) -> Result<(), CodegenError> {
@@ -5888,36 +5980,48 @@ impl Compiler {
             }
         }
         let c_src = Self::emit_thin_c_with_caps(program, spans, caps)?;
-        let compiler_cmd = if cfg!(windows) { "clang" } else { "gcc" };
-        let rt_obj = Self::ensure_cached_runtime_obj(compiler_cmd)?;
+        let use_tcc = opt == OptLevel::FastCompile
+            && has_tcc()
+            && (std::env::var("LLIR_FAST_TCC").ok().as_deref() == Some("1")
+                || std::env::var("LLIR_CC").ok().as_deref() == Some("tcc"));
+        let compiler_cmd = if use_tcc {
+            "tcc"
+        } else if cfg!(windows) {
+            "clang"
+        } else {
+            "gcc"
+        };
+        let rt_libs = Self::ensure_cached_runtime_libs(if cfg!(windows) { "clang" } else { "gcc" })?;
 
         let mut cmd = Command::new(compiler_cmd);
-        cmd.arg("-std=c11")
-            .arg("-ffunction-sections")
-            .arg("-fdata-sections")
-            .arg("-s")
-            .arg("-Wl,--gc-sections");
+        if !use_tcc {
+            cmd.arg("-std=c11")
+                .arg("-ffunction-sections")
+                .arg("-fdata-sections")
+                .arg("-s")
+                .arg("-Wl,--gc-sections");
 
-        match opt {
-            OptLevel::FastCompile => {
-                cmd.arg("-O0").arg("-fno-asynchronous-unwind-tables");
-                if !cfg!(windows) {
-                    cmd.arg("-pipe");
+            match opt {
+                OptLevel::FastCompile => {
+                    cmd.arg("-O0").arg("-fno-asynchronous-unwind-tables");
+                    if !cfg!(windows) {
+                        cmd.arg("-pipe");
+                    }
+                }
+                OptLevel::Release => {
+                    cmd.arg("-O2");
                 }
             }
-            OptLevel::Release => {
-                cmd.arg("-O2");
-            }
-        }
 
-        if cfg!(windows) && has_fast_linker_lld() {
-            cmd.arg("-fuse-ld=lld");
-        } else if !cfg!(windows) && has_fast_linker_gold() {
-            cmd.arg("-fuse-ld=gold");
+            if cfg!(windows) && has_fast_linker_lld() {
+                cmd.arg("-fuse-ld=lld");
+            } else if !cfg!(windows) && has_fast_linker_gold() {
+                cmd.arg("-fuse-ld=gold");
+            }
         }
 
         let _temp_guard: Option<TempFileGuard>;
-        let use_stdin = true;
+        let use_stdin = !use_tcc;
         if use_stdin {
             _temp_guard = None;
             cmd.arg("-x")
@@ -5935,7 +6039,10 @@ impl Compiler {
             cmd.arg(&temp_c);
         }
 
-        cmd.arg(&rt_obj).arg("-o").arg(out_path);
+        for lib in &rt_libs {
+            cmd.arg(lib);
+        }
+        cmd.arg("-o").arg(out_path);
 
         if cfg!(windows) {
             if gui_subsystem {
