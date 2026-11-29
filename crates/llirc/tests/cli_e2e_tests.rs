@@ -35,6 +35,7 @@ fn test_cli_compile_source_file_to_exe() {
 #[test]
 fn test_cli_run_scripting_mode() {
     let script_path = "target/test_script.llir";
+    let _ = fs::create_dir_all("target");
     fs::write(script_path, "(P \"Hello from LLIR script!\\n\")(Ret 0)").unwrap();
 
     let output = Command::new("cargo")
