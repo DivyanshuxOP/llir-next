@@ -29,15 +29,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: false
-          path-type: minimal
-          install: >-
-            mingw-w64-x86_64-clang
-            mingw-w64-x86_64-lld
-            mingw-w64-x86_64-compiler-rt
+      - name: Install llvm-mingw (UCRT x86_64)
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like '*ucrt-x86_64.zip' } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\llvm-mingw" | Out-Null
+          tar -xf "$env:RUNNER_TEMP\llvm-mingw.zip" -C "$env:RUNNER_TEMP\llvm-mingw"
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
+          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Check clang availability
         run: clang --version
       - name: Run workspace tests
