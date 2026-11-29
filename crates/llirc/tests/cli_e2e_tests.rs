@@ -10,7 +10,7 @@ fn test_cli_version_flag() {
         .expect("failed to execute process");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("llirc 0.3.0"));
+    assert!(stdout.contains("llirc 0.4.0"));
 }
 
 #[test]

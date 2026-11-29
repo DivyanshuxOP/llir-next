@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "llir-syntax"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "llirc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "llir-syntax",
 ]

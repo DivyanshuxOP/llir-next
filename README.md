@@ -1,10 +1,14 @@
-# LLIR (Low-Level Intermediate Representation) v0.3
+# LLIR (Low-Level Intermediate Representation) v0.4
 
 An ultra-compact, type-checked, memory-safe systems language built for LLMs and lean servers.  
 Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero runtime bloat.
 
 ## Highlights
-- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`), `{param}` routing, isolated per-route scopes, graceful `SIGINT`/`SIGTERM` drain, and ~3.4 MB RSS under load.
+- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`) backed by a 16-thread worker pool (256-slot queue), per-request heap arena (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
+- **Security & Sandboxing:**
+  - **Capability Flags (`--cap`):** Restrict untrusted scripts at compile time (`--cap=net,sqlite,gpu,sh,fs` or `none`).
+  - **SSRF Guard (`LLIR_BLOCK_PRIVATE_NET=1`):** Blocks loopback, RFC 1918, link-local (`169.254/16`), CGNAT, and private IPv6 ranges with DNS-pinning and redirect disabling.
+  - **Hardened URL & WebSockets:** Strict URL validation, CSPRNG `Sec-WebSocket-Key` + SHA-1 `Sec-WebSocket-Accept` verification, and concurrent-close-safe WS handles.
 - **In-Process Integrations (No Subprocess Bloat):**
   - **SQLite (`?`-bound):** `dlopen("libsqlite3.so.0")` on Linux, `winsqlite3.dll` on Windows.
   - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` on Linux, `winhttp.dll` on Windows (`curl` fallback).
@@ -35,6 +39,7 @@ llirc watch examples/sqlite_dashboard.llir   # Auto-recompile & restart on edit
 llirc examples/personal_api_v2.llir -o api   # Release native binary (~47 KB ELF)
 llirc examples/desktop_notes.llir --gui      # Zero-console native Win32 GUI
 llirc examples/cron_job.llir -c -o cron.c    # Emit standalone C11 source
+llirc examples/api.llir --cap=net,sqlite     # Sandbox untrusted script capabilities
 ```
 
 ## Example: Concurrent HTTPS / SQLite API
@@ -55,4 +60,4 @@ llirc examples/cron_job.llir -c -o cron.c    # Emit standalone C11 source
 ```bash
 cargo test --workspace
 ```
-Includes parser tests, codegen/e2e tests, 22 security audit tests, ASan/UBSan checks, concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification.
+Includes parser tests, codegen/e2e tests, 35 security audit tests (arena isolation, SSRF, CSPRNG WS, `--cap` sandboxing, ASan/UBSan checks), concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification.

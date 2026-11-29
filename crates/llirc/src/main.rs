@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use llir_syntax::parser::{parse_file_with_spans, SpanNode};
-use llirc::codegen::{Compiler, OptLevel};
+use llirc::codegen::{Capabilities, Compiler, OptLevel};
 
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 static RUN_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -77,6 +77,7 @@ fn main() {
     let mut emit_c = false;
     let mut fast_mode = false;
     let mut gui_mode = false;
+    let mut caps = Capabilities::all();
 
     let mut i = 1;
     if args.len() > 1 && args[1] == "run" {
@@ -97,6 +98,32 @@ fn main() {
                 } else {
                     eprintln!("Error: -o flag requires an output path");
                     exit(1);
+                }
+            }
+            "--cap" => {
+                if i + 1 < args.len() {
+                    match Capabilities::parse(&args[i + 1]) {
+                        Ok(c) => caps = c,
+                        Err(e) => {
+                            eprintln!("Error: {}", e);
+                            exit(1);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                } else {
+                    eprintln!("Error: --cap flag requires a comma-separated capability list");
+                    exit(1);
+                }
+            }
+            arg if arg.starts_with("--cap=") => {
+                let spec = &arg["--cap=".len()..];
+                match Capabilities::parse(spec) {
+                    Ok(c) => caps = c,
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        exit(1);
+                    }
                 }
             }
             "-r" | "--run" => {
@@ -175,7 +202,7 @@ fn main() {
     };
 
     if emit_c {
-        match Compiler::emit_native_c_spanned(&program, Some(&spans)) {
+        match Compiler::emit_native_c_with_caps(&program, Some(&spans), caps) {
             Ok(c_code) => {
                 if let Err(e) = fs::write(&out_path, c_code) {
                     eprintln!("Error writing C output {}: {}", out_path.display(), e);
@@ -196,7 +223,7 @@ fn main() {
     } else {
         OptLevel::Release
     };
-    if let Err(e) = Compiler::compile_to_binary_spanned(&program, Some(&spans), &out_path, opt, gui_mode) {
+    if let Err(e) = Compiler::compile_to_binary_with_caps(&program, Some(&spans), &out_path, opt, gui_mode, caps) {
         eprintln!("Compilation Error: {}", e);
         exit(1);
     }
@@ -322,8 +349,9 @@ fn watch_and_run(input_path: &Path, gui_mode: bool) {
 fn print_usage() {
     println!("LLIR Toolchain (llirc) v{}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
-    println!("  llirc <input.llir> [-o <output>] [--fast] [--gui]  Compile to native binary");
-    println!("  llirc run <input.llir> [--fast]                    Run script directly");
-    println!("  llirc watch <input.llir> [--gui]                   Auto-recompile & restart on edit");
-    println!("  llirc <input.llir> -c [-o <output.c>]              Emit standalone POSIX/Win32 C code");
+    println!("  llirc <input.llir> [-o <output>] [--fast] [--gui] [--cap=<caps>]  Compile to native binary");
+    println!("  llirc run <input.llir> [--fast] [--cap=<caps>]                      Run script directly");
+    println!("  llirc watch <input.llir> [--gui]                                    Auto-recompile & restart on edit");
+    println!("  llirc <input.llir> -c [-o <output.c>] [--cap=<caps>]                Emit standalone POSIX/Win32 C code");
+    println!("  Capabilities (--cap): net,sqlite,gpu,sh,fs (or all, none)");
 }

@@ -50,6 +50,76 @@ pub enum OptLevel {
     Release,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub net: bool,
+    pub sqlite: bool,
+    pub gpu: bool,
+    pub sh: bool,
+    pub fs: bool,
+}
+
+impl Default for Capabilities {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl Capabilities {
+    pub fn all() -> Self {
+        Self {
+            net: true,
+            sqlite: true,
+            gpu: true,
+            sh: true,
+            fs: true,
+        }
+    }
+
+    pub fn none() -> Self {
+        Self {
+            net: false,
+            sqlite: false,
+            gpu: false,
+            sh: false,
+            fs: false,
+        }
+    }
+
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let trimmed = spec.trim();
+        if trimmed.eq_ignore_ascii_case("all") {
+            return Ok(Self::all());
+        }
+        if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
+            return Ok(Self::none());
+        }
+        let mut caps = Self::none();
+        for part in trimmed.split(',') {
+            let p = part.trim().to_ascii_lowercase();
+            if p.is_empty() {
+                continue;
+            }
+            match p.as_str() {
+                "net" => caps.net = true,
+                "sqlite" => caps.sqlite = true,
+                "gpu" => caps.gpu = true,
+                "sh" => caps.sh = true,
+                "fs" => caps.fs = true,
+                "all" => caps = Self::all(),
+                "none" => {}
+                _ => {
+                    return Err(format!(
+                        "Unknown capability '{}' (expected net, sqlite, gpu, sh, fs, all, none)",
+                        part.trim()
+                    ))
+                }
+            }
+        }
+        Ok(caps)
+    }
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 14695981039346656037;
     for &b in bytes {
@@ -464,25 +534,138 @@ pub struct Compiler;
 
 impl Compiler {
     pub fn emit_native_c(program: &Program) -> Result<String, CodegenError> {
-        Self::emit_c_internal(program, true, None)
+        Self::emit_c_internal_with_caps(program, true, None, Capabilities::all())
     }
 
     pub fn emit_native_c_spanned(
         program: &Program,
         spans: Option<&[SpanNode]>,
     ) -> Result<String, CodegenError> {
-        Self::emit_c_internal(program, true, spans)
+        Self::emit_c_internal_with_caps(program, true, spans, Capabilities::all())
+    }
+
+    pub fn emit_native_c_with_caps(
+        program: &Program,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+    ) -> Result<String, CodegenError> {
+        Self::emit_c_internal_with_caps(program, true, spans, caps)
     }
 
     pub fn emit_thin_c(program: &Program) -> Result<String, CodegenError> {
-        Self::emit_c_internal(program, false, None)
+        Self::emit_c_internal_with_caps(program, false, None, Capabilities::all())
     }
 
     pub fn emit_thin_c_spanned(
         program: &Program,
         spans: Option<&[SpanNode]>,
     ) -> Result<String, CodegenError> {
-        Self::emit_c_internal(program, false, spans)
+        Self::emit_c_internal_with_caps(program, false, spans, Capabilities::all())
+    }
+
+    pub fn emit_thin_c_with_caps(
+        program: &Program,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+    ) -> Result<String, CodegenError> {
+        Self::emit_c_internal_with_caps(program, false, spans, caps)
+    }
+
+    fn opcode_required_cap(op: &Opcode) -> Option<&'static str> {
+        match op {
+            Opcode::Socket
+            | Opcode::Bind
+            | Opcode::Listen
+            | Opcode::Accept
+            | Opcode::Write
+            | Opcode::Read
+            | Opcode::Close
+            | Opcode::ReadReq
+            | Opcode::ReqMethod
+            | Opcode::ReqPath
+            | Opcode::ReqBody
+            | Opcode::Resp
+            | Opcode::Serve
+            | Opcode::ServeTLS
+            | Opcode::Route
+            | Opcode::Param
+            | Opcode::ReqQuery
+            | Opcode::ReqHeader
+            | Opcode::Http
+            | Opcode::HttpStatus
+            | Opcode::WSConnect
+            | Opcode::WSSend
+            | Opcode::WSRecv
+            | Opcode::WSClose => Some("net"),
+            Opcode::SQL | Opcode::SQLExec | Opcode::SQLId => Some("sqlite"),
+            Opcode::GPUInfo
+            | Opcode::GPUAvailable
+            | Opcode::GPUAdd
+            | Opcode::GPUMul
+            | Opcode::GPUDot
+            | Opcode::GPUMatMul
+            | Opcode::GPUKernel => Some("gpu"),
+            Opcode::Exec | Opcode::Sh => Some("sh"),
+            Opcode::KVSet
+            | Opcode::KVGet
+            | Opcode::FileWrite
+            | Opcode::FileRead
+            | Opcode::FileAppend
+            | Opcode::FileExists
+            | Opcode::Mkdir
+            | Opcode::DirList
+            | Opcode::Import => Some("fs"),
+            _ => None,
+        }
+    }
+
+    fn validate_expr_caps(
+        expr: &Expr,
+        caps: Capabilities,
+        depth: usize,
+    ) -> Result<(), CodegenError> {
+        if depth > MAX_CODEGEN_DEPTH {
+            return Err(CodegenError::CompileError(
+                "Nesting depth exceeds compiler limit".to_string(),
+            ));
+        }
+        match expr {
+            Expr::Atom(op) => {
+                if let Some(cap) = Self::opcode_required_cap(op) {
+                    let allowed = match cap {
+                        "net" => caps.net,
+                        "sqlite" => caps.sqlite,
+                        "gpu" => caps.gpu,
+                        "sh" => caps.sh,
+                        "fs" => caps.fs,
+                        _ => true,
+                    };
+                    if !allowed {
+                        return Err(CodegenError::CompileError(format!(
+                            "Capability '{}' is disabled by --cap (required for {:?})",
+                            cap, op
+                        )));
+                    }
+                }
+            }
+            Expr::List(items) => {
+                for item in items {
+                    Self::validate_expr_caps(item, caps, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn validate_capabilities(
+        program: &Program,
+        caps: Capabilities,
+    ) -> Result<(), CodegenError> {
+        for expr in &program.exprs {
+            Self::validate_expr_caps(expr, caps, 0)?;
+        }
+        Ok(())
     }
 
     fn has_ui_widgets_expr(expr: &Expr, depth: usize) -> bool {
@@ -1030,12 +1213,29 @@ impl Compiler {
         }
     }
 
-    fn emit_c_internal(
+    fn emit_c_internal_with_caps(
         program: &Program,
         standalone: bool,
         spans: Option<&[SpanNode]>,
+        caps: Capabilities,
     ) -> Result<String, CodegenError> {
+        Self::validate_capabilities(program, caps)?;
         let mut out = String::new();
+        if !caps.net {
+            out.push_str("#define LLIR_NO_NET 1\n");
+        }
+        if !caps.sqlite {
+            out.push_str("#define LLIR_NO_SQLITE 1\n");
+        }
+        if !caps.gpu {
+            out.push_str("#define LLIR_NO_GPU 1\n");
+        }
+        if !caps.sh {
+            out.push_str("#define LLIR_NO_SH 1\n");
+        }
+        if !caps.fs {
+            out.push_str("#define LLIR_NO_FS 1\n");
+        }
         if standalone {
             out.push_str("#define _POSIX_C_SOURCE 200809L\n");
             out.push_str("#define _WIN32_WINNT 0x0601\n");
@@ -1529,9 +1729,10 @@ impl Compiler {
                 }
             }
             let mut srv_body = String::new();
+            srv_body.push_str("    llir_req_arena_enter();\n");
             if sw.is_tls {
                 srv_body.push_str(&format!(
-                    "    if (!llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); return; }}\n",
+                    "    if (!llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); llir_req_arena_leave(); llir_scratch_reset(); return; }}\n",
                     sw.id
                 ));
             }
@@ -1585,6 +1786,7 @@ impl Compiler {
             srv_body.push_str("    }\n");
             srv_body.push_str("    if (llir_tls_get_sock() >= 0) llir_sock_close(llir_tls_get_sock());\n");
             srv_body.push_str("    llir_tls_set_req(NULL, -1);\n");
+            srv_body.push_str("    llir_req_arena_leave();\n");
             srv_body.push_str("    llir_scratch_reset();\n");
 
             top_level.push_str(&format!(
@@ -5652,12 +5854,30 @@ impl Compiler {
         opt: OptLevel,
         gui_subsystem: bool,
     ) -> Result<(), CodegenError> {
+        Self::compile_to_binary_with_caps(
+            program,
+            spans,
+            out_path,
+            opt,
+            gui_subsystem,
+            Capabilities::all(),
+        )
+    }
+
+    pub fn compile_to_binary_with_caps(
+        program: &Program,
+        spans: Option<&[SpanNode]>,
+        out_path: &Path,
+        opt: OptLevel,
+        gui_subsystem: bool,
+        caps: Capabilities,
+    ) -> Result<(), CodegenError> {
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let c_src = Self::emit_thin_c_spanned(program, spans)?;
+        let c_src = Self::emit_thin_c_with_caps(program, spans, caps)?;
         let compiler_cmd = if cfg!(windows) { "clang" } else { "gcc" };
         let rt_obj = Self::ensure_cached_runtime_obj(compiler_cmd)?;
 

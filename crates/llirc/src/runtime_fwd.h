@@ -59,6 +59,8 @@ typedef void (*LlirUiCallback)(int widget_id);
 
 extern void llir_scratch_reset(void);
 extern void llir_scratch_thread_cleanup(void);
+extern void llir_req_arena_enter(void);
+extern void llir_req_arena_leave(void);
 extern void llir_cleanup(void);
 extern void llir_free(void* ptr);
 extern void llir_str_assign(const char** var, char** owned_slot, const char* val);

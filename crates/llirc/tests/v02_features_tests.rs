@@ -615,19 +615,72 @@ fn test_v03_websocket_client_e2e() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
 
+    // SHA-1 + Base64 helpers for RFC 6455 accept computation in the mock server.
+    fn ws_sha1(input: &[u8]) -> [u8; 20] {
+        let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+        let bit_len = (input.len() as u64) * 8;
+        let mut msg = input.to_vec();
+        msg.push(0x80);
+        while msg.len() % 64 != 56 { msg.push(0); }
+        msg.extend_from_slice(&bit_len.to_be_bytes());
+        for chunk in msg.chunks(64) {
+            let mut w = [0u32; 80];
+            for i in 0..16 { w[i] = u32::from_be_bytes(chunk[i*4..i*4+4].try_into().unwrap()); }
+            for i in 16..80 { w[i] = (w[i-3]^w[i-8]^w[i-14]^w[i-16]).rotate_left(1); }
+            let (mut a,mut b,mut c,mut d,mut e) = (h[0],h[1],h[2],h[3],h[4]);
+            for i in 0..80 {
+                let (f,k) = match i {
+                    0..=19  => (( b &  c)|((!b)& d), 0x5A827999u32),
+                    20..=39 => (  b ^  c ^ d,         0x6ED9EBA1u32),
+                    40..=59 => (( b &  c)|( b & d)|( c & d), 0x8F1BBCDCu32),
+                    _       => (  b ^  c ^ d,         0xCA62C1D6u32),
+                };
+                let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
+                e=d; d=c; c=b.rotate_left(30); b=a; a=tmp;
+            }
+            h[0]=h[0].wrapping_add(a); h[1]=h[1].wrapping_add(b);
+            h[2]=h[2].wrapping_add(c); h[3]=h[3].wrapping_add(d); h[4]=h[4].wrapping_add(e);
+        }
+        let mut out = [0u8;20];
+        for i in 0..5 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+        out
+    }
+    fn ws_b64(data: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let (a,b,cc) = (c[0] as usize, c.get(1).copied().unwrap_or(0) as usize, c.get(2).copied().unwrap_or(0) as usize);
+            let n = (a<<16)|(b<<8)|cc;
+            s.push(T[(n>>18)&63] as char); s.push(T[(n>>12)&63] as char);
+            s.push(if c.len()>1 { T[(n>>6)&63] as char } else { '=' });
+            s.push(if c.len()>2 { T[n&63] as char }      else { '=' });
+        }
+        s
+    }
+
     let srv = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        // Read all request headers and capture Sec-WebSocket-Key
+        let mut client_key = String::new();
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                 break;
             }
+            if line.to_ascii_lowercase().starts_with("sec-websocket-key:") {
+                client_key = line.splitn(2, ':').nth(1).unwrap_or("").trim().to_owned();
+            }
         }
-        // RFC 6455 accept for key "dGhlIHNhbXBsZSBub25jZQ==" is "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-        let _ = stream.write_all(
-            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+        // Compute RFC 6455 Sec-WebSocket-Accept from the actual nonce
+        let guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+        let accept_input = format!("{}{}", client_key, guid);
+        let accept = ws_b64(&ws_sha1(accept_input.as_bytes()));
+        let handshake = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            accept
         );
+        let _ = stream.write_all(handshake.as_bytes());
         // Read masked client frame
         let mut hdr = [0u8; 2];
         reader.read_exact(&mut hdr).unwrap();
