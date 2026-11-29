@@ -77,24 +77,41 @@ pub fn parse_file_with_spans(path: &Path) -> Result<(Program, Vec<SpanNode>), Pa
         ParseError::ImportError(format!("Failed reading {}: {}", path.display(), e))
     })?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let canon_root = fs::canonicalize(base_dir).ok();
     let mut imported = HashSet::new();
     let mut active = HashSet::new();
     if let Ok(canon) = fs::canonicalize(path) {
         imported.insert(canon.clone());
         active.insert(canon);
     }
-    parse_with_imports_rec(&src, Some(base_dir), 0, &mut imported, &mut active)
+    parse_with_imports_rec(
+        &src,
+        Some(base_dir),
+        canon_root.as_deref(),
+        0,
+        &mut imported,
+        &mut active,
+    )
 }
 
 pub fn parse_with_imports(input: &str, base_dir: Option<&Path>) -> Result<(Program, Vec<SpanNode>), ParseError> {
+    let canon_root = base_dir.and_then(|d| fs::canonicalize(d).ok());
     let mut imported = HashSet::new();
     let mut active = HashSet::new();
-    parse_with_imports_rec(input, base_dir, 0, &mut imported, &mut active)
+    parse_with_imports_rec(
+        input,
+        base_dir,
+        canon_root.as_deref(),
+        0,
+        &mut imported,
+        &mut active,
+    )
 }
 
 fn parse_with_imports_rec(
     input: &str,
     base_dir: Option<&Path>,
+    root_dir: Option<&Path>,
     import_depth: usize,
     imported: &mut HashSet<PathBuf>,
     active: &mut HashSet<PathBuf>,
@@ -128,19 +145,47 @@ fn parse_with_imports_rec(
                         )));
                     }
                 };
+                if rel.contains('\0') {
+                    return Err(ParseError::ImportError(format!(
+                        "{}:{}: Import path cannot contain NUL byte",
+                        sp.line, sp.col
+                    )));
+                }
+                let rel_path = Path::new(rel);
+                if rel_path.is_absolute()
+                    || rel_path.components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::Prefix(_) | std::path::Component::RootDir
+                        )
+                    })
+                {
+                    return Err(ParseError::ImportError(format!(
+                        "{}:{}: Absolute Import path '{}' is forbidden",
+                        sp.line, sp.col, rel
+                    )));
+                }
                 let dir = base_dir.ok_or_else(|| {
                     ParseError::ImportError(format!(
                         "{}:{}: Import requires a source file base directory",
                         sp.line, sp.col
                     ))
                 })?;
-                let target = dir.join(rel);
+                let target = dir.join(rel_path);
                 let canon = fs::canonicalize(&target).map_err(|e| {
                     ParseError::ImportError(format!(
                         "{}:{}: Cannot resolve Import '{}': {}",
                         sp.line, sp.col, target.display(), e
                     ))
                 })?;
+                if let Some(root) = root_dir {
+                    if !canon.starts_with(root) {
+                        return Err(ParseError::ImportError(format!(
+                            "{}:{}: Import '{}' escapes project root directory",
+                            sp.line, sp.col, rel
+                        )));
+                    }
+                }
                 if active.contains(&canon) {
                     return Err(ParseError::ImportError(format!(
                         "{}:{}: Circular Import detected for '{}'",
@@ -160,6 +205,7 @@ fn parse_with_imports_rec(
                 let (sub_prog, sub_spans) = parse_with_imports_rec(
                     &child_src,
                     canon.parent(),
+                    root_dir,
                     import_depth + 1,
                     imported,
                     active,

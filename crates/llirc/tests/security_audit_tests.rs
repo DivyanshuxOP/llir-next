@@ -298,3 +298,320 @@ fn test_compile_to_binary_does_not_clobber_existing_c_file() {
         "compile_to_binary must use a unique private temp path, not clobber <out>.c"
     );
 }
+
+// ============================================================================
+// Pentest, Exploitation, SSRF, Smuggling, Checksum, Injection & Leak Tests
+// ============================================================================
+
+#[test]
+fn test_pentest_http_rejects_non_http_schemes_and_restricts_curl_redir() {
+    let src = r#"
+        (Set f (Http "GET" "file:///etc/passwd"))
+        (Set ef (Err))
+        (Set g (Http "GET" "gopher://127.0.0.1:6379/_INFO"))
+        (Set eg (Err))
+        (Set d (Http "GET" "dict://127.0.0.1:11211/stats"))
+        (If (Not (EqS f "")) (Ret 1))
+        (If (Not (Has ef "scheme")) (Ret 2))
+        (If (Not (EqS g "")) (Ret 3))
+        (If (Not (Has eg "scheme")) (Ret 4))
+        (If (Not (EqS d "")) (Ret 5))
+        (P "SSRF_BLOCKED_OK\n")
+        (Ret 0)
+    "#;
+    let prog = parse(src).unwrap();
+    let c_code = Compiler::emit_native_c(&prog).unwrap();
+    assert!(
+        c_code.contains("\"--proto\", \"=http,https\"") || c_code.contains("\"--proto\"") && c_code.contains("\"=http,https\""),
+        "curl fallback must restrict protocols to http/https"
+    );
+    assert!(
+        c_code.contains("CURLOPT_PROTOCOLS") && c_code.contains("CURLOPT_REDIR_PROTOCOLS"),
+        "libcurl in-process path must enforce protocol allowlist"
+    );
+
+    let exe = Path::new("target/test_pentest_ssrf.exe");
+    Compiler::compile_to_binary(&prog, exe).expect("SSRF test compile failed");
+    let out = std::process::Command::new(exe).output().expect("SSRF test run failed");
+    let _ = fs::remove_file(exe);
+    assert!(
+        out.status.success(),
+        "SSRF test failed ({:?}): {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("SSRF_BLOCKED_OK"));
+}
+
+#[test]
+fn test_pentest_http_and_ws_reject_crlf_injection() {
+    let src = r#"
+        (Set r1 (Http "GET" "http://127.0.0.1:9/x\r\nEvil: injected"))
+        (Set w1 (WSConnect "ws://127.0.0.1:9/chat\r\nEvil: injected"))
+        (If (Not (EqS r1 "")) (Ret 1))
+        (If (>= w1 0) (Ret 2))
+        (P "CRLF_BLOCKED_OK\n")
+        (Ret 0)
+    "#;
+    let prog = parse(src).unwrap();
+    let exe = Path::new("target/test_pentest_crlf.exe");
+    Compiler::compile_to_binary(&prog, exe).expect("CRLF test compile failed");
+    let out = std::process::Command::new(exe).output().expect("CRLF test run failed");
+    let _ = fs::remove_file(exe);
+    assert!(
+        out.status.success(),
+        "CRLF test failed ({:?}): {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("CRLF_BLOCKED_OK"));
+}
+
+#[test]
+fn test_pentest_import_blocks_absolute_and_parent_traversal() {
+    use llir_syntax::parser::parse_with_imports;
+    let base = std::env::temp_dir().join(format!("llir_imp_sec_{}", std::process::id()));
+    let proj = base.join("proj");
+    let sub = proj.join("sub");
+    let _ = fs::create_dir_all(&sub);
+    fs::write(base.join("outside.llir"), "(Set leaked 1)\n").unwrap();
+    fs::write(sub.join("ok.llir"), "(Set ok_mod 77)\n").unwrap();
+
+    // 1. Valid subdir import inside root succeeds
+    let valid_res = parse_with_imports("(Import \"sub/ok.llir\")\n(Ret ok_mod)", Some(&proj));
+    assert!(valid_res.is_ok(), "Subdir import inside root should succeed: {:?}", valid_res.err());
+
+    // 2. Parent traversal escaping root must be rejected
+    let esc_res = parse_with_imports("(Import \"../outside.llir\")\n(Ret 0)", Some(&proj));
+    assert!(esc_res.is_err(), "Parent traversal Import outside root must fail");
+
+    // 3. Absolute path must be rejected
+    let abs_outside = base.join("outside.llir");
+    let abs_src = format!("(Import \"{}\")\n(Ret 0)", abs_outside.display().to_string().replace('\\', "\\\\"));
+    let abs_res = parse_with_imports(&abs_src, Some(&proj));
+    assert!(abs_res.is_err(), "Absolute Import path must fail");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_pentest_serve_blocks_smuggling_and_handles_split_headers() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::thread;
+    use std::time::Duration;
+
+    let srv_src = r#"
+        (Serve "127.0.0.1" 19197
+            (Route "GET" "/ping"
+                (Resp 200 "text/plain" "pong"))
+            (Route "POST" "/api"
+                (Resp 200 "text/plain" (ReqBody))))
+    "#;
+    let prog = parse(srv_src).unwrap();
+    let exe = Path::new("target/test_pentest_serve.exe");
+    Compiler::compile_to_binary(&prog, exe).expect("Serve pentest compile failed");
+    let mut child = std::process::Command::new(exe).spawn().expect("spawn Serve");
+
+    // Wait up to 3s for port 19197
+    let mut connected = false;
+    for _ in 0..30 {
+        if TcpStream::connect("127.0.0.1:19197").is_ok() {
+            connected = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(connected, "Serve did not bind 127.0.0.1:19197 in time");
+
+    let send_raw = |chunks: &[&[u8]], pause_ms: u64| -> String {
+        let mut s = TcpStream::connect("127.0.0.1:19197").unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        for (idx, c) in chunks.iter().enumerate() {
+            if idx > 0 && pause_ms > 0 {
+                thread::sleep(Duration::from_millis(pause_ms));
+            }
+            s.write_all(c).unwrap();
+        }
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+
+    // 1. Split TCP header segments should succeed 200 OK -> "pong"
+    let r_split = send_raw(&[b"GET /ping", b" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"], 25);
+    assert!(r_split.starts_with("HTTP/1.1 200 OK") && r_split.ends_with("pong"), "split hdr resp={}", r_split);
+
+    // 2. Duplicate Content-Length (CL.CL smuggling) -> 400 Bad Request
+    let r_clcl = send_raw(
+        &[b"POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhellohello"],
+        0,
+    );
+    assert!(r_clcl.starts_with("HTTP/1.1 400 Bad Request"), "CL.CL resp={}", r_clcl);
+
+    // 3. Content-Length + Transfer-Encoding (CL.TE smuggling) -> 400 Bad Request
+    let r_clte = send_raw(
+        &[b"POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nhello"],
+        0,
+    );
+    assert!(r_clte.starts_with("HTTP/1.1 400 Bad Request"), "CL.TE resp={}", r_clte);
+
+    // 4. Negative Content-Length -> 400 Bad Request
+    let r_neg = send_raw(
+        &[b"POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n"],
+        0,
+    );
+    assert!(r_neg.starts_with("HTTP/1.1 400 Bad Request"), "neg CL resp={}", r_neg);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe);
+}
+
+#[test]
+fn test_pentest_sql_injection_and_comment_binding() {
+    let db = std::env::temp_dir().join(format!("llir_sqli_{}.db", std::process::id()));
+    let _ = fs::remove_file(&db);
+    let db_str = db.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"
+        (Set db "{}")
+        (SQLExec db "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT)")
+        (SQLExec db "INSERT INTO users (name, role) VALUES (?, ?)" "alice" "user")
+        (Set inj1 (SQL db "SELECT name FROM users WHERE name = ?" "alice' OR '1'='1"))
+        (Set inj2 (SQL db "SELECT name FROM users WHERE name = ?" "'; DROP TABLE users; --"))
+        (Set alive (SQL db "SELECT name FROM users -- ignore ? comment\nWHERE name = ?" "alice"))
+        (If (Not (EqS inj1 "[]")) (Ret 1))
+        (If (Not (EqS inj2 "[]")) (Ret 2))
+        (If (Not (Has alive "alice")) (Ret 3))
+        (P "SQLI_DEFENDED_OK\n")
+        (Ret 0)
+        "#,
+        db_str
+    );
+    let prog = parse(&src).unwrap();
+    let exe = Path::new("target/test_pentest_sqli.exe");
+    Compiler::compile_to_binary(&prog, exe).expect("SQLi compile failed");
+    let out = std::process::Command::new(exe).output().expect("SQLi run failed");
+    let _ = fs::remove_file(exe);
+    let _ = fs::remove_file(&db);
+    assert!(
+        out.status.success(),
+        "SQLi test failed ({:?}): {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("SQLI_DEFENDED_OK"));
+}
+
+#[test]
+fn test_checksum_sha256_and_hmac_rfc_vectors() {
+    // NIST SHA-256 vectors + RFC 4231 Test Case #2 ("Jefe" / "what do ya want for nothing?")
+    let src = r#"
+        (If (Not (EqS (SHA256 "") "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) (Ret 1))
+        (If (Not (EqS (SHA256 "abc") "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) (Ret 2))
+        (If (Not (EqS (HMAC "Jefe" "what do ya want for nothing?") "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")) (Ret 3))
+        (P "CHECKSUM_OK\n")
+        (Ret 0)
+    "#;
+    let prog = parse(src).unwrap();
+    let exe = Path::new("target/test_checksum_vectors.exe");
+    Compiler::compile_to_binary(&prog, exe).expect("Checksum compile failed");
+    let out = std::process::Command::new(exe).output().expect("Checksum run failed");
+    let _ = fs::remove_file(exe);
+    assert!(
+        out.status.success(),
+        "Checksum vector test failed ({:?}): {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("CHECKSUM_OK"));
+}
+
+#[test]
+fn test_security_asan_ubsan_leaks_redos_malformed_inputs() {
+    let src = r#"
+        ; 1. Pathological ReDoS must abort fast and return 0 without hanging
+        (If (!= (RxMatch "(a+)+$" "aaaaaaaaaaaaaaaaaaaaaaa!") 0) (Ret 1))
+        ; 2. Unclosed char class inside group must not read out-of-bounds
+        (Set bad_rx (RxMatch "([a)" "abc"))
+        (If (!= bad_rx 0) (Ret 5))
+        ; 3. Malformed CSV (escaped quote on row 1, unclosed quote on row 2)
+        (Set csv_rows (CSVDec "\"a\"\"b\",ok\n\"unclosed,field"))
+        (If (!= (VLen csv_rows) 2) (Ret 2))
+        ; 4. Malformed JSON must fail cleanly (Nil) without leaks
+        (Set bad_j (JDec "{\"k\":[1,2"))
+        (If (!= (VLen (JPath bad_j "k")) 0) (Ret 6))
+        (If (!= (MHas (M "a" 1) "b") 0) (Ret 3))
+        ; 5. Non-finite float JSON encoding must emit valid JSON null instead of nan/inf
+        (Set inf_v (Flt "inf"))
+        (Set jf (JEnc (M "val" inf_v)))
+        (If (Not (Has jf "null")) (Ret 4))
+        ; 6. Heavy iteration stress over DynVec/DynMap/Regex/CSV
+        (Set tmp_v (CSVDec "x"))
+        (Set tmp_r "")
+        (Set tmp_j (JDec "{}"))
+        (For i 0 200
+            (Set tmp_v (CSVDec "a,b,c\n1,2,3"))
+            (Set tmp_r (RxRep "([a-z]+)" "abc-123" "[$1]"))
+            (Set tmp_j (JDec "{\"x\":42}")))
+        (If (!= (VLen tmp_v) 2) (Ret 7))
+        (If (!= (Int (JGet tmp_j "x")) 42) (Ret 8))
+        (If (Not (Has tmp_r "[abc]")) (Ret 9))
+        (Ret 0)
+    "#;
+    let prog = parse(src).expect("Failed parsing security stress test");
+    let mut c_code = Compiler::emit_native_c(&prog).expect("Failed emitting C");
+
+    // Verify zero residual arena allocations after llir_cleanup() by calling an explicit audit wrapper
+    let marker = "return 0;\n}\n";
+    assert!(c_code.contains("int main("), "Expected main function");
+    c_code = c_code.replace(
+        marker,
+        "    llir_cleanup();\n    if (g_llir_arena.alloc_count != 0) { fprintf(stderr, \"ARENA_LEAK:%zu\\n\", g_llir_arena.alloc_count); return 99; }\n    return 0;\n}\n",
+    );
+
+    let _ = fs::create_dir_all("target");
+    let c_path = Path::new("target/test_sec_asan_stress.c");
+    let exe_path = Path::new("target/test_sec_asan_stress.exe");
+    fs::write(c_path, c_code).unwrap();
+
+    let compiler = if cfg!(windows) { "clang" } else { "gcc" };
+    let mut cmd = std::process::Command::new(compiler);
+    cmd.args([
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-function",
+        "-Werror",
+        "-O1",
+        "-g",
+        "-fsanitize=address,undefined",
+        c_path.to_str().unwrap(),
+        "-o",
+        exe_path.to_str().unwrap(),
+    ]);
+    if cfg!(windows) {
+        cmd.args(["-lws2_32", "-luser32", "-lgdi32"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl"]);
+    }
+    let build = cmd.output().expect("Failed compiling ASan security stress test");
+    let _ = fs::remove_file(c_path);
+    assert!(
+        build.status.success(),
+        "Strict -Werror ASan+UBSan build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = std::process::Command::new(exe_path).output().expect("Failed running ASan security stress test");
+    let _ = fs::remove_file(exe_path);
+    assert!(
+        run.status.success(),
+        "ASan+UBSan+Leak stress test failed ({:?}): stdout={} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
