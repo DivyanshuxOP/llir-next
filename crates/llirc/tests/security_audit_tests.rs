@@ -558,18 +558,21 @@ fn test_security_asan_ubsan_leaks_redos_malformed_inputs() {
         (If (!= (VLen tmp_v) 2) (Ret 7))
         (If (!= (Int (JGet tmp_j "x")) 42) (Ret 8))
         (If (Not (Has tmp_r "[abc]")) (Ret 9))
-        (Ret 0)
     "#;
     let prog = parse(src).expect("Failed parsing security stress test");
     let mut c_code = Compiler::emit_native_c(&prog).expect("Failed emitting C");
 
-    // Verify zero residual arena allocations after llir_cleanup() by calling an explicit audit wrapper
-    let marker = "return 0;\n}\n";
+    // Verify zero residual arena allocations after llir_cleanup() at the end of main()
+    let marker = "    llir_exit_cleanup(llir_v_last, llir_v_client);\n    return llir_ret_code;\n}\n";
     assert!(c_code.contains("int main("), "Expected main function");
-    c_code = c_code.replace(
-        marker,
-        "    llir_cleanup();\n    if (g_llir_arena.alloc_count != 0) { fprintf(stderr, \"ARENA_LEAK:%zu\\n\", g_llir_arena.alloc_count); return 99; }\n    return 0;\n}\n",
-    );
+    if let Some(pos) = c_code.rfind(marker) {
+        c_code.replace_range(
+            pos..pos + marker.len(),
+            "    llir_exit_cleanup(llir_v_last, llir_v_client);\n    llir_cleanup();\n    if (g_llir_arena.alloc_count != 0) { fprintf(stderr, \"ARENA_LEAK:%zu\\n\", g_llir_arena.alloc_count); return 99; }\n    return llir_ret_code;\n}\n",
+        );
+    } else {
+        panic!("Expected final return llir_ret_code in main()");
+    }
 
     let _ = fs::create_dir_all("target");
     let c_path = Path::new("target/test_sec_asan_stress.c");
