@@ -1,23 +1,30 @@
 # LLIR (Low-Level Intermediate Representation) v0.4
 
-An ultra-compact, type-checked, memory-safe systems language built for LLMs and lean servers.  
-Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero runtime bloat.
+> Ultra-compact, type-checked, memory-safe systems language built for LLMs and lean edge servers.  
+> Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero Python, Electron, or JVM bloat.
 
 ## Highlights
-- **Tiny Server Footprint:** Concurrent HTTP/1.1 (`Serve`) & native HTTPS TLS (`ServeTLS`) backed by a 16-thread worker pool (256-slot queue), HTTP/1.1 `Connection: keep-alive` (up to 64 requests/conn with pipelining buffer), per-request heap arena (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
+- **Lean Concurrent HTTP/1.1 & TLS Server:** `Serve` and native `ServeTLS` backed by a 16-thread worker pool (256-slot queue), HTTP/1.1 `Connection: keep-alive` (up to 64 requests/connection with pipelining buffer), per-request heap arenas (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
 - **Security & Sandboxing:**
-  - **Capability Flags (`--cap`):** Restrict untrusted scripts at compile time (`--cap=net,sqlite,gpu,sh,fs` or `none`).
+  - **Capability Flags (`--cap`):** Restrict untrusted scripts at compile time (`--cap=net,sqlite,gpu,sh,fs`, `all`, or `none`).
   - **SSRF Guard (`LLIR_BLOCK_PRIVATE_NET=1`):** Blocks loopback, RFC 1918, link-local (`169.254/16`), CGNAT, and private IPv6 ranges with DNS-pinning and redirect disabling.
-  - **Origin & Security Logging:** `LLIR_ALLOWED_ORIGIN=<origin>` enforces strict `Origin` matching on server requests; `LLIR_SECURITY_LOG=1` emits `[llir-sec:...]` audit logs to `stderr`.
+  - **Origin & Audit Logging:** `LLIR_ALLOWED_ORIGIN=<origin>` enforces strict `Origin` matching on server requests; `LLIR_SECURITY_LOG=1` emits `[llir-sec:...]` logs to `stderr`.
   - **Hardened URL & WebSockets:** Strict URL validation, CSPRNG `Sec-WebSocket-Key` + SHA-1 `Sec-WebSocket-Accept` verification, and concurrent-close-safe WS handles.
-  - **Platform Backends:** Uses WinHTTP/Schannel on Windows and `libcurl`/`OpenSSL` system CA store on Linux (`gcc`/`clang` with `-ffunction-sections -fdata-sections -Wl,--gc-sections` + cached precompiled runtime).
-- **In-Process Integrations (No Subprocess Bloat):**
+- **In-Process Integrations (Zero Subprocess Bloat):**
   - **SQLite (`?`-bound):** `dlopen("libsqlite3.so.0")` on Linux, `winsqlite3.dll` on Windows.
-  - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` on Linux, `winhttp.dll` on Windows (`curl` fallback).
-  - **WebSockets (`ws://` / `wss://`):** RFC 6455 client via OpenSSL (`dlopen("libssl.so.3")`).
+  - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` / OpenSSL system CA store on Linux; WinHTTP / Schannel on Windows.
+  - **WebSockets (`ws://` / `wss://`):** RFC 6455 client via OpenSSL (`dlopen("libssl.so.3")`) / native sockets.
   - **GPU Compute (`OpenCL 1.2` + CPU fallback):** Vector ops, dot product, matrix multiply, and custom OpenCL kernels (`OpenCL.dll` / `libOpenCL.so.1`) with automatic C11 CPU fallback.
   - **Native Desktop & Terminal UI:** Real Win32 native controls (`--gui`) on Windows; interactive `dlopen` ncurses TUI on Linux.
 - **Batteries Included:** JSON (`JDec`/`JEnc`/`JPath`), CSV (`CSVDec`/`CSVEnc`), ReDoS-guarded Regex (`RxMatch`/`RxFind`/`RxRep`), SHA-256 / HMAC-SHA256, multi-file `(Import ...)`, `(For ...)`, `(Break)`/`(Continue)`, `--watch` hot-reload, and `line:col` compiler diagnostics.
+
+## Runtime & Security Environment Variables
+
+| Variable | Effect |
+| :--- | :--- |
+| `LLIR_BLOCK_PRIVATE_NET=1` | Block outbound `Http` / `WSConnect` to loopback, RFC 1918, link-local, and private IPv6 ranges |
+| `LLIR_ALLOWED_ORIGIN=<url>` | Reject server requests whose `Origin` header does not match `<url>` (`400 Bad Request`) |
+| `LLIR_SECURITY_LOG=1` | Emit structured `[llir-sec:...]` security rejection logs to `stderr` |
 
 ## Quick Start
 
