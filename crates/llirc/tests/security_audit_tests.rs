@@ -1346,3 +1346,176 @@ static void llir_test_v05_threads(void) {
     let _ = fs::remove_file(exe_path);
     assert!(run.status.success(), "Thread reclamation failed: {}", String::from_utf8_lossy(&run.stderr));
 }
+
+#[test]
+fn test_v05_slab_realloc_overflow_and_budget_limit() {
+    let prog = parse(r#"(P "ok")"#).unwrap();
+    let base_c = Compiler::emit_native_c(&prog).expect("emit_native_c");
+    let harness = r#"
+static void llir_test_v05_slab_edges(void) {
+    LlirDynMap* gmap = llir_dynmap_new();
+    llir_req_arena_enter();
+    g_llir_req_arena->limit = 131072U;
+
+    char* p1 = (char*)llir_alloc(16);
+    memcpy(p1, "first-block", 12);
+    char* p2 = (char*)llir_alloc(32);
+    memcpy(p2, "second-block", 13);
+
+    /* Non-latest realloc must preserve bytes */
+    char* p1b = (char*)llir_realloc(p1, 128);
+    if (!p1b || strcmp(p1b, "first-block") != 0) { fprintf(stderr, "non-latest realloc failed\n"); exit(1); }
+    /* Shrink & zero-size realloc */
+    char* p2s = (char*)llir_realloc(p2, 0);
+    if (!p2s) { fprintf(stderr, "zero realloc failed\n"); exit(1); }
+    /* llir_free on slab ptr must be safe no-op */
+    llir_free(p1b);
+    llir_free(p2s);
+    /* Overflow must return NULL */
+    if (llir_alloc(SIZE_MAX - 8) != NULL) { fprintf(stderr, "overflow alloc should fail\n"); exit(1); }
+    /* Budget exhaustion must return NULL */
+    if (llir_alloc(100000) == NULL) { fprintf(stderr, "expected 100KB alloc to fit\n"); exit(1); }
+    if (llir_alloc(40000) != NULL) { fprintf(stderr, "expected budget overflow to return NULL\n"); exit(1); }
+
+    /* Repeated promotion of same request-owned value into global map */
+    LlirVal shared = llir_val_str(llir_strdup("shared-req-val"));
+    llir_dynmap_set(gmap, "a", shared);
+    llir_dynmap_set(gmap, "b", shared);
+    llir_req_arena_leave();
+
+    if (strcmp(llir_val_to_str(llir_dynmap_get(gmap, "a")), "shared-req-val") != 0 ||
+        strcmp(llir_val_to_str(llir_dynmap_get(gmap, "b")), "shared-req-val") != 0) {
+        fprintf(stderr, "repeated promotion failed\n");
+        exit(1);
+    }
+    llir_cleanup();
+}
+"#;
+    let marker = "int main(int argc, char** argv) {\n";
+    let pos = base_c.find(marker).expect("Expected main");
+    let mut c_code = base_c.clone();
+    c_code.insert_str(pos, harness);
+    let main_pos = c_code.find(marker).unwrap() + marker.len();
+    c_code.insert_str(main_pos, "    llir_test_v05_slab_edges();\n");
+
+    let _ = fs::create_dir_all("target");
+    let c_path = Path::new("target/test_v05_slab_edges.c");
+    let exe_name = if cfg!(windows) { "target/test_v05_slab_edges.exe" } else { "target/test_v05_slab_edges" };
+    let exe_path = Path::new(exe_name);
+    fs::write(c_path, c_code).unwrap();
+
+    let compiler = if cfg!(windows) { "clang" } else { "gcc" };
+    let mut cmd = std::process::Command::new(compiler);
+    cmd.args([
+        "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
+        "-O1", "-g", "-fsanitize=address,undefined",
+        c_path.to_str().unwrap(), "-o", exe_path.to_str().unwrap(),
+    ]);
+    if cfg!(windows) {
+        cmd.args(["-lws2_32", "-luser32", "-lgdi32"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl"]);
+    }
+    let build = cmd.output().expect("Failed compiling slab edges test");
+    let _ = fs::remove_file(c_path);
+    assert!(build.status.success(), "Slab edges build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = std::process::Command::new(exe_path).output().expect("Failed running slab edges test");
+    let _ = fs::remove_file(exe_path);
+    assert!(run.status.success(), "Slab edges ASan failed: {}", String::from_utf8_lossy(&run.stderr));
+}
+
+#[test]
+fn test_v05_fs_symlink_and_ads_escape_blocked() {
+    use llirc::codegen::{Capabilities, OptLevel};
+
+    let mut sandbox_dir = std::env::temp_dir();
+    sandbox_dir.push(format!("llir_v05_sym_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&sandbox_dir);
+    fs::create_dir_all(&sandbox_dir).expect("create sandbox dir");
+
+    let mut outside_file = std::env::temp_dir();
+    outside_file.push(format!("llir_v05_outside_{}.txt", std::process::id()));
+    fs::write(&outside_file, "SECRET_OUTSIDE").unwrap();
+
+    #[cfg(unix)]
+    {
+        let link_path = sandbox_dir.join("sym_escape.txt");
+        std::os::unix::fs::symlink(&outside_file, &link_path).expect("create symlink");
+    }
+
+    let mut caps = Capabilities::all();
+    caps.fs_root = Some(sandbox_dir.to_string_lossy().to_string());
+
+    let src = r#"
+        (Set s1 (FR "sym_escape.txt"))
+        (Set s2 (FR "allowed.txt:ads"))
+        (Set s3 (FR "\\\\?\\C:\\Windows\\win.ini"))
+        (P "OUT:")
+        (P s1)
+        (P "|")
+        (P s2)
+        (P "|")
+        (P s3)
+    "#;
+    let prog = parse(src).expect("parse symlink/ads test");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v05_sym.exe" } else { "target/test_v05_sym" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary_with_caps(&prog, None, exe_path, OptLevel::FastCompile, false, caps)
+        .expect("compile symlink test");
+
+    let out = std::process::Command::new(exe_path).output().expect("run symlink test");
+    let _ = fs::remove_file(exe_path);
+    let _ = fs::remove_file(&outside_file);
+    let _ = fs::remove_dir_all(&sandbox_dir);
+
+    assert!(out.status.success(), "symlink test failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("SECRET_OUTSIDE"), "Symlink escape leaked outside file: {}", stdout);
+    assert!(stdout.contains("OUT:||"), "Expected empty blocked reads, got: {}", stdout);
+}
+
+#[test]
+fn test_v05_http_client_body_cap_enforced() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http cap server");
+    let port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf);
+            let big_body = "A".repeat(4096);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                big_body.len(),
+                big_body
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let src = format!(
+        r#"(Set r (Http "GET" "http://127.0.0.1:{}/" "")) (P r)"#,
+        port
+    );
+    let prog = parse(&src).expect("parse http client cap prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v05_http_cap.exe" } else { "target/test_v05_http_cap" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary(&prog, exe_path).expect("compile http cap client");
+
+    let out = std::process::Command::new(exe_path)
+        .env("LLIR_HTTP_MAX_BODY", "1024")
+        .env("LLIR_ALLOW_PRIVATE_NET", "1")
+        .output()
+        .expect("run http cap client");
+    let _ = fs::remove_file(exe_path);
+    let _ = srv.join();
+
+    assert!(out.status.success(), "http cap client failed: {}", String::from_utf8_lossy(&out.stderr));
+    let body_len = out.stdout.len();
+    assert!(body_len <= 1024, "Expected body truncated or rejected at <= 1024 bytes, got {}", body_len);
+}

@@ -240,7 +240,8 @@ LLIR_FN void* llir_req_arena_realloc(LlirReqArena* ra, void* ptr, size_t new_siz
         size_t lim = ra->limit > 0 ? ra->limit : LLIR_REQ_DEFAULT_LIMIT;
         if ((unsigned char*)old_hdr + old_aligned == ra->current->data + ra->current->used &&
             delta <= ra->current->capacity - ra->current->used &&
-            ra->total_used + delta <= lim) {
+            delta <= lim &&
+            ra->total_used <= lim - delta) {
             ra->current->used += delta;
             ra->total_used += delta;
             memset((unsigned char*)ptr + old_size, 0, actual_size - old_size);
@@ -1315,6 +1316,8 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
 #ifdef _WIN32
     char canon_root[1024];
     if (!_fullpath(canon_root, root, sizeof(canon_root))) return 0;
+    DWORD rattr = GetFileAttributesA(canon_root);
+    if (rattr != INVALID_FILE_ATTRIBUTES && (rattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return 0;
     size_t rlen = strlen(canon_root);
     while (rlen > 3 && (canon_root[rlen - 1] == '\\' || canon_root[rlen - 1] == '/')) {
         canon_root[--rlen] = '\0';
@@ -1324,6 +1327,20 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
     if (!_fullpath(out, joined, out_cap)) return 0;
     if (strncmp(out, canon_root, rlen) != 0) return 0;
     if (out[rlen] != '\0' && out[rlen] != '\\' && out[rlen] != '/') return 0;
+    /* Reject reparse points on any existing component under canon_root */
+    char probe[1024];
+    snprintf(probe, sizeof(probe), "%s", out);
+    for (size_t i = rlen + 1; probe[i] != '\0'; i++) {
+        if (probe[i] == '\\' || probe[i] == '/') {
+            char saved = probe[i];
+            probe[i] = '\0';
+            DWORD pattr = GetFileAttributesA(probe);
+            probe[i] = saved;
+            if (pattr != INVALID_FILE_ATTRIBUTES && (pattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return 0;
+        }
+    }
+    DWORD tattr = GetFileAttributesA(out);
+    if (tattr != INVALID_FILE_ATTRIBUTES && (tattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return 0;
 #else
     char* canon_root = realpath(root, NULL);
     if (!canon_root) return 0;
@@ -1370,12 +1387,69 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
     return 1;
 }
 
-LLIR_FN const char* llir_read_file_str(const char* path) {
+#if !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+#include <errno.h>
+#include <fcntl.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+extern long syscall(long number, ...);
+#endif
+#endif
+
+LLIR_FN FILE* llir_fs_fopen_safe(const char* path, const char* mode) {
     char safe[1024];
     if (!llir_fs_resolve_safe(path, safe, sizeof(safe))) {
-        return "";
+        return NULL;
     }
-    FILE* f = fopen(safe, "rb");
+#if !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    const char* root = (g_llir_fs_root[0] != '\0') ? g_llir_fs_root :
+#ifdef LLIR_FS_ROOT
+        LLIR_FS_ROOT;
+#else
+        getenv("LLIR_FS_ROOT");
+#endif
+    if (root && root[0] != '\0') {
+        int oflags = O_RDONLY | O_CLOEXEC;
+        if (mode && mode[0] == 'w') {
+            oflags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+        } else if (mode && mode[0] == 'a') {
+            oflags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC;
+        }
+        int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (root_fd < 0) return NULL;
+        int fd = -1;
+#if defined(__linux__) && defined(SYS_openat2)
+        struct {
+            uint64_t flags;
+            uint64_t mode;
+            uint64_t resolve;
+        } how = {
+            (uint64_t)oflags,
+            (uint64_t)((oflags & O_CREAT) ? 0644 : 0),
+            0x08ULL | 0x04ULL | 0x02ULL /* RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS */
+        };
+        fd = (int)syscall(SYS_openat2, root_fd, path, &how, sizeof(how));
+        if (fd < 0 && errno == ENOSYS) {
+            fd = openat(root_fd, path, oflags | O_NOFOLLOW, 0644);
+        }
+#else
+        fd = openat(root_fd, path, oflags | O_NOFOLLOW, 0644);
+#endif
+        close(root_fd);
+        if (fd < 0) return NULL;
+        FILE* f = fdopen(fd, mode);
+        if (!f) {
+            close(fd);
+            return NULL;
+        }
+        return f;
+    }
+#endif
+    return fopen(safe, mode);
+}
+
+LLIR_FN const char* llir_read_file_str(const char* path) {
+    FILE* f = llir_fs_fopen_safe(path, "rb");
     if (!f) {
         return "";
     }
@@ -1413,11 +1487,8 @@ LLIR_FN const char* llir_read_file_str(const char* path) {
 }
 
 LLIR_FN void llir_write_file_str(const char* path, const char* content) {
-    char safe[1024];
-    if (!content || !llir_fs_resolve_safe(path, safe, sizeof(safe))) {
-        return;
-    }
-    FILE* f = fopen(safe, "wb");
+    if (!content) return;
+    FILE* f = llir_fs_fopen_safe(path, "wb");
     if (!f) {
         return;
     }
@@ -1429,11 +1500,8 @@ LLIR_FN void llir_write_file_str(const char* path, const char* content) {
 }
 
 LLIR_FN void llir_append_file_str(const char* path, const char* content) {
-    char safe[1024];
-    if (!content || !llir_fs_resolve_safe(path, safe, sizeof(safe))) {
-        return;
-    }
-    FILE* f = fopen(safe, "ab");
+    if (!content) return;
+    FILE* f = llir_fs_fopen_safe(path, "ab");
     if (!f) {
         return;
     }

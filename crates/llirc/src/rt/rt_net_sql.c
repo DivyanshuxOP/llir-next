@@ -1291,6 +1291,15 @@ LLIR_FN int llir_hdr_is_safe(const char* s) {
     return 1;
 }
 
+LLIR_FN size_t llir_http_max_body(void) {
+    const char* env = getenv("LLIR_HTTP_MAX_BODY");
+    if (env && env[0] >= '1' && env[0] <= '9') {
+        size_t v = (size_t)strtoull(env, NULL, 10);
+        if (v >= 1024U && v <= 256U * 1024U * 1024U) return v;
+    }
+    return 16U * 1024U * 1024U;
+}
+
 #ifndef _WIN32
 typedef void LLIR_CURL;
 typedef struct llir_curl_slist llir_curl_slist;
@@ -1341,7 +1350,7 @@ static size_t llir_curl_write_cb(char* ptr, size_t size, size_t nmemb, void* use
     size_t total = size * nmemb;
     LlirSB* sb = (LlirSB*)userdata;
     if (!sb) return 0;
-    const size_t max_body = 16U * 1024U * 1024U;
+    const size_t max_body = llir_http_max_body();
     if (total > max_body || sb->len > max_body - total) {
         return 0;
     }
@@ -1517,7 +1526,7 @@ LLIR_FN const char* llir_http_inproc(
     if (ok) ok = g_llir_wh.recv_resp(req, NULL);
     LlirSB sb;
     llir_sb_init(&sb);
-    const size_t max_body = 16U * 1024U * 1024U;
+    const size_t max_body = llir_http_max_body();
     if (ok) {
         DWORD st = 0, st_sz = sizeof(st);
         if (g_llir_wh.query_hdrs(req, 0x20000013u, NULL, &st, &st_sz, NULL)) {
