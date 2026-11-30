@@ -1643,3 +1643,300 @@ fn test_v06_slowloris_header_deadline() {
 
     assert_eq!(n, 0, "Expected Slowloris connection to be closed by header deadline, got {} bytes", n);
 }
+
+fn spawn_test_server(src: &str, tag: &str, envs: &[(&str, &str)]) -> (u16, std::process::Child, std::path::PathBuf) {
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let full_src = src.replace("PORT", &port.to_string());
+    let prog = parse(&full_src).expect("parse server prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) {
+        format!("target/test_{}.exe", tag)
+    } else {
+        format!("target/test_{}", tag)
+    };
+    let exe_path = std::path::PathBuf::from(exe_name);
+    Compiler::compile_to_binary(&prog, &exe_path).expect("compile test server");
+
+    let mut cmd = std::process::Command::new(&exe_path);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn test server");
+    let addr = format!("127.0.0.1:{}", port);
+    let mut ready = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(&exe_path);
+        panic!("Server {} did not start in time", tag);
+    }
+    (port, child, exe_path)
+}
+
+#[test]
+fn test_v06_s1_concurrent_500_connections() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "GET" "/ok" (Resp 200 "text/plain" "s1-ok")))"#,
+        "v06_s1",
+        &[("LLIR_KEEPALIVE_TIMEOUT_MS", "15000")],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let mut conns = Vec::with_capacity(500);
+    for i in 0..500 {
+        let mut s = TcpStream::connect(&addr).unwrap_or_else(|e| panic!("connect {}: {}", i, e));
+        s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).unwrap_or(0);
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.contains("s1-ok"), "conn {} failed: {}", i, resp);
+        conns.push(s);
+    }
+
+    let t0 = Instant::now();
+    for i in 0..20 {
+        let mut s = TcpStream::connect(&addr).expect("connect under 500-conn load");
+        s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("s1-ok"), "seq {} failed: {}", i, resp);
+    }
+    let elapsed = t0.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "20 seq requests under 500 idle conns took {:?}", elapsed);
+
+    drop(conns);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+}
+
+#[test]
+fn test_v06_s2_queue_saturation_and_recovery() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "GET" "/slow" (Sleep 120) (Resp 200 "text/plain" "slow-ok")) (Route "GET" "/fast" (Resp 200 "text/plain" "fast-ok")))"#,
+        "v06_s2",
+        &[],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let mut handles = Vec::new();
+    for _ in 0..320 {
+        let a = addr.clone();
+        handles.push(std::thread::spawn(move || {
+            if let Ok(mut s) = TcpStream::connect(&a) {
+                s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                let _ = s.write_all(b"GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+                let mut buf = String::new();
+                let _ = s.read_to_string(&mut buf);
+                return buf;
+            }
+            String::new()
+        }));
+    }
+    let mut ok_or_503 = 0usize;
+    for h in handles {
+        let r = h.join().unwrap();
+        if r.contains("200 OK") || r.contains("503 Service Unavailable") {
+            ok_or_503 += 1;
+        }
+    }
+    assert!(ok_or_503 >= 300, "Expected bounded 200/503 responses, got {}", ok_or_503);
+
+    std::thread::sleep(Duration::from_millis(400));
+    for i in 0..20 {
+        let mut s = TcpStream::connect(&addr).expect("recovery connect");
+        s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        s.write_all(b"GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("fast-ok"), "Recovery {} failed: {}", i, resp);
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+}
+
+#[test]
+fn test_v06_s3_slow_body_absolute_deadline() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "POST" "/up" (Resp 200 "text/plain" "up-ok")))"#,
+        "v06_s3",
+        &[("LLIR_BODY_TIMEOUT_MS", "300")],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let mut s = TcpStream::connect(&addr).expect("connect slow body");
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    s.write_all(b"POST /up HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1024\r\n\r\n").unwrap();
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(90));
+        if s.write_all(&[b'x'; 64]).is_err() {
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).unwrap_or(0);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert_eq!(n, 0, "Expected slow body closed by absolute deadline, got {} bytes", n);
+}
+
+#[test]
+fn test_v06_s4_mid_write_disconnect_no_crash() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let big = "A".repeat(131072);
+    let src = format!(
+        r#"(Serve "127.0.0.1" PORT (Route "GET" "/big" (Resp 200 "text/plain" "{}")) (Route "GET" "/ok" (Resp 200 "text/plain" "alive")))"#,
+        big
+    );
+    let (port, mut child, exe_path) = spawn_test_server(&src, "v06_s4", &[]);
+    let addr = format!("127.0.0.1:{}", port);
+
+    for _ in 0..10 {
+        let mut s = TcpStream::connect(&addr).expect("connect big");
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut first = [0u8; 64];
+        let _ = s.read(&mut first);
+        drop(s);
+    }
+
+    let mut ok = TcpStream::connect(&addr).expect("connect after RSTs");
+    ok.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    ok.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut resp = String::new();
+    ok.read_to_string(&mut resp).unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert!(resp.contains("alive"), "Server crashed or hung after mid-write disconnects: {}", resp);
+}
+
+#[test]
+fn test_v06_s7_keepalive_expiry_and_gen_reuse() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "GET" "/ok" (Resp 200 "text/plain" "gen-ok")))"#,
+        "v06_s7",
+        &[("LLIR_KEEPALIVE_TIMEOUT_MS", "250")],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let mut old_conns = Vec::new();
+    for _ in 0..24 {
+        let mut s = TcpStream::connect(&addr).expect("connect old ka");
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").unwrap();
+        let mut b = [0u8; 256];
+        let n = s.read(&mut b).unwrap_or(0);
+        assert!(String::from_utf8_lossy(&b[..n]).contains("gen-ok"));
+        old_conns.push(s);
+    }
+    std::thread::sleep(Duration::from_millis(450));
+    for mut s in old_conns {
+        let mut b = [0u8; 32];
+        assert_eq!(s.read(&mut b).unwrap_or(0), 0, "Expected expired keep-alive EOF");
+    }
+
+    for i in 0..24 {
+        let mut s = TcpStream::connect(&addr).expect("connect reused slot");
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("gen-ok"), "Reused slot {} failed: {}", i, resp);
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+}
+
+#[test]
+fn test_v06_http_protocol_edge_cases() {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "POST" "/echo" (Resp 200 "text/plain" (ReqBody))) (Route "GET" "/ok" (Resp 200 "text/plain" "edge-ok")))"#,
+        "v06_edge",
+        &[],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    // 1. Headers + body in single packet
+    {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").unwrap();
+        let mut r = String::new();
+        s.read_to_string(&mut r).unwrap();
+        assert!(r.contains("200 OK") && r.ends_with("hello"), "single pkt failed: {}", r);
+    }
+    // 2. Fragmented headers + half-close write side
+    {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /ok ").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        s.write_all(b"HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let _ = s.shutdown(Shutdown::Write);
+        let mut r = String::new();
+        s.read_to_string(&mut r).unwrap();
+        assert!(r.contains("edge-ok"), "fragmented + half-close failed: {}", r);
+    }
+    // 3. Oversized Content-Length -> 400 Bad Request
+    {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n").unwrap();
+        let mut r = String::new();
+        s.read_to_string(&mut r).unwrap();
+        assert!(r.contains("400 Bad Request"), "oversized CL failed: {}", r);
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+}
