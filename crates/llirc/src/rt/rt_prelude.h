@@ -49,12 +49,6 @@ typedef void* llir_s3_lib_t;
 #ifdef LLIR_RT_EXPORT
 #define LLIR_FN
 #define LLIR_GLOBAL
-#else
-#define LLIR_FN static inline
-#define LLIR_GLOBAL static
-#endif
-
-#ifdef LLIR_RT_EXPORT
 #ifdef LLIR_RT_FLAT_INC
 #include "runtime_fwd.h"
 #else
@@ -151,6 +145,26 @@ extern LlirHttpRequest* llir_http_parse(const char* buf, size_t len);
 extern LlirVal llir_val_str(const char* s);
 extern LlirVal llir_val_flt(double x);
 extern LlirVal llir_val_vec(LlirDynVec* dv);
+#else
+#define LLIR_FN static inline
+#define LLIR_GLOBAL static
+typedef struct LlirHttpRequest {
+    const char* method;
+    const char* path;
+    const char* body;
+    size_t body_len;
+    int valid;
+} LlirHttpRequest;
+typedef struct LlirHttpRequestExt {
+    LlirHttpRequest base;
+    uint32_t magic;
+    const char* query;
+    const char* headers_raw;
+    size_t headers_len;
+} LlirHttpRequestExt;
+#define LLIR_HTTP_EXT_MAGIC 0x4C485251U
+LLIR_FN int llir_ascii_strncasecmp(const char* a, const char* b, size_t n);
+LLIR_FN void llir_sock_close(int s);
 #endif
 
 #endif /* LLIR_RT_PRELUDE_H */

@@ -10,7 +10,6 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-const RUNTIME_STDLIB_H: &str = include_str!("runtime_stdlib.h");
 const RUNTIME_FWD_H: &str = include_str!("runtime_fwd.h");
 const RT_PRELUDE_H: &str = include_str!("rt/rt_prelude.h");
 const RT_CORE_C: &str = include_str!("rt/rt_core.c");
@@ -1285,13 +1284,17 @@ impl Compiler {
             out.push_str("#define _POSIX_C_SOURCE 200809L\n");
             out.push_str("#define _WIN32_WINNT 0x0601\n");
             out.push_str("#define LLIR_OS_RUNTIME 1\n");
-            out.push_str("#ifdef _WIN32\n");
-            out.push_str("#include <winsock2.h>\n#include <ws2tcpip.h>\n#include <windows.h>\n");
-            out.push_str("#else\n");
-            out.push_str("#include <sys/socket.h>\n#include <sys/wait.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <unistd.h>\n#include <pthread.h>\n#include <time.h>\n");
-            out.push_str("#endif\n");
-            out.push_str(RUNTIME_STDLIB_H);
-            out.push_str("\n\n");
+            out.push_str(RT_PRELUDE_H);
+            out.push('\n');
+            for mod_src in [RT_CORE_C, RT_NET_SQL_C, RT_GPU_C, RT_REGEX_CSV_C, RT_UI_C] {
+                let body = mod_src
+                    .strip_prefix("#include \"rt_prelude.h\"\r\n")
+                    .or_else(|| mod_src.strip_prefix("#include \"rt_prelude.h\"\n"))
+                    .unwrap_or(mod_src);
+                out.push_str(body);
+                out.push('\n');
+            }
+            out.push('\n');
         } else {
             out.push_str(RUNTIME_FWD_H);
             out.push_str("\n\n");

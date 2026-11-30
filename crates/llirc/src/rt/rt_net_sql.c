@@ -4,15 +4,7 @@
  * 6. HTTP Request Parser (llir_http_parse)
  * ========================================================================= */
 
-#ifndef LLIR_RT_EXPORT
-typedef struct LlirHttpRequest {
-    const char* method;
-    const char* path;
-    const char* body;
-    size_t body_len;
-    int valid;
-} LlirHttpRequest;
-#endif
+/* LlirHttpRequest defined in rt_prelude.h */
 
 LLIR_FN int llir_ascii_strncasecmp(const char* a, const char* b, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -41,17 +33,7 @@ LLIR_FN LlirHttpRequest* llir_http_make_invalid(void) {
     return req;
 }
 
-#ifndef LLIR_RT_EXPORT
-typedef struct LlirHttpRequestExt {
-    LlirHttpRequest base;
-    uint32_t magic;
-    const char* query;
-    const char* headers_raw;
-    size_t headers_len;
-} LlirHttpRequestExt;
-
-#define LLIR_HTTP_EXT_MAGIC 0x4C485251U
-#endif
+/* LlirHttpRequestExt defined in rt_prelude.h */
 
 LLIR_FN LlirHttpRequest* llir_http_parse(const char* buf, size_t len) {
     if (!buf || len == 0) {
