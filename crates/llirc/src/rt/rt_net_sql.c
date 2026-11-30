@@ -621,6 +621,14 @@ LLIR_FN void llir_sock_write(int s, const char* data) {
     }
 }
 
+static _Thread_local LlirSB* g_llir_tls_resp_capture = NULL;
+static _Thread_local LlirHttpRequest* g_llir_tls_ev_req = NULL;
+static _Thread_local int g_llir_tls_ev_keep = 0;
+
+LLIR_FN int llir_tls_ev_active(void) { return g_llir_tls_ev_req != NULL ? 1 : 0; }
+LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void) { return g_llir_tls_ev_req; }
+LLIR_FN int llir_tls_ev_get_keep_alive(void) { return g_llir_tls_ev_keep; }
+
 LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* body) {
     if (s < 0) {
         return;
@@ -658,6 +666,10 @@ LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* bo
         status, reason, ct, blen, ka ? "keep-alive" : "close", b
     );
     if (n > 0) {
+        if (g_llir_tls_resp_capture != NULL) {
+            llir_sb_append_n(g_llir_tls_resp_capture, resp, (size_t)n);
+            return;
+        }
         llir_sock_write(s, resp);
     }
     if (!ka) {
@@ -739,7 +751,7 @@ static void* llir_serve_pool_posix_worker(void* p) {
 }
 #endif
 
-LLIR_FN void llir_sock_serve_run(int listen_sock, LlirServeWorker worker) {
+LLIR_FN void llir_sock_serve_run_legacy(int listen_sock, LlirServeWorker worker) {
     if (listen_sock < 0 || !worker) return;
     llir_install_sig_handlers();
     g_llir_stop = 0;
@@ -877,6 +889,106 @@ typedef struct LlirConnBuf {
 } LlirConnBuf;
 #endif
 
+LLIR_FN int llir_http_validate_headers(
+    const char* buf, const char* hdr_end, size_t max_body,
+    size_t* out_cl, int* out_keep_alive
+) {
+    size_t cl = 0;
+    int seen_cl = 0;
+    int is_http10 = 0;
+    int conn_close = 0;
+    int conn_ka = 0;
+
+    const char* nl0 = (const char*)memchr(buf, '\n', (size_t)(hdr_end - buf));
+    if (nl0) {
+        size_t rl_len = (size_t)(nl0 - buf);
+        if (rl_len >= 8 && memcmp(nl0 - 8, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        } else if (rl_len >= 9 && nl0[-1] == '\r' && memcmp(nl0 - 9, "HTTP/1.0", 8) == 0) {
+            is_http10 = 1;
+        }
+    }
+    const char* allowed_origin = getenv("LLIR_ALLOWED_ORIGIN");
+    const char* req_origin_env = getenv("LLIR_REQUIRE_ORIGIN");
+    int need_origin = (allowed_origin != NULL && allowed_origin[0] != '\0');
+    int require_origin = (req_origin_env != NULL && req_origin_env[0] == '1');
+    int seen_origin = 0;
+    int origin_ok = !need_origin;
+
+    const char* scan = nl0 ? (nl0 + 1) : hdr_end;
+    while (scan < hdr_end) {
+        const char* nl = (const char*)memchr(scan, '\n', (size_t)(hdr_end - scan));
+        const char* line_end = nl ? nl : hdr_end;
+        const char* clean_end = (line_end > scan && line_end[-1] == '\r') ? (line_end - 1) : line_end;
+        size_t hlen = (size_t)(clean_end - scan);
+        if (hlen >= 18 && llir_ascii_strncasecmp(scan, "Transfer-Encoding:", 18) == 0) {
+            llir_sec_log("http", "400 Bad Request: disallowed Transfer-Encoding");
+            return 0;
+        }
+        if (hlen >= 11 && llir_ascii_strncasecmp(scan, "Connection:", 11) == 0) {
+            const char* cp = scan + 11;
+            while (cp < clean_end && (*cp == ' ' || *cp == '\t')) cp++;
+            size_t clen = (size_t)(clean_end - cp);
+            if (clen >= 5 && llir_ascii_strncasecmp(cp, "close", 5) == 0) {
+                conn_close = 1;
+            } else if (clen >= 10 && llir_ascii_strncasecmp(cp, "keep-alive", 10) == 0) {
+                conn_ka = 1;
+            }
+        }
+        if ((need_origin || require_origin) && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
+            if (seen_origin) {
+                llir_sec_log("http", "400 Bad Request: duplicate Origin header");
+                return 0;
+            }
+            seen_origin = 1;
+            if (need_origin) {
+                const char* op = scan + 7;
+                while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
+                size_t olen = (size_t)(clean_end - op);
+                size_t alen = strlen(allowed_origin);
+                origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
+            }
+        }
+        if (hlen >= 15 && llir_ascii_strncasecmp(scan, "Content-Length:", 15) == 0) {
+            if (seen_cl) {
+                llir_sec_log("http", "400 Bad Request: duplicate Content-Length");
+                return 0;
+            }
+            const char* p = scan + 15;
+            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
+            if (p >= clean_end || *p < '0' || *p > '9') {
+                llir_sec_log("http", "400 Bad Request: invalid Content-Length");
+                return 0;
+            }
+            while (p < clean_end && *p >= '0' && *p <= '9') {
+                size_t d = (size_t)(*p - '0');
+                if (cl > (max_body - d) / 10) {
+                    llir_sec_log("http", "400 Bad Request: Content-Length exceeds 256 KiB");
+                    return 0;
+                }
+                cl = cl * 10 + d;
+                p++;
+            }
+            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
+            if (p != clean_end) {
+                llir_sec_log("http", "400 Bad Request: trailing chars in Content-Length");
+                return 0;
+            }
+            seen_cl = 1;
+        }
+        if (!nl) break;
+        scan = nl + 1;
+    }
+
+    if ((require_origin && !seen_origin) || !origin_ok) {
+        llir_sec_log("http", "400 Bad Request: Origin mismatch or missing against LLIR_ALLOWED_ORIGIN");
+        return 0;
+    }
+    if (out_cl) *out_cl = cl;
+    if (out_keep_alive) *out_keep_alive = conn_close ? 0 : (is_http10 ? conn_ka : 1);
+    return 1;
+}
+
 LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
     if (s < 0) {
         return llir_http_make_invalid();
@@ -918,98 +1030,12 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
 
     size_t hdr_bytes = (size_t)(hdr_end - buf) + eoh_sep;
     size_t cl = 0;
-    int seen_cl = 0;
-    int is_http10 = 0;
-    int conn_close = 0;
-    int conn_ka = 0;
-
-    const char* nl0 = (const char*)memchr(buf, '\n', (size_t)(hdr_end - buf));
-    if (nl0) {
-        size_t rl_len = (size_t)(nl0 - buf);
-        if (rl_len >= 8 && memcmp(nl0 - 8, "HTTP/1.0", 8) == 0) {
-            is_http10 = 1;
-        } else if (rl_len >= 9 && nl0[-1] == '\r' && memcmp(nl0 - 9, "HTTP/1.0", 8) == 0) {
-            is_http10 = 1;
-        }
-    }
-    const char* allowed_origin = getenv("LLIR_ALLOWED_ORIGIN");
-    const char* req_origin_env = getenv("LLIR_REQUIRE_ORIGIN");
-    int need_origin = (allowed_origin != NULL && allowed_origin[0] != '\0');
-    int require_origin = (req_origin_env != NULL && req_origin_env[0] == '1');
-    int seen_origin = 0;
-    int origin_ok = !need_origin;
-
-    const char* scan = nl0 ? (nl0 + 1) : hdr_end;
-    while (scan < hdr_end) {
-        const char* nl = (const char*)memchr(scan, '\n', (size_t)(hdr_end - scan));
-        const char* line_end = nl ? nl : hdr_end;
-        const char* clean_end = (line_end > scan && line_end[-1] == '\r') ? (line_end - 1) : line_end;
-        size_t hlen = (size_t)(clean_end - scan);
-        if (hlen >= 18 && llir_ascii_strncasecmp(scan, "Transfer-Encoding:", 18) == 0) {
-            llir_sec_log("http", "400 Bad Request: disallowed Transfer-Encoding");
-            return llir_http_make_invalid();
-        }
-        if (hlen >= 11 && llir_ascii_strncasecmp(scan, "Connection:", 11) == 0) {
-            const char* cp = scan + 11;
-            while (cp < clean_end && (*cp == ' ' || *cp == '\t')) cp++;
-            size_t clen = (size_t)(clean_end - cp);
-            if (clen >= 5 && llir_ascii_strncasecmp(cp, "close", 5) == 0) {
-                conn_close = 1;
-            } else if (clen >= 10 && llir_ascii_strncasecmp(cp, "keep-alive", 10) == 0) {
-                conn_ka = 1;
-            }
-        }
-        if ((need_origin || require_origin) && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
-            if (seen_origin) {
-                llir_sec_log("http", "400 Bad Request: duplicate Origin header");
-                return llir_http_make_invalid();
-            }
-            seen_origin = 1;
-            if (need_origin) {
-                const char* op = scan + 7;
-                while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
-                size_t olen = (size_t)(clean_end - op);
-                size_t alen = strlen(allowed_origin);
-                origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
-            }
-        }
-        if (hlen >= 15 && llir_ascii_strncasecmp(scan, "Content-Length:", 15) == 0) {
-            if (seen_cl) {
-                llir_sec_log("http", "400 Bad Request: duplicate Content-Length");
-                return llir_http_make_invalid();
-            }
-            const char* p = scan + 15;
-            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
-            if (p >= clean_end || *p < '0' || *p > '9') {
-                llir_sec_log("http", "400 Bad Request: invalid Content-Length");
-                return llir_http_make_invalid();
-            }
-            while (p < clean_end && *p >= '0' && *p <= '9') {
-                size_t d = (size_t)(*p - '0');
-                if (cl > (MAX_BODY - d) / 10) {
-                    llir_sec_log("http", "400 Bad Request: Content-Length exceeds 256 KiB");
-                    return llir_http_make_invalid();
-                }
-                cl = cl * 10 + d;
-                p++;
-            }
-            while (p < clean_end && (*p == ' ' || *p == '\t')) p++;
-            if (p != clean_end) {
-                llir_sec_log("http", "400 Bad Request: trailing chars in Content-Length");
-                return llir_http_make_invalid();
-            }
-            seen_cl = 1;
-        }
-        if (!nl) break;
-        scan = nl + 1;
-    }
-
-    if ((require_origin && !seen_origin) || !origin_ok) {
-        llir_sec_log("http", "400 Bad Request: Origin mismatch or missing against LLIR_ALLOWED_ORIGIN");
+    int ka = 1;
+    if (!llir_http_validate_headers(buf, hdr_end, MAX_BODY, &cl, &ka)) {
         return llir_http_make_invalid();
     }
     if (cbuf) {
-        cbuf->keep_alive = conn_close ? 0 : (is_http10 ? conn_ka : 1);
+        cbuf->keep_alive = ka;
     }
 
     size_t want = hdr_bytes + cl;
@@ -1044,6 +1070,945 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
 
 LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
     return llir_sock_read_req_ka(s, NULL);
+}
+
+#ifdef __linux__
+#include <errno.h>
+#include <sys/epoll.h>
+#include <fcntl.h>
+#elif !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#endif
+
+typedef enum {
+    LLIR_CONN_FREE = 0,
+    LLIR_CONN_READING_HEADERS,
+    LLIR_CONN_READING_BODY,
+    LLIR_CONN_QUEUED,
+    LLIR_CONN_WRITING,
+    LLIR_CONN_KEEPALIVE
+} LlirConnState;
+
+#define LLIR_EV_MAX_CONNS 1024
+#define LLIR_EV_MAX_HDR 16384U
+#define LLIR_EV_MAX_BODY 262144U
+#define LLIR_EV_DONE_CAP 1024
+
+typedef struct LlirEvConn {
+    int sock;
+    LlirConnState state;
+    uint32_t gen;
+    uint64_t deadline_ms;
+    char* in_buf;
+    size_t in_len;
+    size_t in_cap;
+    size_t hdr_bytes;
+    size_t content_length;
+    int keep_alive;
+    int ka_count;
+    char* out_buf;
+    size_t out_len;
+    size_t out_sent;
+} LlirEvConn;
+
+typedef struct LlirEvWorkItem {
+    int conn_id;
+    uint32_t gen;
+    int sock;
+    char* raw_req;
+    size_t req_len;
+    int keep_alive;
+} LlirEvWorkItem;
+
+typedef struct LlirEvDoneItem {
+    int conn_id;
+    uint32_t gen;
+    char* out_buf;
+    size_t out_len;
+    int keep_alive;
+} LlirEvDoneItem;
+
+typedef struct LlirEvServer {
+    LlirEvConn conns[LLIR_EV_MAX_CONNS];
+    LlirEvWorkItem work_q[LLIR_SERVE_QUEUE_CAP];
+    int work_head;
+    int work_tail;
+    int work_count;
+    LlirEvDoneItem done_q[LLIR_EV_DONE_CAP];
+    int done_head;
+    int done_tail;
+    int done_count;
+    int stop;
+    LlirServeWorker worker;
+    int wake_r;
+    int wake_w;
+    uint64_t hdr_to_ms;
+    uint64_t body_to_ms;
+    uint64_t ka_to_ms;
+    uint64_t write_to_ms;
+#ifdef __linux__
+    int epfd;
+#endif
+#ifdef _WIN32
+    CRITICAL_SECTION mu;
+    CONDITION_VARIABLE cv_work;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t cv_work;
+#endif
+} LlirEvServer;
+
+LLIR_FN uint64_t llir_monotonic_ms(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+#endif
+}
+
+LLIR_FN uint64_t llir_ev_timeout_ms(const char* env_name, uint64_t def_ms) {
+    const char* v = getenv(env_name);
+    if (v && v[0] >= '1' && v[0] <= '9') {
+        uint64_t n = (uint64_t)strtoull(v, NULL, 10);
+        if (n >= 50ULL && n <= 300000ULL) return n;
+    }
+    return def_ms;
+}
+
+LLIR_FN void llir_sock_set_nonblock(int s, int nb) {
+    if (s < 0) return;
+#ifdef _WIN32
+    u_long mode = nb ? 1UL : 0UL;
+    ioctlsocket((SOCKET)s, FIONBIO, &mode);
+#else
+    int fl = fcntl(s, F_GETFL, 0);
+    if (fl >= 0) {
+        fcntl(s, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+    }
+#endif
+}
+
+LLIR_FN int llir_ev_would_block(void) {
+#ifdef _WIN32
+    int e = WSAGetLastError();
+    return (e == WSAEWOULDBLOCK || e == WSAEINTR);
+#else
+    return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+#endif
+}
+
+LLIR_FN void llir_ev_wake(LlirEvServer* ev) {
+    if (!ev || ev->wake_w < 0) return;
+    char b = 1;
+#ifdef _WIN32
+    send((SOCKET)ev->wake_w, &b, 1, 0);
+#else
+    ssize_t r = write(ev->wake_w, &b, 1);
+    (void)r;
+#endif
+}
+
+LLIR_FN void llir_ev_drain_wake(LlirEvServer* ev) {
+    if (!ev || ev->wake_r < 0) return;
+    char buf[64];
+    for (;;) {
+#ifdef _WIN32
+        int n = recv((SOCKET)ev->wake_r, buf, sizeof(buf), 0);
+#else
+        ssize_t n = read(ev->wake_r, buf, sizeof(buf));
+#endif
+        if (n <= 0) break;
+    }
+}
+
+LLIR_FN void llir_ev_close_conn(LlirEvServer* ev, int cid) {
+    if (!ev || cid < 0 || cid >= LLIR_EV_MAX_CONNS) return;
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state == LLIR_CONN_FREE) return;
+#ifdef __linux__
+    if (ev->epfd >= 0 && c->sock >= 0) {
+        epoll_ctl(ev->epfd, EPOLL_CTL_DEL, c->sock, NULL);
+    }
+#endif
+    if (c->sock >= 0) llir_sock_close(c->sock);
+    free(c->in_buf);
+    free(c->out_buf);
+    uint32_t next_gen = c->gen + 1;
+    memset(c, 0, sizeof(*c));
+    c->sock = -1;
+    c->gen = next_gen;
+    c->state = LLIR_CONN_FREE;
+}
+
+LLIR_FN void llir_ev_set_static_resp(LlirEvServer* ev, int cid, int status, const char* msg, int ka) {
+    LlirEvConn* c = &ev->conns[cid];
+    const char* reason = (status == 400) ? "Bad Request" :
+                         (status == 503) ? "Service Unavailable" : "Error";
+    const char* body = msg ? msg : reason;
+    size_t blen = strlen(body);
+    size_t cap = blen + 192;
+    char* ob = (char*)malloc(cap);
+    if (!ob) {
+        llir_ev_close_conn(ev, cid);
+        return;
+    }
+    int n = snprintf(
+        ob, cap,
+        "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
+        status, reason, blen, ka ? "keep-alive" : "close", body
+    );
+    free(c->out_buf);
+    c->out_buf = ob;
+    c->out_len = (n > 0) ? (size_t)n : 0;
+    c->out_sent = 0;
+    c->keep_alive = ka;
+    c->state = LLIR_CONN_WRITING;
+    c->deadline_ms = llir_monotonic_ms() + ev->write_to_ms;
+}
+
+LLIR_FN void llir_ev_update_epoll(LlirEvServer* ev, int cid) {
+#ifdef __linux__
+    if (!ev || ev->epfd < 0 || cid < 0 || cid >= LLIR_EV_MAX_CONNS) return;
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state == LLIR_CONN_FREE || c->sock < 0) return;
+    struct epoll_event e;
+    memset(&e, 0, sizeof(e));
+    e.data.u32 = (uint32_t)cid;
+    if (c->state == LLIR_CONN_WRITING) {
+        e.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
+    } else if (c->state == LLIR_CONN_READING_HEADERS ||
+               c->state == LLIR_CONN_READING_BODY ||
+               c->state == LLIR_CONN_KEEPALIVE) {
+        e.events = EPOLLIN | EPOLLERR | EPOLLHUP;
+    } else {
+        e.events = EPOLLERR | EPOLLHUP;
+    }
+    epoll_ctl(ev->epfd, EPOLL_CTL_MOD, c->sock, &e);
+#else
+    (void)ev;
+    (void)cid;
+#endif
+}
+
+LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
+    LlirEvConn* c = &ev->conns[cid];
+    char* raw = (char*)malloc(req_len + 1);
+    if (!raw) return 0;
+    memcpy(raw, c->in_buf, req_len);
+    raw[req_len] = '\0';
+
+    size_t rem = c->in_len - req_len;
+    if (rem > 0) {
+        memmove(c->in_buf, c->in_buf + req_len, rem);
+    }
+    c->in_len = rem;
+
+    int queued = 0;
+#ifdef _WIN32
+    EnterCriticalSection(&ev->mu);
+    if (ev->work_count < LLIR_SERVE_QUEUE_CAP) {
+        LlirEvWorkItem* w = &ev->work_q[ev->work_tail];
+        w->conn_id = cid;
+        w->gen = c->gen;
+        w->sock = c->sock;
+        w->raw_req = raw;
+        w->req_len = req_len;
+        w->keep_alive = (c->keep_alive && c->ka_count < 63) ? 1 : 0;
+        ev->work_tail = (ev->work_tail + 1) % LLIR_SERVE_QUEUE_CAP;
+        ev->work_count++;
+        queued = 1;
+        WakeConditionVariable(&ev->cv_work);
+    }
+    LeaveCriticalSection(&ev->mu);
+#else
+    pthread_mutex_lock(&ev->mu);
+    if (ev->work_count < LLIR_SERVE_QUEUE_CAP) {
+        LlirEvWorkItem* w = &ev->work_q[ev->work_tail];
+        w->conn_id = cid;
+        w->gen = c->gen;
+        w->sock = c->sock;
+        w->raw_req = raw;
+        w->req_len = req_len;
+        w->keep_alive = (c->keep_alive && c->ka_count < 63) ? 1 : 0;
+        ev->work_tail = (ev->work_tail + 1) % LLIR_SERVE_QUEUE_CAP;
+        ev->work_count++;
+        queued = 1;
+        pthread_cond_signal(&ev->cv_work);
+    }
+    pthread_mutex_unlock(&ev->mu);
+#endif
+    if (!queued) {
+        free(raw);
+        return 0;
+    }
+    c->state = LLIR_CONN_QUEUED;
+    c->hdr_bytes = 0;
+    c->content_length = 0;
+    llir_ev_update_epoll(ev, cid);
+    return 1;
+}
+
+LLIR_FN void llir_ev_try_progress_inbuf(LlirEvServer* ev, int cid, uint64_t now) {
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state == LLIR_CONN_KEEPALIVE && c->in_len > 0) {
+        c->state = LLIR_CONN_READING_HEADERS;
+        c->deadline_ms = now + ev->hdr_to_ms;
+    }
+    if (c->state == LLIR_CONN_READING_HEADERS) {
+        size_t eoh_sep = 0;
+        const char* hdr_end = llir_sock_find_eoh(c->in_buf, c->in_len, &eoh_sep);
+        if (!hdr_end) {
+            if (c->in_len >= LLIR_EV_MAX_HDR) {
+                llir_sec_log("http", "400 Bad Request: oversized headers");
+                llir_ev_set_static_resp(ev, cid, 400, "Bad Request", 0);
+                llir_ev_update_epoll(ev, cid);
+            }
+            return;
+        }
+        size_t hdr_bytes = (size_t)(hdr_end - c->in_buf) + eoh_sep;
+        size_t cl = 0;
+        int ka = 1;
+        if (!llir_http_validate_headers(c->in_buf, hdr_end, LLIR_EV_MAX_BODY, &cl, &ka)) {
+            llir_ev_set_static_resp(ev, cid, 400, "Bad Request", 0);
+            llir_ev_update_epoll(ev, cid);
+            return;
+        }
+        c->hdr_bytes = hdr_bytes;
+        c->content_length = cl;
+        c->keep_alive = ka;
+        c->state = LLIR_CONN_READING_BODY;
+        c->deadline_ms = now + ev->body_to_ms;
+    }
+    if (c->state == LLIR_CONN_READING_BODY) {
+        size_t want = c->hdr_bytes + c->content_length;
+        if (c->in_len >= want) {
+            if (!llir_ev_enqueue_work(ev, cid, want)) {
+                llir_ev_set_static_resp(ev, cid, 503, "Service Unavailable", 0);
+                llir_ev_update_epoll(ev, cid);
+            }
+        }
+    }
+}
+
+LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state != LLIR_CONN_READING_HEADERS &&
+        c->state != LLIR_CONN_READING_BODY &&
+        c->state != LLIR_CONN_KEEPALIVE) {
+        return;
+    }
+    uint64_t now = llir_monotonic_ms();
+    size_t max_in = (c->state == LLIR_CONN_READING_BODY)
+        ? (c->hdr_bytes + c->content_length)
+        : LLIR_EV_MAX_HDR;
+    if (max_in > LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY) {
+        llir_ev_close_conn(ev, cid);
+        return;
+    }
+    for (;;) {
+        if (c->in_len >= max_in) break;
+        if (c->in_len + 4096 > c->in_cap) {
+            size_t new_cap = c->in_cap ? c->in_cap * 2 : 4096;
+            if (new_cap < c->in_len + 4096) new_cap = c->in_len + 4096;
+            if (new_cap > LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY + 1) {
+                new_cap = LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY + 1;
+            }
+            if (new_cap <= c->in_cap) break;
+            char* nb = (char*)realloc(c->in_buf, new_cap);
+            if (!nb) {
+                llir_ev_close_conn(ev, cid);
+                return;
+            }
+            c->in_buf = nb;
+            c->in_cap = new_cap;
+        }
+        size_t avail = c->in_cap - c->in_len - 1;
+        if (avail > 65536U) avail = 65536U;
+        if (avail == 0) break;
+        int n = (int)recv((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )c->sock, c->in_buf + c->in_len, (int)avail, 0);
+        if (n > 0) {
+            c->in_len += (size_t)n;
+            c->in_buf[c->in_len] = '\0';
+            if (c->state == LLIR_CONN_KEEPALIVE) {
+                c->state = LLIR_CONN_READING_HEADERS;
+                c->deadline_ms = now + ev->hdr_to_ms;
+            }
+            if (c->state == LLIR_CONN_READING_HEADERS) {
+                size_t dummy = 0;
+                if (llir_sock_find_eoh(c->in_buf, c->in_len, &dummy)) break;
+                if (c->in_len >= LLIR_EV_MAX_HDR) break;
+            } else if (c->state == LLIR_CONN_READING_BODY) {
+                if (c->in_len >= c->hdr_bytes + c->content_length) break;
+            }
+        } else if (n == 0) {
+            llir_ev_close_conn(ev, cid);
+            return;
+        } else {
+            if (llir_ev_would_block()) break;
+            llir_ev_close_conn(ev, cid);
+            return;
+        }
+    }
+    llir_ev_try_progress_inbuf(ev, cid, now);
+}
+
+LLIR_FN void llir_ev_handle_write(LlirEvServer* ev, int cid) {
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state != LLIR_CONN_WRITING) return;
+    while (c->out_sent < c->out_len) {
+        size_t rem = c->out_len - c->out_sent;
+        int chunk = (rem > 65536U) ? 65536 : (int)rem;
+        int n = (int)send((
+#ifdef _WIN32
+            SOCKET
+#else
+            int
+#endif
+        )c->sock, c->out_buf + c->out_sent, chunk, 0);
+        if (n > 0) {
+            c->out_sent += (size_t)n;
+        } else if (n < 0 && llir_ev_would_block()) {
+            return;
+        } else {
+            llir_ev_close_conn(ev, cid);
+            return;
+        }
+    }
+    free(c->out_buf);
+    c->out_buf = NULL;
+    c->out_len = 0;
+    c->out_sent = 0;
+    if (c->keep_alive && c->ka_count < 63 && !ev->stop) {
+        c->ka_count++;
+        c->state = LLIR_CONN_KEEPALIVE;
+        uint64_t now = llir_monotonic_ms();
+        c->deadline_ms = now + ev->ka_to_ms;
+        llir_ev_update_epoll(ev, cid);
+        if (c->in_len > 0) {
+            llir_ev_try_progress_inbuf(ev, cid, now);
+        }
+    } else {
+        llir_ev_close_conn(ev, cid);
+    }
+}
+
+LLIR_FN void llir_ev_process_done(LlirEvServer* ev) {
+    llir_ev_drain_wake(ev);
+    for (;;) {
+        LlirEvDoneItem d = {0};
+        int has = 0;
+#ifdef _WIN32
+        EnterCriticalSection(&ev->mu);
+        if (ev->done_count > 0) {
+            d = ev->done_q[ev->done_head];
+            ev->done_head = (ev->done_head + 1) % LLIR_EV_DONE_CAP;
+            ev->done_count--;
+            has = 1;
+        }
+        LeaveCriticalSection(&ev->mu);
+#else
+        pthread_mutex_lock(&ev->mu);
+        if (ev->done_count > 0) {
+            d = ev->done_q[ev->done_head];
+            ev->done_head = (ev->done_head + 1) % LLIR_EV_DONE_CAP;
+            ev->done_count--;
+            has = 1;
+        }
+        pthread_mutex_unlock(&ev->mu);
+#endif
+        if (!has) break;
+        if (d.conn_id >= 0 && d.conn_id < LLIR_EV_MAX_CONNS) {
+            LlirEvConn* c = &ev->conns[d.conn_id];
+            if (c->state == LLIR_CONN_QUEUED && c->gen == d.gen) {
+                free(c->out_buf);
+                c->out_buf = d.out_buf;
+                c->out_len = d.out_len;
+                c->out_sent = 0;
+                c->keep_alive = d.keep_alive;
+                c->state = LLIR_CONN_WRITING;
+                c->deadline_ms = llir_monotonic_ms() + ev->write_to_ms;
+                llir_ev_update_epoll(ev, d.conn_id);
+                llir_ev_handle_write(ev, d.conn_id);
+                continue;
+            }
+        }
+        free(d.out_buf);
+    }
+}
+
+LLIR_FN void llir_ev_run_worker_item(LlirEvServer* ev, const LlirEvWorkItem* item) {
+    llir_req_arena_enter();
+    LlirHttpRequest* req = llir_http_parse(item->raw_req, item->req_len);
+    free(item->raw_req);
+
+    LlirSB resp_sb;
+    llir_sb_init(&resp_sb);
+    g_llir_tls_resp_capture = &resp_sb;
+    g_llir_tls_ev_req = req;
+    g_llir_tls_ev_keep = item->keep_alive;
+
+    ev->worker(item->sock);
+
+    g_llir_tls_resp_capture = NULL;
+    g_llir_tls_ev_req = NULL;
+    g_llir_tls_ev_keep = 0;
+
+    char* ob = NULL;
+    size_t olen = resp_sb.len;
+    if (olen > 0 && resp_sb.data) {
+        ob = (char*)malloc(olen);
+        if (ob) {
+            memcpy(ob, resp_sb.data, olen);
+        } else {
+            olen = 0;
+        }
+    }
+    llir_req_arena_leave();
+    llir_scratch_reset();
+
+#ifdef _WIN32
+    EnterCriticalSection(&ev->mu);
+    if (ev->done_count < LLIR_EV_DONE_CAP) {
+        LlirEvDoneItem* d = &ev->done_q[ev->done_tail];
+        d->conn_id = item->conn_id;
+        d->gen = item->gen;
+        d->out_buf = ob;
+        d->out_len = olen;
+        d->keep_alive = item->keep_alive;
+        ev->done_tail = (ev->done_tail + 1) % LLIR_EV_DONE_CAP;
+        ev->done_count++;
+    } else {
+        free(ob);
+    }
+    LeaveCriticalSection(&ev->mu);
+#else
+    pthread_mutex_lock(&ev->mu);
+    if (ev->done_count < LLIR_EV_DONE_CAP) {
+        LlirEvDoneItem* d = &ev->done_q[ev->done_tail];
+        d->conn_id = item->conn_id;
+        d->gen = item->gen;
+        d->out_buf = ob;
+        d->out_len = olen;
+        d->keep_alive = item->keep_alive;
+        ev->done_tail = (ev->done_tail + 1) % LLIR_EV_DONE_CAP;
+        ev->done_count++;
+    } else {
+        free(ob);
+    }
+    pthread_mutex_unlock(&ev->mu);
+#endif
+    llir_ev_wake(ev);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI llir_ev_win_worker(LPVOID p) {
+    LlirEvServer* ev = (LlirEvServer*)p;
+    for (;;) {
+        EnterCriticalSection(&ev->mu);
+        while (ev->work_count == 0 && !ev->stop) {
+            SleepConditionVariableCS(&ev->cv_work, &ev->mu, INFINITE);
+        }
+        if (ev->work_count == 0 && ev->stop) {
+            LeaveCriticalSection(&ev->mu);
+            break;
+        }
+        LlirEvWorkItem item = ev->work_q[ev->work_head];
+        ev->work_head = (ev->work_head + 1) % LLIR_SERVE_QUEUE_CAP;
+        ev->work_count--;
+        LeaveCriticalSection(&ev->mu);
+        llir_ev_run_worker_item(ev, &item);
+    }
+    llir_scratch_thread_cleanup();
+    return 0;
+}
+
+LLIR_FN void llir_ev_make_wake_pair(int* out_r, int* out_w) {
+    *out_r = -1;
+    *out_w = -1;
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET) return;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(ls, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(ls, 1) != 0) {
+        closesocket(ls);
+        return;
+    }
+    int alen = (int)sizeof(addr);
+    getsockname(ls, (struct sockaddr*)&addr, &alen);
+    SOCKET ws = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ws == INVALID_SOCKET || connect(ws, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        if (ws != INVALID_SOCKET) closesocket(ws);
+        closesocket(ls);
+        return;
+    }
+    SOCKET rs = accept(ls, NULL, NULL);
+    closesocket(ls);
+    if (rs == INVALID_SOCKET) {
+        closesocket(ws);
+        return;
+    }
+    llir_sock_set_nonblock((int)rs, 1);
+    llir_sock_set_nonblock((int)ws, 1);
+    *out_r = (int)rs;
+    *out_w = (int)ws;
+}
+#else
+static void* llir_ev_posix_worker(void* p) {
+    LlirEvServer* ev = (LlirEvServer*)p;
+    for (;;) {
+        pthread_mutex_lock(&ev->mu);
+        while (ev->work_count == 0 && !ev->stop) {
+            pthread_cond_wait(&ev->cv_work, &ev->mu);
+        }
+        if (ev->work_count == 0 && ev->stop) {
+            pthread_mutex_unlock(&ev->mu);
+            break;
+        }
+        LlirEvWorkItem item = ev->work_q[ev->work_head];
+        ev->work_head = (ev->work_head + 1) % LLIR_SERVE_QUEUE_CAP;
+        ev->work_count--;
+        pthread_mutex_unlock(&ev->mu);
+        llir_ev_run_worker_item(ev, &item);
+    }
+    llir_scratch_thread_cleanup();
+    return NULL;
+}
+#endif
+
+LLIR_FN void llir_ev_accept_all(LlirEvServer* ev, int listen_sock) {
+    uint64_t now = llir_monotonic_ms();
+    for (;;) {
+        int csock = llir_sock_accept(listen_sock);
+        if (csock < 0) break;
+        llir_sock_set_nonblock(csock, 1);
+        int cid = -1;
+        for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) {
+            if (ev->conns[i].state == LLIR_CONN_FREE) {
+                cid = i;
+                break;
+            }
+        }
+        if (cid < 0) {
+            llir_sock_close(csock);
+            continue;
+        }
+        LlirEvConn* c = &ev->conns[cid];
+        c->sock = csock;
+        c->state = LLIR_CONN_READING_HEADERS;
+        c->deadline_ms = now + ev->hdr_to_ms;
+        c->in_len = 0;
+        c->hdr_bytes = 0;
+        c->content_length = 0;
+        c->keep_alive = 1;
+        c->ka_count = 0;
+#ifdef __linux__
+        struct epoll_event e;
+        memset(&e, 0, sizeof(e));
+        e.events = EPOLLIN | EPOLLERR | EPOLLHUP;
+        e.data.u32 = (uint32_t)cid;
+        if (epoll_ctl(ev->epfd, EPOLL_CTL_ADD, csock, &e) != 0) {
+            llir_ev_close_conn(ev, cid);
+        }
+#endif
+    }
+}
+
+LLIR_FN int llir_ev_sweep_timeouts(LlirEvServer* ev, int draining) {
+    uint64_t now = llir_monotonic_ms();
+    int active = 0;
+    for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) {
+        LlirEvConn* c = &ev->conns[i];
+        if (c->state == LLIR_CONN_FREE) continue;
+        if (draining && (c->state == LLIR_CONN_KEEPALIVE ||
+                         (c->state == LLIR_CONN_READING_HEADERS && c->in_len == 0))) {
+            llir_ev_close_conn(ev, i);
+            continue;
+        }
+        if ((c->state == LLIR_CONN_READING_HEADERS ||
+             c->state == LLIR_CONN_READING_BODY ||
+             c->state == LLIR_CONN_WRITING ||
+             c->state == LLIR_CONN_KEEPALIVE) &&
+            now >= c->deadline_ms) {
+            llir_ev_close_conn(ev, i);
+            continue;
+        }
+        active++;
+    }
+    return active;
+}
+
+LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
+    if (listen_sock < 0 || !worker) return;
+    llir_install_sig_handlers();
+    g_llir_stop = 0;
+
+    LlirEvServer* ev = (LlirEvServer*)calloc(1, sizeof(LlirEvServer));
+    if (!ev) return;
+    for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) ev->conns[i].sock = -1;
+    ev->worker = worker;
+    ev->wake_r = -1;
+    ev->wake_w = -1;
+    ev->hdr_to_ms = llir_ev_timeout_ms("LLIR_HEADER_TIMEOUT_MS", 5000ULL);
+    ev->body_to_ms = llir_ev_timeout_ms("LLIR_BODY_TIMEOUT_MS", 15000ULL);
+    ev->ka_to_ms = llir_ev_timeout_ms("LLIR_KEEPALIVE_TIMEOUT_MS", 10000ULL);
+    ev->write_to_ms = llir_ev_timeout_ms("LLIR_WRITE_TIMEOUT_MS", 15000ULL);
+
+    llir_sock_set_nonblock(listen_sock, 1);
+
+#ifdef _WIN32
+    InitializeCriticalSection(&ev->mu);
+    InitializeConditionVariable(&ev->cv_work);
+    llir_ev_make_wake_pair(&ev->wake_r, &ev->wake_w);
+    HANDLE threads[LLIR_SERVE_POOL_THREADS];
+    int spawned = 0;
+    for (int i = 0; i < LLIR_SERVE_POOL_THREADS; i++) {
+        HANDLE h = CreateThread(NULL, 0, llir_ev_win_worker, ev, 0, NULL);
+        if (h) threads[spawned++] = h;
+    }
+#else
+    pthread_mutex_init(&ev->mu, NULL);
+    pthread_cond_init(&ev->cv_work, NULL);
+    int wp[2] = {-1, -1};
+    if (pipe(wp) == 0) {
+        llir_sock_set_nonblock(wp[0], 1);
+        llir_sock_set_nonblock(wp[1], 1);
+        ev->wake_r = wp[0];
+        ev->wake_w = wp[1];
+    }
+    pthread_t threads[LLIR_SERVE_POOL_THREADS];
+    int spawned = 0;
+    for (int i = 0; i < LLIR_SERVE_POOL_THREADS; i++) {
+        if (pthread_create(&threads[spawned], NULL, llir_ev_posix_worker, ev) == 0) {
+            spawned++;
+        }
+    }
+#endif
+
+#ifdef __linux__
+    ev->epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (ev->epfd >= 0) {
+        struct epoll_event le = {0};
+        le.events = EPOLLIN;
+        le.data.u32 = 0xFFFFFFFEU;
+        epoll_ctl(ev->epfd, EPOLL_CTL_ADD, listen_sock, &le);
+        if (ev->wake_r >= 0) {
+            struct epoll_event we = {0};
+            we.events = EPOLLIN;
+            we.data.u32 = 0xFFFFFFFFU;
+            epoll_ctl(ev->epfd, EPOLL_CTL_ADD, ev->wake_r, &we);
+        }
+    }
+    struct epoll_event events[128];
+    uint64_t drain_end = 0;
+    for (;;) {
+        int draining = g_llir_stop ? 1 : 0;
+        if (draining) {
+            if (drain_end == 0) {
+                if (ev->epfd >= 0) epoll_ctl(ev->epfd, EPOLL_CTL_DEL, listen_sock, NULL);
+                drain_end = llir_monotonic_ms() + 2000ULL;
+            }
+            if (llir_ev_sweep_timeouts(ev, 1) == 0 || llir_monotonic_ms() >= drain_end) break;
+        } else {
+            llir_ev_sweep_timeouts(ev, 0);
+        }
+        int nfds = (ev->epfd >= 0) ? epoll_wait(ev->epfd, events, 128, 100) : -1;
+        for (int i = 0; i < nfds; i++) {
+            uint32_t tag = events[i].data.u32;
+            uint32_t evf = events[i].events;
+            if (tag == 0xFFFFFFFEU) {
+                if (!draining) llir_ev_accept_all(ev, listen_sock);
+            } else if (tag == 0xFFFFFFFFU) {
+                llir_ev_process_done(ev);
+            } else if (tag < LLIR_EV_MAX_CONNS) {
+                int cid = (int)tag;
+                if (evf & (EPOLLERR | EPOLLHUP)) {
+                    llir_ev_close_conn(ev, cid);
+                } else {
+                    if (evf & EPOLLIN) llir_ev_handle_read(ev, cid);
+                    if (ev->conns[cid].state == LLIR_CONN_WRITING && (evf & EPOLLOUT)) {
+                        llir_ev_handle_write(ev, cid);
+                    }
+                }
+            }
+        }
+        llir_ev_process_done(ev);
+    }
+    if (ev->epfd >= 0) close(ev->epfd);
+#else
+    struct pollfd pfds[LLIR_EV_MAX_CONNS + 2];
+    int pfd_cids[LLIR_EV_MAX_CONNS + 2];
+    uint64_t drain_end = 0;
+    for (;;) {
+        int draining = g_llir_stop ? 1 : 0;
+        if (draining) {
+            if (drain_end == 0) drain_end = llir_monotonic_ms() + 2000ULL;
+            if (llir_ev_sweep_timeouts(ev, 1) == 0 || llir_monotonic_ms() >= drain_end) break;
+        } else {
+            llir_ev_sweep_timeouts(ev, 0);
+        }
+        int nfds = 0;
+        if (!draining) {
+#ifdef _WIN32
+            pfds[nfds].fd = (SOCKET)listen_sock;
+            pfds[nfds].events = POLLRDNORM;
+#else
+            pfds[nfds].fd = listen_sock;
+            pfds[nfds].events = POLLIN;
+#endif
+            pfds[nfds].revents = 0;
+            pfd_cids[nfds++] = -2;
+        }
+        if (ev->wake_r >= 0) {
+#ifdef _WIN32
+            pfds[nfds].fd = (SOCKET)ev->wake_r;
+            pfds[nfds].events = POLLRDNORM;
+#else
+            pfds[nfds].fd = ev->wake_r;
+            pfds[nfds].events = POLLIN;
+#endif
+            pfds[nfds].revents = 0;
+            pfd_cids[nfds++] = -3;
+        }
+        for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) {
+            LlirEvConn* c = &ev->conns[i];
+            if (c->state == LLIR_CONN_FREE || c->sock < 0) continue;
+            short evs = 0;
+            if (c->state == LLIR_CONN_WRITING) {
+                evs =
+#ifdef _WIN32
+                    POLLWRNORM;
+#else
+                    POLLOUT;
+#endif
+            } else if (c->state == LLIR_CONN_READING_HEADERS ||
+                       c->state == LLIR_CONN_READING_BODY ||
+                       c->state == LLIR_CONN_KEEPALIVE) {
+                evs =
+#ifdef _WIN32
+                    POLLRDNORM;
+#else
+                    POLLIN;
+#endif
+            } else {
+                continue;
+            }
+#ifdef _WIN32
+            pfds[nfds].fd = (SOCKET)c->sock;
+#else
+            pfds[nfds].fd = c->sock;
+#endif
+            pfds[nfds].events = evs;
+            pfds[nfds].revents = 0;
+            pfd_cids[nfds++] = i;
+        }
+        int pr =
+#ifdef _WIN32
+            WSAPoll(pfds, (ULONG)nfds, 100);
+#else
+            poll(pfds, (nfds_t)nfds, 100);
+#endif
+        if (pr > 0) {
+            for (int i = 0; i < nfds; i++) {
+                short rev = pfds[i].revents;
+                if (!rev) continue;
+                int cid = pfd_cids[i];
+                if (cid == -2) {
+                    llir_ev_accept_all(ev, listen_sock);
+                } else if (cid == -3) {
+                    llir_ev_process_done(ev);
+                } else if (cid >= 0) {
+                    if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                        if (rev & (
+#ifdef _WIN32
+                            POLLRDNORM
+#else
+                            POLLIN
+#endif
+                        )) {
+                            llir_ev_handle_read(ev, cid);
+                        } else {
+                            llir_ev_close_conn(ev, cid);
+                        }
+                    } else {
+                        if (rev & (
+#ifdef _WIN32
+                            POLLRDNORM
+#else
+                            POLLIN
+#endif
+                        )) llir_ev_handle_read(ev, cid);
+                        if (ev->conns[cid].state == LLIR_CONN_WRITING && (rev & (
+#ifdef _WIN32
+                            POLLWRNORM
+#else
+                            POLLOUT
+#endif
+                        ))) llir_ev_handle_write(ev, cid);
+                    }
+                }
+            }
+        }
+        llir_ev_process_done(ev);
+    }
+#endif
+
+#ifdef _WIN32
+    EnterCriticalSection(&ev->mu);
+    ev->stop = 1;
+    WakeAllConditionVariable(&ev->cv_work);
+    LeaveCriticalSection(&ev->mu);
+    if (spawned > 0) {
+        WaitForMultipleObjects((DWORD)spawned, threads, TRUE, 3000);
+        for (int i = 0; i < spawned; i++) CloseHandle(threads[i]);
+    }
+    DeleteCriticalSection(&ev->mu);
+    if (ev->wake_r >= 0) llir_sock_close(ev->wake_r);
+    if (ev->wake_w >= 0) llir_sock_close(ev->wake_w);
+#else
+    pthread_mutex_lock(&ev->mu);
+    ev->stop = 1;
+    pthread_cond_broadcast(&ev->cv_work);
+    pthread_mutex_unlock(&ev->mu);
+    for (int i = 0; i < spawned; i++) pthread_join(threads[i], NULL);
+    pthread_mutex_destroy(&ev->mu);
+    pthread_cond_destroy(&ev->cv_work);
+    if (ev->wake_r >= 0) close(ev->wake_r);
+    if (ev->wake_w >= 0) close(ev->wake_w);
+#endif
+    for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) llir_ev_close_conn(ev, i);
+    while (ev->work_count > 0) {
+        free(ev->work_q[ev->work_head].raw_req);
+        ev->work_head = (ev->work_head + 1) % LLIR_SERVE_QUEUE_CAP;
+        ev->work_count--;
+    }
+    while (ev->done_count > 0) {
+        free(ev->done_q[ev->done_head].out_buf);
+        ev->done_head = (ev->done_head + 1) % LLIR_EV_DONE_CAP;
+        ev->done_count--;
+    }
+    free(ev);
+    llir_sock_close(listen_sock);
+}
+
+LLIR_FN void llir_sock_serve_run(int listen_sock, LlirServeWorker worker) {
+    const char* leg = getenv("LLIR_LEGACY_SERVE");
+    if (leg && leg[0] == '1') {
+        llir_sock_serve_run_legacy(listen_sock, worker);
+        return;
+    }
+    llir_sock_serve_run_ev(listen_sock, worker);
 }
 
 LLIR_FN void llir_win_msg(const char* title, const char* body) {

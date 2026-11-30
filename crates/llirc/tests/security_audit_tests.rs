@@ -1519,3 +1519,127 @@ fn test_v05_http_client_body_cap_enforced() {
     let body_len = out.stdout.len();
     assert!(body_len <= 1024, "Expected body truncated or rejected at <= 1024 bytes, got {}", body_len);
 }
+
+#[test]
+fn test_v06_no_keepalive_worker_starvation() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let src = format!(
+        r#"(Serve "127.0.0.1" {} (Route "GET" "/ok" (Resp 200 "text/plain" "ev-ok")))"#,
+        port
+    );
+    let prog = parse(&src).expect("parse ev serve prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v06_ka.exe" } else { "target/test_v06_ka" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary(&prog, exe_path).expect("compile ev serve");
+
+    let mut child = std::process::Command::new(exe_path)
+        .env("LLIR_KEEPALIVE_TIMEOUT_MS", "5000")
+        .spawn()
+        .expect("spawn ev server");
+
+    let addr = format!("127.0.0.1:{}", port);
+    let mut ready = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(exe_path);
+        panic!("Event server failed to start");
+    }
+
+    // Hold 24 idle keep-alive connections open (> 16 worker threads)
+    let mut idle_conns = Vec::new();
+    for _ in 0..24 {
+        let mut s = TcpStream::connect(&addr).expect("connect idle ka");
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).unwrap_or(0);
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.contains("ev-ok"), "Idle KA setup failed: {}", resp);
+        idle_conns.push(s);
+    }
+
+    // 25th request must still be served immediately without starvation
+    let mut s25 = TcpStream::connect(&addr).expect("connect 25th");
+    s25.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    s25.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r25 = String::new();
+    s25.read_to_string(&mut r25).unwrap();
+
+    drop(idle_conns);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert!(r25.contains("200 OK") && r25.contains("ev-ok"), "25th request starved or failed: {}", r25);
+}
+
+#[test]
+fn test_v06_slowloris_header_deadline() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let src = format!(
+        r#"(Serve "127.0.0.1" {} (Route "GET" "/ok" (Resp 200 "text/plain" "fast-ok")))"#,
+        port
+    );
+    let prog = parse(&src).expect("parse slowloris serve prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v06_slow.exe" } else { "target/test_v06_slow" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary(&prog, exe_path).expect("compile slowloris serve");
+
+    let mut child = std::process::Command::new(exe_path)
+        .env("LLIR_HEADER_TIMEOUT_MS", "250")
+        .spawn()
+        .expect("spawn slowloris server");
+
+    let addr = format!("127.0.0.1:{}", port);
+    let mut ready = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(exe_path);
+        panic!("Slowloris test server failed to start");
+    }
+
+    let mut slow = TcpStream::connect(&addr).expect("connect slowloris");
+    slow.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    slow.write_all(b"GET /ok HTTP/1.1\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(450));
+    let mut eof_buf = [0u8; 32];
+    let n = slow.read(&mut eof_buf).unwrap_or(0);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert_eq!(n, 0, "Expected Slowloris connection to be closed by header deadline, got {} bytes", n);
+}

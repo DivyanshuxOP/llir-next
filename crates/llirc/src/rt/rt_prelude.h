@@ -169,6 +169,10 @@ LLIR_FN int llir_ascii_strncasecmp(const char* a, const char* b, size_t n);
 LLIR_FN void llir_sock_close(int s);
 LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap);
 LLIR_FN void llir_fs_set_root(const char* root);
+LLIR_FN int llir_tls_ev_active(void);
+LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void);
+LLIR_FN int llir_tls_ev_get_keep_alive(void);
+LLIR_FN void llir_sock_serve_run_legacy(int listen_sock, void (*worker)(int));
 #endif
 
 #endif /* LLIR_RT_PRELUDE_H */

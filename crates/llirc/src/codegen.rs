@@ -1787,14 +1787,15 @@ impl Compiler {
                 ));
             }
             srv_body.push_str("    LlirConnBuf llir_cbuf = {0};\n");
+            srv_body.push_str("    int llir_ev_mode = llir_tls_ev_active();\n");
             srv_body.push_str("    for (int llir_ka_iter = 0; llir_ka_iter < 64; llir_ka_iter++) {\n");
             srv_body.push_str("        llir_req_arena_enter();\n");
             srv_body.push_str("        int llir_v_last = -1;\n");
             srv_body.push_str("        int llir_v_client = llir_req_sock;\n");
-            srv_body.push_str("        LlirHttpRequest* llir_curr_req = llir_sock_read_req_ka(llir_req_sock, &llir_cbuf);\n");
+            srv_body.push_str("        LlirHttpRequest* llir_curr_req = llir_ev_mode ? llir_tls_ev_get_req() : llir_sock_read_req_ka(llir_req_sock, &llir_cbuf);\n");
             srv_body.push_str("        (void)llir_v_last; (void)llir_v_client;\n");
             srv_body.push_str("        if (!llir_curr_req) { llir_req_arena_leave(); llir_scratch_reset(); break; }\n");
-            srv_body.push_str("        int llir_keep = (llir_curr_req->valid && llir_cbuf.keep_alive && llir_ka_iter < 63) ? 1 : 0;\n");
+            srv_body.push_str("        int llir_keep = llir_ev_mode ? llir_tls_ev_get_keep_alive() : ((llir_curr_req->valid && llir_cbuf.keep_alive && llir_ka_iter < 63) ? 1 : 0);\n");
             srv_body.push_str("        llir_tls_set_keep_alive(llir_keep);\n");
             srv_body.push_str("        llir_tls_set_req(llir_curr_req, llir_req_sock);\n");
             srv_body.push_str("        int llir_handled = 0;\n");
@@ -1844,6 +1845,7 @@ impl Compiler {
             srv_body.push_str("        }\n");
             srv_body.push_str("        llir_req_arena_leave();\n");
             srv_body.push_str("        llir_scratch_reset();\n");
+            srv_body.push_str("        if (llir_ev_mode) { llir_tls_set_req(NULL, -1); return; }\n");
             srv_body.push_str("        if (!llir_keep || llir_tls_get_sock() < 0) break;\n");
             srv_body.push_str("    }\n");
             srv_body.push_str("    llir_tls_set_keep_alive(0);\n");
@@ -5506,7 +5508,7 @@ impl Compiler {
                                 pad, sid, sid, ip_code, port.code
                             ));
                             s.push_str(&format!(
-                                "{}    if (_srv_{} >= 0) llir_sock_serve_run(_srv_{}, llir_serve_worker_{});\n",
+                                "{}    if (_srv_{} >= 0) llir_sock_serve_run_legacy(_srv_{}, llir_serve_worker_{});\n",
                                 pad, sid, sid, sid
                             ));
                             s.push_str(&format!(
