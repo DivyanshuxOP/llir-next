@@ -243,6 +243,8 @@ extern void llir_ui_run(void);
 extern const char* llir_ui_get_text(int idx);
 extern void llir_ui_set_text(int idx, const char* s);
 extern void llir_ui_list_add(int idx, const char* s);
+extern void llir_fs_set_root(const char* root);
+extern int llir_ws_poll(int handle, int timeout_ms);
 extern void llir_ui_clear(int idx);
 extern void llir_ui_enable(int idx, int enabled);
 extern int llir_ui_checked(int idx);

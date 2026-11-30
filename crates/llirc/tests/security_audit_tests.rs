@@ -879,13 +879,13 @@ fn test_v04_capability_flags_sandbox() {
     assert!(net_only.net && !net_only.sh && !net_only.fs && !net_only.sqlite && !net_only.gpu);
 
     let sh_prog = parse(r#"(Set x (Sh "echo hi"))"#).unwrap();
-    let res = Compiler::emit_native_c_with_caps(&sh_prog, None, net_only);
+    let res = Compiler::emit_native_c_with_caps(&sh_prog, None, net_only.clone());
     assert!(res.is_err(), "Expected Sh opcode to be rejected under --cap=net");
     let err_msg = format!("{}", res.unwrap_err());
     assert!(err_msg.contains("Capability 'sh'"), "Unexpected error: {}", err_msg);
 
     let fs_prog = parse(r#"(FileWrite "x.txt" "hi")"#).unwrap();
-    assert!(Compiler::emit_native_c_with_caps(&fs_prog, None, net_only).is_err());
+    assert!(Compiler::emit_native_c_with_caps(&fs_prog, None, net_only.clone()).is_err());
 
     let net_prog = parse(r#"(Set r (Http "GET" "http://127.0.0.1:1/" ""))"#).unwrap();
     let c_out = Compiler::emit_native_c_with_caps(&net_prog, None, net_only)
@@ -1111,4 +1111,238 @@ static void llir_run_fuzz_corpus(void) {
     let run = std::process::Command::new(exe_path).output().expect("Failed running fuzz corpus");
     let _ = fs::remove_file(exe_path);
     assert!(run.status.success(), "Fuzz corpus ASan failed: {}", String::from_utf8_lossy(&run.stderr));
+}
+
+#[test]
+fn test_v05_req_slab_and_global_map_promotion() {
+    let prog = parse(r#"(P "ok")"#).unwrap();
+    let base_c = Compiler::emit_native_c(&prog).expect("emit_native_c");
+    let harness = r#"
+static void llir_test_v05_promotion(void) {
+    LlirDynMap* gmap = llir_dynmap_new();
+    llir_req_arena_enter();
+    const char* req_s = llir_strdup("hello-slab-promoted");
+    llir_dynmap_set(gmap, "k1", llir_val_str(req_s));
+    LlirDynVec* dv = llir_dynvec_new();
+    llir_dynvec_push(dv, llir_val_str(llir_strdup("nested-req-item")));
+    llir_dynmap_set(gmap, "k2", llir_val_vec(dv));
+    llir_req_arena_leave();
+
+    LlirVal v1 = llir_dynmap_get(gmap, "k1");
+    if (v1.tag != LLIR_VAL_STR || !v1.s || strcmp(v1.s, "hello-slab-promoted") != 0) {
+        fprintf(stderr, "k1 promotion failed\n");
+        exit(1);
+    }
+    LlirVal v2 = llir_dynmap_get(gmap, "k2");
+    if (v2.tag != LLIR_VAL_VEC || !v2.v) {
+        fprintf(stderr, "k2 promotion failed\n");
+        exit(1);
+    }
+    LlirVal elem = llir_dynvec_get(v2.v, 0);
+    if (elem.tag != LLIR_VAL_STR || !elem.s || strcmp(elem.s, "nested-req-item") != 0) {
+        fprintf(stderr, "k2[0] promotion failed\n");
+        exit(1);
+    }
+    llir_cleanup();
+}
+"#;
+    let marker = "int main(int argc, char** argv) {\n";
+    let pos = base_c.find(marker).expect("Expected main");
+    let mut c_code = base_c.clone();
+    c_code.insert_str(pos, harness);
+    let main_pos = c_code.find(marker).unwrap() + marker.len();
+    c_code.insert_str(main_pos, "    llir_test_v05_promotion();\n");
+
+    let _ = fs::create_dir_all("target");
+    let c_path = Path::new("target/test_v05_promo.c");
+    let exe_name = if cfg!(windows) { "target/test_v05_promo.exe" } else { "target/test_v05_promo" };
+    let exe_path = Path::new(exe_name);
+    fs::write(c_path, c_code).unwrap();
+
+    let compiler = if cfg!(windows) { "clang" } else { "gcc" };
+    let mut cmd = std::process::Command::new(compiler);
+    cmd.args([
+        "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
+        "-O1", "-g", "-fsanitize=address,undefined",
+        c_path.to_str().unwrap(), "-o", exe_path.to_str().unwrap(),
+    ]);
+    if cfg!(windows) {
+        cmd.args(["-lws2_32", "-luser32", "-lgdi32"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl"]);
+    }
+    let build = cmd.output().expect("Failed compiling promotion ASan test");
+    let _ = fs::remove_file(c_path);
+    assert!(build.status.success(), "Promotion build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = std::process::Command::new(exe_path).output().expect("Failed running promotion test");
+    let _ = fs::remove_file(exe_path);
+    assert!(run.status.success(), "Promotion ASan failed: {}", String::from_utf8_lossy(&run.stderr));
+}
+
+#[test]
+fn test_v05_fs_root_sandbox_blocks_traversal() {
+    use llirc::codegen::{Capabilities, OptLevel};
+
+    let mut sandbox_dir = std::env::temp_dir();
+    sandbox_dir.push(format!("llir_v05_fs_root_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&sandbox_dir);
+    fs::create_dir_all(&sandbox_dir).expect("create sandbox dir");
+
+    let mut caps = Capabilities::all();
+    caps.fs_root = Some(sandbox_dir.to_string_lossy().to_string());
+
+    let src = r#"
+        (FW "allowed.txt" "inside-root")
+        (Set ok (FR "allowed.txt"))
+        (Set trav (FR "../outside.txt"))
+        (Set abs1 (FR "/etc/passwd"))
+        (FW "bad_dir/../escape.txt" "nope")
+        (P "OK:")
+        (P ok)
+        (P "|TRAV:")
+        (P trav)
+        (P "|ABS:")
+        (P abs1)
+    "#;
+    let prog = parse(src).expect("parse fs sandbox prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v05_fs_root.exe" } else { "target/test_v05_fs_root" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary_with_caps(&prog, None, exe_path, OptLevel::FastCompile, false, caps)
+        .expect("compile with fs_root");
+
+    let out = std::process::Command::new(exe_path).output().expect("run fs_root binary");
+    let _ = fs::remove_file(exe_path);
+    let _ = fs::remove_dir_all(&sandbox_dir);
+
+    assert!(out.status.success(), "fs_root binary failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("OK:inside-root|TRAV:|ABS:"), "Unexpected fs_root output: {:?}", stdout);
+}
+
+#[test]
+fn test_v05_duplicate_origin_rejected_and_require_origin() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let src = format!(
+        r#"(Serve "127.0.0.1" {} (Route "GET" "/" (Resp 200 "text/plain" "origin-ok")))"#,
+        port
+    );
+    let prog = parse(&src).expect("parse serve prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v05_origin.exe" } else { "target/test_v05_origin" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary(&prog, exe_path)
+        .expect("compile origin server");
+
+    let mut child = std::process::Command::new(exe_path)
+        .env("LLIR_ALLOWED_ORIGIN", "https://trusted.example")
+        .env("LLIR_REQUIRE_ORIGIN", "1")
+        .spawn()
+        .expect("spawn origin server");
+
+    let addr = format!("127.0.0.1:{}", port);
+    let mut connected = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !connected {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(exe_path);
+        panic!("Server did not start in time");
+    }
+
+    let send_raw = |raw: &str| -> String {
+        let mut s = TcpStream::connect(&addr).expect("connect to server");
+        s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).to_string()
+    };
+
+    // 1. Missing Origin when LLIR_REQUIRE_ORIGIN=1 -> 400
+    let r1 = send_raw("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    // 2. Duplicate Origin headers -> 400
+    let r2 = send_raw("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://trusted.example\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n");
+    // 3. Valid single allowed Origin -> 200
+    let r3 = send_raw("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://trusted.example\r\nConnection: close\r\n\r\n");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert!(r1.contains("400 Bad Request"), "Expected 400 for missing Origin, got: {}", r1);
+    assert!(r2.contains("400 Bad Request"), "Expected 400 for duplicate Origin, got: {}", r2);
+    assert!(r3.contains("200 OK") && r3.contains("origin-ok"), "Expected 200 for valid Origin, got: {}", r3);
+}
+
+#[test]
+fn test_v05_thread_slot_reclamation() {
+    let prog = parse(r#"(P "ok")"#).unwrap();
+    let base_c = Compiler::emit_native_c(&prog).expect("emit_native_c");
+    let harness = r#"
+static atomic_int g_v05_thread_ran = 0;
+static void llir_noop_worker(void) {
+    atomic_fetch_add(&g_v05_thread_ran, 1);
+}
+static void llir_test_v05_threads(void) {
+    for (int i = 0; i < 270; i++) {
+        llir_thread_spawn(llir_noop_worker);
+        if ((i & 15) == 15) {
+            llir_wait_threads();
+        }
+    }
+    llir_wait_threads();
+    if (atomic_load(&g_v05_thread_ran) != 270) {
+        fprintf(stderr, "Expected 270 threads to run, got %d\n", atomic_load(&g_v05_thread_ran));
+        exit(1);
+    }
+    llir_cleanup();
+}
+"#;
+    let marker = "int main(int argc, char** argv) {\n";
+    let pos = base_c.find(marker).expect("Expected main");
+    let mut c_code = base_c.clone();
+    c_code.insert_str(pos, harness);
+    let main_pos = c_code.find(marker).unwrap() + marker.len();
+    c_code.insert_str(main_pos, "    llir_test_v05_threads();\n");
+
+    let _ = fs::create_dir_all("target");
+    let c_path = Path::new("target/test_v05_threads.c");
+    let exe_name = if cfg!(windows) { "target/test_v05_threads.exe" } else { "target/test_v05_threads" };
+    let exe_path = Path::new(exe_name);
+    fs::write(c_path, c_code).unwrap();
+
+    let compiler = if cfg!(windows) { "clang" } else { "gcc" };
+    let mut cmd = std::process::Command::new(compiler);
+    cmd.args([
+        "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
+        "-O1", "-g", "-fsanitize=address,undefined",
+        c_path.to_str().unwrap(), "-o", exe_path.to_str().unwrap(),
+    ]);
+    if cfg!(windows) {
+        cmd.args(["-lws2_32", "-luser32", "-lgdi32"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl"]);
+    }
+    let build = cmd.output().expect("Failed compiling thread reclamation test");
+    let _ = fs::remove_file(c_path);
+    assert!(build.status.success(), "Thread test build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = std::process::Command::new(exe_path).output().expect("Failed running thread reclamation test");
+    let _ = fs::remove_file(exe_path);
+    assert!(run.status.success(), "Thread reclamation failed: {}", String::from_utf8_lossy(&run.stderr));
 }

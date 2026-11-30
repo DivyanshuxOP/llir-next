@@ -78,6 +78,7 @@ fn main() {
     let mut fast_mode = false;
     let mut gui_mode = false;
     let mut caps = Capabilities::all();
+    let mut fs_root: Option<String> = None;
 
     let mut i = 1;
     if args.len() > 1 && args[1] == "run" {
@@ -126,6 +127,19 @@ fn main() {
                     }
                 }
             }
+            "--fs-root" => {
+                if i + 1 < args.len() {
+                    fs_root = Some(args[i + 1].clone());
+                    i += 2;
+                    continue;
+                } else {
+                    eprintln!("Error: --fs-root flag requires a directory path");
+                    exit(1);
+                }
+            }
+            arg if arg.starts_with("--fs-root=") => {
+                fs_root = Some(arg["--fs-root=".len()..].to_string());
+            }
             "-r" | "--run" => {
                 run_mode = true;
             }
@@ -152,6 +166,7 @@ fn main() {
         }
         i += 1;
     }
+    caps.fs_root = fs_root;
 
     let input_path = match input_file {
         Some(p) => p,

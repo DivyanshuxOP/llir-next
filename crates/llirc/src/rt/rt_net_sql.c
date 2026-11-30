@@ -933,8 +933,11 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
         }
     }
     const char* allowed_origin = getenv("LLIR_ALLOWED_ORIGIN");
-    int origin_checked = (allowed_origin == NULL || allowed_origin[0] == '\0');
-    int origin_ok = origin_checked;
+    const char* req_origin_env = getenv("LLIR_REQUIRE_ORIGIN");
+    int need_origin = (allowed_origin != NULL && allowed_origin[0] != '\0');
+    int require_origin = (req_origin_env != NULL && req_origin_env[0] == '1');
+    int seen_origin = 0;
+    int origin_ok = !need_origin;
 
     const char* scan = nl0 ? (nl0 + 1) : hdr_end;
     while (scan < hdr_end) {
@@ -956,13 +959,19 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
                 conn_ka = 1;
             }
         }
-        if (!origin_checked && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
-            const char* op = scan + 7;
-            while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
-            size_t olen = (size_t)(clean_end - op);
-            size_t alen = strlen(allowed_origin);
-            origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
-            origin_checked = 1;
+        if ((need_origin || require_origin) && hlen >= 7 && llir_ascii_strncasecmp(scan, "Origin:", 7) == 0) {
+            if (seen_origin) {
+                llir_sec_log("http", "400 Bad Request: duplicate Origin header");
+                return llir_http_make_invalid();
+            }
+            seen_origin = 1;
+            if (need_origin) {
+                const char* op = scan + 7;
+                while (op < clean_end && (*op == ' ' || *op == '\t')) op++;
+                size_t olen = (size_t)(clean_end - op);
+                size_t alen = strlen(allowed_origin);
+                origin_ok = (olen == alen && memcmp(op, allowed_origin, alen) == 0);
+            }
         }
         if (hlen >= 15 && llir_ascii_strncasecmp(scan, "Content-Length:", 15) == 0) {
             if (seen_cl) {
@@ -995,8 +1004,8 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf) {
         scan = nl + 1;
     }
 
-    if (!origin_ok) {
-        llir_sec_log("http", "400 Bad Request: Origin mismatch against LLIR_ALLOWED_ORIGIN");
+    if ((require_origin && !seen_origin) || !origin_ok) {
+        llir_sec_log("http", "400 Bad Request: Origin mismatch or missing against LLIR_ALLOWED_ORIGIN");
         return llir_http_make_invalid();
     }
     if (cbuf) {
@@ -1783,37 +1792,40 @@ LLIR_FN const char* llir_sql_format_cli_query(const char* sql, int nparams, cons
 }
 
 LLIR_FN int llir_file_exists(const char* path) {
-    if (!path || path[0] == '\0') return 0;
+    char safe[1024];
+    if (!llir_fs_resolve_safe(path, safe, sizeof(safe))) return 0;
 #ifdef _WIN32
-    DWORD attr = GetFileAttributesA(path);
+    DWORD attr = GetFileAttributesA(safe);
     return (attr != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
 #else
     struct stat st;
-    return (stat(path, &st) == 0) ? 1 : 0;
+    return (stat(safe, &st) == 0) ? 1 : 0;
 #endif
 }
 
 LLIR_FN int llir_mkdir(const char* path) {
-    if (!path || path[0] == '\0') return -1;
+    char safe[1024];
+    if (!llir_fs_resolve_safe(path, safe, sizeof(safe))) return -1;
 #ifdef _WIN32
-    if (_mkdir(path) == 0) return 0;
+    if (_mkdir(safe) == 0) return 0;
 #else
-    if (mkdir(path, 0755) == 0) return 0;
+    if (mkdir(safe, 0755) == 0) return 0;
 #endif
     return llir_file_exists(path) ? 0 : -1;
 }
 
 LLIR_FN LlirDynVec* llir_dir_list(const char* path) {
     LlirDynVec* dv = llir_dynvec_new();
-    if (!dv || !path || path[0] == '\0') return dv;
+    char safe[1024];
+    if (!dv || !llir_fs_resolve_safe(path, safe, sizeof(safe))) return dv;
 #ifdef _WIN32
     char pat[1024];
-    size_t plen = strlen(path);
+    size_t plen = strlen(safe);
     if (plen + 4 >= sizeof(pat)) return dv;
-    if (path[plen - 1] == '/' || path[plen - 1] == '\\') {
-        snprintf(pat, sizeof(pat), "%s*", path);
+    if (safe[plen - 1] == '/' || safe[plen - 1] == '\\') {
+        snprintf(pat, sizeof(pat), "%s*", safe);
     } else {
-        snprintf(pat, sizeof(pat), "%s\\*", path);
+        snprintf(pat, sizeof(pat), "%s\\*", safe);
     }
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pat, &fd);
@@ -1826,7 +1838,7 @@ LLIR_FN LlirDynVec* llir_dir_list(const char* path) {
         FindClose(h);
     }
 #else
-    DIR* d = opendir(path);
+    DIR* d = opendir(safe);
     if (d) {
         struct dirent* ent;
         while ((ent = readdir(d)) != NULL) {
@@ -2237,7 +2249,7 @@ LLIR_FN void llir_tls_srv_ctx_free(void* ctx_ptr) {
     if (ctx_ptr && g_llir_ssl.ctx_free) g_llir_ssl.ctx_free((LLIR_SSL_CTX*)ctx_ptr);
 }
 
-#define LLIR_MAX_WS 32
+#define LLIR_MAX_WS 128
 typedef struct LlirWsConn {
     int open;
     int closing;
@@ -2245,7 +2257,48 @@ typedef struct LlirWsConn {
     int sock;
     LLIR_SSL* ssl;
     unsigned int rng;
+    void* io_lock;
 } LlirWsConn;
+
+LLIR_FN void* llir_ws_lock_new(void) {
+#ifdef _WIN32
+    CRITICAL_SECTION* cs = (CRITICAL_SECTION*)malloc(sizeof(CRITICAL_SECTION));
+    if (cs) InitializeCriticalSection(cs);
+    return cs;
+#else
+    pthread_mutex_t* m = (pthread_mutex_t*)malloc(sizeof(pthread_mutex_t));
+    if (m) pthread_mutex_init(m, NULL);
+    return m;
+#endif
+}
+
+LLIR_FN void llir_ws_lock_free(void* lk) {
+    if (!lk) return;
+#ifdef _WIN32
+    DeleteCriticalSection((CRITICAL_SECTION*)lk);
+#else
+    pthread_mutex_destroy((pthread_mutex_t*)lk);
+#endif
+    free(lk);
+}
+
+LLIR_FN void llir_ws_io_lock(void* lk) {
+    if (!lk) return;
+#ifdef _WIN32
+    EnterCriticalSection((CRITICAL_SECTION*)lk);
+#else
+    pthread_mutex_lock((pthread_mutex_t*)lk);
+#endif
+}
+
+LLIR_FN void llir_ws_io_unlock(void* lk) {
+    if (!lk) return;
+#ifdef _WIN32
+    LeaveCriticalSection((CRITICAL_SECTION*)lk);
+#else
+    pthread_mutex_unlock((pthread_mutex_t*)lk);
+#endif
+}
 
 LLIR_GLOBAL LlirWsConn g_llir_ws[LLIR_MAX_WS];
 LLIR_GLOBAL atomic_flag g_llir_ws_lock = ATOMIC_FLAG_INIT;
@@ -2374,6 +2427,7 @@ LLIR_FN void llir_ws_destroy_conn(LlirWsConn* c) {
     if (!c) return;
     if (c->ssl && g_llir_ssl.ssl_free) g_llir_ssl.ssl_free(c->ssl);
     if (c->sock >= 0) llir_sock_close(c->sock);
+    if (c->io_lock) llir_ws_lock_free(c->io_lock);
 }
 
 LLIR_FN int llir_ws_acquire(int handle, LlirWsConn* out_c) {
@@ -2615,7 +2669,7 @@ LLIR_FN int llir_ws_connect(const char* url) {
     char expected_accept[64] = {0};
     llir_b64_encode(accept_digest, sizeof(accept_digest), expected_accept, sizeof(expected_accept));
 
-    LlirWsConn conn = {1, 0, 0, sock, ssl, (unsigned int)llir_time_epoch() ^ (unsigned int)sock};
+    LlirWsConn conn = {1, 0, 0, sock, ssl, (unsigned int)llir_time_epoch() ^ (unsigned int)sock, NULL};
     char req[2048];
     int rlen = snprintf(
         req, sizeof(req),
@@ -2655,6 +2709,7 @@ LLIR_FN int llir_ws_connect(const char* url) {
         return -1;
     }
 
+    conn.io_lock = llir_ws_lock_new();
     int slot = -1;
     while (atomic_flag_test_and_set_explicit(&g_llir_ws_lock, memory_order_acquire)) {}
     for (int i = 0; i < LLIR_MAX_WS; i++) {
@@ -2668,16 +2723,46 @@ LLIR_FN int llir_ws_connect(const char* url) {
     if (slot < 0) {
         if (ssl) g_llir_ssl.ssl_free(ssl);
         llir_sock_close(sock);
+        if (conn.io_lock) llir_ws_lock_free(conn.io_lock);
         llir_set_err("WebSocket pool full");
     }
     return slot;
+}
+
+LLIR_FN int llir_ws_poll(int handle, int timeout_ms) {
+    LlirWsConn c;
+    if (!llir_ws_acquire(handle, &c)) return -1;
+    int rc = 0;
+    if (c.sock >= 0) {
+#ifdef _WIN32
+        WSAPOLLFD pfd;
+        pfd.fd = (SOCKET)c.sock;
+        pfd.events = POLLRDNORM;
+        pfd.revents = 0;
+        int pr = WSAPoll(&pfd, 1, timeout_ms < 0 ? 0 : timeout_ms);
+        if (pr > 0) rc = (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) ? -1 : 1;
+        else if (pr < 0) rc = -1;
+#else
+        struct pollfd pfd;
+        pfd.fd = c.sock;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, timeout_ms < 0 ? 0 : timeout_ms);
+        if (pr > 0) rc = (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) ? -1 : 1;
+        else if (pr < 0) rc = -1;
+#endif
+    }
+    llir_ws_release(handle, c.rng);
+    return rc;
 }
 
 LLIR_FN int llir_ws_send(int handle, const char* msg) {
     LlirWsConn c;
     if (!llir_ws_acquire(handle, &c)) return -1;
     const char* s = msg ? msg : "";
+    llir_ws_io_lock(c.io_lock);
     int rc = llir_ws_send_frame(&c, 0x01u, (const unsigned char*)s, strlen(s));
+    llir_ws_io_unlock(c.io_lock);
     llir_ws_release(handle, c.rng);
     return rc;
 }
@@ -2685,6 +2770,7 @@ LLIR_FN int llir_ws_send(int handle, const char* msg) {
 LLIR_FN const char* llir_ws_recv(int handle) {
     LlirWsConn c;
     if (!llir_ws_acquire(handle, &c)) return "";
+    llir_ws_io_lock(c.io_lock);
     const char* result = "";
     for (int guard = 0; guard < 16; guard++) {
         unsigned char hdr[2];
@@ -2723,6 +2809,7 @@ LLIR_FN const char* llir_ws_recv(int handle) {
             continue;
         }
         if (op == 0x08u) { /* CLOSE */
+            llir_ws_io_unlock(c.io_lock);
             llir_ws_release(handle, c.rng);
             llir_ws_close(handle);
             return "";
@@ -2730,6 +2817,7 @@ LLIR_FN const char* llir_ws_recv(int handle) {
         result = buf;
         break;
     }
+    llir_ws_io_unlock(c.io_lock);
     llir_ws_release(handle, c.rng);
     return result;
 }

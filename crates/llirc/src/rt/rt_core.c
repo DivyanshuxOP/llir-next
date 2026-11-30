@@ -19,6 +19,29 @@ typedef struct LlirArena {
     int atexit_registered;
 } LlirArena;
 
+#define LLIR_SLAB_MAGIC ((uintptr_t)0x534C414252455131ULL)
+#define LLIR_REQ_INIT_BLOCK (16U * 1024U)
+#define LLIR_REQ_GROW_BLOCK (64U * 1024U)
+#define LLIR_REQ_LARGE_THRESH (32U * 1024U)
+#define LLIR_REQ_DEFAULT_LIMIT (2U * 1024U * 1024U)
+
+typedef struct LlirReqSlab {
+    struct LlirReqSlab* next;
+    size_t capacity;
+    size_t used;
+    _Alignas(max_align_t) unsigned char data[];
+} LlirReqSlab;
+
+typedef struct LlirReqArena {
+    LlirReqSlab* head;
+    LlirReqSlab* current;
+    LlirAllocHeader* last_hdr;
+    size_t total_used;
+    size_t total_capacity;
+    size_t allocation_count;
+    size_t limit;
+} LlirReqArena;
+
 #define LLIR_SCRATCH_CAP (32U * 1024U)
 
 typedef struct LlirScratch {
@@ -28,18 +51,37 @@ typedef struct LlirScratch {
 } LlirScratch;
 
 LLIR_GLOBAL LlirArena g_llir_arena = {NULL, NULL, 0, 0};
-LLIR_GLOBAL atomic_flag g_llir_arena_lock = ATOMIC_FLAG_INIT;
+#ifdef _WIN32
+LLIR_GLOBAL CRITICAL_SECTION g_llir_arena_cs;
+LLIR_GLOBAL INIT_ONCE g_llir_arena_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK llir_init_arena_cs(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_llir_arena_cs);
+    return TRUE;
+}
+#else
+LLIR_GLOBAL pthread_mutex_t g_llir_arena_mtx = PTHREAD_MUTEX_INITIALIZER;
+#endif
 LLIR_GLOBAL _Thread_local LlirArena g_llir_scratch_overflow = {NULL, NULL, 0, 0};
-LLIR_GLOBAL _Thread_local LlirArena g_llir_req_arena_storage = {NULL, NULL, 0, 0};
-LLIR_GLOBAL _Thread_local LlirArena* g_llir_req_arena = NULL;
+LLIR_GLOBAL _Thread_local LlirReqArena g_llir_req_arena_storage = {NULL, NULL, NULL, 0, 0, 0, 0};
+LLIR_GLOBAL _Thread_local LlirReqArena* g_llir_req_arena = NULL;
 LLIR_GLOBAL _Thread_local LlirScratch g_llir_scratch = {NULL, 0, 0};
 
 LLIR_FN void llir_lock_arena(void) {
-    while (atomic_flag_test_and_set_explicit(&g_llir_arena_lock, memory_order_acquire)) {}
+#ifdef _WIN32
+    InitOnceExecuteOnce(&g_llir_arena_once, llir_init_arena_cs, NULL, NULL);
+    EnterCriticalSection(&g_llir_arena_cs);
+#else
+    pthread_mutex_lock(&g_llir_arena_mtx);
+#endif
 }
 
 LLIR_FN void llir_unlock_arena(void) {
-    atomic_flag_clear_explicit(&g_llir_arena_lock, memory_order_release);
+#ifdef _WIN32
+    LeaveCriticalSection(&g_llir_arena_cs);
+#else
+    pthread_mutex_unlock(&g_llir_arena_mtx);
+#endif
 }
 
 LLIR_FN void llir_arena_cleanup(LlirArena* arena) {
@@ -57,6 +99,53 @@ LLIR_FN void llir_arena_cleanup(LlirArena* arena) {
     arena->alloc_count = 0;
 }
 
+LLIR_FN void llir_req_arena_cleanup(LlirReqArena* ra) {
+    if (!ra) return;
+    LlirReqSlab* s = ra->head;
+    while (s != NULL) {
+        LlirReqSlab* nxt = s->next;
+        free(s);
+        s = nxt;
+    }
+    ra->head = NULL;
+    ra->current = NULL;
+    ra->last_hdr = NULL;
+    ra->total_used = 0;
+    ra->total_capacity = 0;
+    ra->allocation_count = 0;
+}
+
+LLIR_FN size_t llir_req_memory_limit(void) {
+    const char* env = getenv("LLIR_REQ_MEMORY_LIMIT");
+    if (env && env[0] >= '1' && env[0] <= '9') {
+        size_t v = (size_t)strtoull(env, NULL, 10);
+        if (v >= 65536U && v <= 512U * 1024U * 1024U) return v;
+    }
+    return LLIR_REQ_DEFAULT_LIMIT;
+}
+
+LLIR_FN int llir_req_arena_owns(const LlirReqArena* ra, const void* ptr) {
+    if (!ra || !ptr) return 0;
+    uintptr_t p = (uintptr_t)ptr;
+    for (const LlirReqSlab* s = ra->head; s != NULL; s = s->next) {
+        uintptr_t lo = (uintptr_t)s->data;
+        uintptr_t hi = lo + s->used;
+        if (p >= lo && p < hi) return 1;
+    }
+    return 0;
+}
+
+LLIR_FN int llir_scratch_owns(const void* ptr) {
+    if (!ptr) return 0;
+    if (g_llir_scratch.buf != NULL) {
+        uintptr_t p = (uintptr_t)ptr;
+        uintptr_t lo = (uintptr_t)g_llir_scratch.buf;
+        uintptr_t hi = lo + g_llir_scratch.cap;
+        if (p >= lo && p < hi) return 1;
+    }
+    return 0;
+}
+
 LLIR_FN void llir_scratch_reset(void) {
     g_llir_scratch.used = 0;
     if (g_llir_scratch_overflow.head != NULL) {
@@ -66,16 +155,103 @@ LLIR_FN void llir_scratch_reset(void) {
 
 LLIR_FN void llir_req_arena_enter(void) {
     if (g_llir_req_arena_storage.head != NULL) {
-        llir_arena_cleanup(&g_llir_req_arena_storage);
+        llir_req_arena_cleanup(&g_llir_req_arena_storage);
     }
+    g_llir_req_arena_storage.limit = llir_req_memory_limit();
     g_llir_req_arena = &g_llir_req_arena_storage;
 }
 
 LLIR_FN void llir_req_arena_leave(void) {
     g_llir_req_arena = NULL;
     if (g_llir_req_arena_storage.head != NULL) {
-        llir_arena_cleanup(&g_llir_req_arena_storage);
+        llir_req_arena_cleanup(&g_llir_req_arena_storage);
     }
+}
+
+LLIR_FN void* llir_req_arena_alloc(LlirReqArena* ra, size_t size) {
+    if (!ra) return NULL;
+    size_t actual_size = (size == 0) ? 1 : size;
+    size_t align = sizeof(max_align_t);
+    if (actual_size > SIZE_MAX - sizeof(LlirAllocHeader) - align) return NULL;
+    size_t raw = sizeof(LlirAllocHeader) + actual_size;
+    size_t aligned = (raw + (align - 1)) & ~(align - 1);
+
+    size_t lim = ra->limit > 0 ? ra->limit : LLIR_REQ_DEFAULT_LIMIT;
+    if (aligned > lim || ra->total_used > lim - aligned) {
+        return NULL;
+    }
+
+    LlirReqSlab* target = NULL;
+    if (aligned <= LLIR_REQ_LARGE_THRESH && ra->current &&
+        ra->current->used <= ra->current->capacity &&
+        aligned <= ra->current->capacity - ra->current->used) {
+        target = ra->current;
+    } else {
+        size_t cap = (aligned > LLIR_REQ_LARGE_THRESH)
+            ? aligned
+            : (ra->head == NULL ? LLIR_REQ_INIT_BLOCK : LLIR_REQ_GROW_BLOCK);
+        if (cap < aligned) cap = aligned;
+        if (cap > SIZE_MAX - sizeof(LlirReqSlab)) return NULL;
+        LlirReqSlab* s = (LlirReqSlab*)malloc(sizeof(LlirReqSlab) + cap);
+        if (!s) return NULL;
+        s->next = ra->head;
+        s->capacity = cap;
+        s->used = 0;
+        ra->head = s;
+        ra->total_capacity += cap;
+        if (aligned <= LLIR_REQ_LARGE_THRESH || ra->current == NULL) {
+            ra->current = s;
+        }
+        target = s;
+    }
+
+    LlirAllocHeader* hdr = (LlirAllocHeader*)(target->data + target->used);
+    target->used += aligned;
+    ra->total_used += aligned;
+    ra->allocation_count++;
+    hdr->prev = NULL;
+    hdr->next = NULL;
+    hdr->owner = (LlirArena*)LLIR_SLAB_MAGIC;
+    hdr->size = actual_size;
+    ra->last_hdr = hdr;
+    void* user_ptr = (void*)(hdr + 1);
+    memset(user_ptr, 0, actual_size);
+    return user_ptr;
+}
+
+LLIR_FN void* llir_req_arena_realloc(LlirReqArena* ra, void* ptr, size_t new_size) {
+    if (!ra) return NULL;
+    if (!ptr) return llir_req_arena_alloc(ra, new_size);
+    LlirAllocHeader* old_hdr = ((LlirAllocHeader*)ptr) - 1;
+    size_t old_size = old_hdr->size;
+    size_t actual_size = (new_size == 0) ? 1 : new_size;
+    if (actual_size <= old_size) {
+        old_hdr->size = actual_size;
+        return ptr;
+    }
+    size_t align = sizeof(max_align_t);
+    if (actual_size <= SIZE_MAX - sizeof(LlirAllocHeader) - align &&
+        old_hdr == ra->last_hdr && ra->current != NULL) {
+        size_t old_raw = sizeof(LlirAllocHeader) + old_size;
+        size_t old_aligned = (old_raw + (align - 1)) & ~(align - 1);
+        size_t new_raw = sizeof(LlirAllocHeader) + actual_size;
+        size_t new_aligned = (new_raw + (align - 1)) & ~(align - 1);
+        size_t delta = new_aligned - old_aligned;
+        size_t lim = ra->limit > 0 ? ra->limit : LLIR_REQ_DEFAULT_LIMIT;
+        if ((unsigned char*)old_hdr + old_aligned == ra->current->data + ra->current->used &&
+            delta <= ra->current->capacity - ra->current->used &&
+            ra->total_used + delta <= lim) {
+            ra->current->used += delta;
+            ra->total_used += delta;
+            memset((unsigned char*)ptr + old_size, 0, actual_size - old_size);
+            old_hdr->size = actual_size;
+            return ptr;
+        }
+    }
+    void* np = llir_req_arena_alloc(ra, actual_size);
+    if (!np) return NULL;
+    memcpy(np, ptr, old_size);
+    return np;
 }
 
 LLIR_FN void llir_scratch_thread_cleanup(void) {
@@ -223,18 +399,24 @@ LLIR_FN void llir_arena_free(LlirArena* arena, void* ptr) {
 }
 
 LLIR_FN void* llir_alloc(size_t size) {
-    LlirArena* a = g_llir_req_arena ? g_llir_req_arena : &g_llir_arena;
-    return llir_arena_alloc(a, size);
+    if (g_llir_req_arena != NULL) {
+        return llir_req_arena_alloc(g_llir_req_arena, size);
+    }
+    return llir_arena_alloc(&g_llir_arena, size);
 }
 
 LLIR_FN void* llir_realloc(void* ptr, size_t new_size) {
     if (!ptr) {
         return llir_alloc(new_size);
     }
-    LlirArena* owner = (((LlirAllocHeader*)ptr) - 1)->owner;
-    if (!owner) {
-        owner = &g_llir_arena;
+    LlirAllocHeader* hdr = ((LlirAllocHeader*)ptr) - 1;
+    if ((uintptr_t)hdr->owner == LLIR_SLAB_MAGIC) {
+        if (g_llir_req_arena != NULL) {
+            return llir_req_arena_realloc(g_llir_req_arena, ptr, new_size);
+        }
+        return NULL;
     }
+    LlirArena* owner = hdr->owner ? hdr->owner : &g_llir_arena;
     return llir_arena_realloc(owner, ptr, new_size);
 }
 
@@ -242,10 +424,11 @@ LLIR_FN void llir_free(void* ptr) {
     if (!ptr) {
         return;
     }
-    LlirArena* owner = (((LlirAllocHeader*)ptr) - 1)->owner;
-    if (!owner) {
-        owner = &g_llir_arena;
+    LlirAllocHeader* hdr = ((LlirAllocHeader*)ptr) - 1;
+    if ((uintptr_t)hdr->owner == LLIR_SLAB_MAGIC) {
+        return; /* Request slab allocations are reclaimed in bulk on leave */
     }
+    LlirArena* owner = hdr->owner ? hdr->owner : &g_llir_arena;
     llir_arena_free(owner, ptr);
 }
 
@@ -538,6 +721,13 @@ LLIR_FN int llir_map_rehash(LlirMap* m, size_t new_cap) {
 LLIR_FN int llir_map_set(LlirMap* m, const char* key, const char* val) {
     if (!m || !key) {
         return 0;
+    }
+    if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, m)) {
+        LlirReqArena* saved = g_llir_req_arena;
+        g_llir_req_arena = NULL;
+        int rc = llir_map_set(m, key, val);
+        g_llir_req_arena = saved;
+        return rc;
     }
     if (m->cap == 0) {
         m->cap = 16;
@@ -1081,11 +1271,111 @@ LLIR_FN int llir_kv_valid_key(const char* key) {
     return 1;
 }
 
+static char g_llir_fs_root[1024] = "";
+
+LLIR_FN void llir_fs_set_root(const char* root) {
+    if (!root || root[0] == '\0') {
+        g_llir_fs_root[0] = '\0';
+        return;
+    }
+    snprintf(g_llir_fs_root, sizeof(g_llir_fs_root), "%s", root);
+}
+
+LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
+    if (!path || !out || out_cap < 4 || path[0] == '\0') return 0;
+    const char* root = NULL;
+    if (g_llir_fs_root[0] != '\0') {
+        root = g_llir_fs_root;
+    } else {
+#ifdef LLIR_FS_ROOT
+        root = LLIR_FS_ROOT;
+#else
+        root = getenv("LLIR_FS_ROOT");
+#endif
+    }
+    if (!root || root[0] == '\0') {
+        size_t plen = strlen(path);
+        if (plen >= out_cap) return 0;
+        memcpy(out, path, plen + 1);
+        return 1;
+    }
+    /* Reject absolute paths, UNC/device paths, drive letters, ADS colons, and .. segments */
+    if (path[0] == '/' || path[0] == '\\' || strchr(path, ':') != NULL) {
+        return 0;
+    }
+    const char* p = path;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' &&
+            (p == path || p[-1] == '/' || p[-1] == '\\') &&
+            (p[2] == '\0' || p[2] == '/' || p[2] == '\\')) {
+            return 0;
+        }
+        p++;
+    }
+#ifdef _WIN32
+    char canon_root[1024];
+    if (!_fullpath(canon_root, root, sizeof(canon_root))) return 0;
+    size_t rlen = strlen(canon_root);
+    while (rlen > 3 && (canon_root[rlen - 1] == '\\' || canon_root[rlen - 1] == '/')) {
+        canon_root[--rlen] = '\0';
+    }
+    char joined[1024];
+    if (snprintf(joined, sizeof(joined), "%s\\%s", canon_root, path) >= (int)sizeof(joined)) return 0;
+    if (!_fullpath(out, joined, out_cap)) return 0;
+    if (strncmp(out, canon_root, rlen) != 0) return 0;
+    if (out[rlen] != '\0' && out[rlen] != '\\' && out[rlen] != '/') return 0;
+#else
+    char* canon_root = realpath(root, NULL);
+    if (!canon_root) return 0;
+    size_t rlen = strlen(canon_root);
+    while (rlen > 1 && canon_root[rlen - 1] == '/') {
+        canon_root[--rlen] = '\0';
+    }
+    if (snprintf(out, out_cap, "%s/%s", canon_root, path) >= (int)out_cap) {
+        free(canon_root);
+        return 0;
+    }
+    char* canon_target = realpath(out, NULL);
+    if (canon_target) {
+        int ok = (strncmp(canon_target, canon_root, rlen) == 0 &&
+                  (canon_target[rlen] == '\0' || canon_target[rlen] == '/') &&
+                  strlen(canon_target) < out_cap);
+        if (ok) {
+            strcpy(out, canon_target);
+        }
+        free(canon_target);
+        free(canon_root);
+        return ok;
+    } else {
+        /* Target may not exist yet (FW/Mkdir): verify parent directory realpath if it exists */
+        char parent_buf[1024];
+        snprintf(parent_buf, sizeof(parent_buf), "%s", out);
+        char* slash = strrchr(parent_buf, '/');
+        if (slash && slash > parent_buf) {
+            *slash = '\0';
+            char* canon_parent = realpath(parent_buf, NULL);
+            if (canon_parent) {
+                int ok = (strncmp(canon_parent, canon_root, rlen) == 0 &&
+                          (canon_parent[rlen] == '\0' || canon_parent[rlen] == '/'));
+                free(canon_parent);
+                if (!ok) {
+                    free(canon_root);
+                    return 0;
+                }
+            }
+        }
+    }
+    free(canon_root);
+#endif
+    return 1;
+}
+
 LLIR_FN const char* llir_read_file_str(const char* path) {
-    if (!path) {
+    char safe[1024];
+    if (!llir_fs_resolve_safe(path, safe, sizeof(safe))) {
         return "";
     }
-    FILE* f = fopen(path, "rb");
+    FILE* f = fopen(safe, "rb");
     if (!f) {
         return "";
     }
@@ -1123,10 +1413,11 @@ LLIR_FN const char* llir_read_file_str(const char* path) {
 }
 
 LLIR_FN void llir_write_file_str(const char* path, const char* content) {
-    if (!path || !content) {
+    char safe[1024];
+    if (!content || !llir_fs_resolve_safe(path, safe, sizeof(safe))) {
         return;
     }
-    FILE* f = fopen(path, "wb");
+    FILE* f = fopen(safe, "wb");
     if (!f) {
         return;
     }
@@ -1138,10 +1429,11 @@ LLIR_FN void llir_write_file_str(const char* path, const char* content) {
 }
 
 LLIR_FN void llir_append_file_str(const char* path, const char* content) {
-    if (!path || !content) {
+    char safe[1024];
+    if (!content || !llir_fs_resolve_safe(path, safe, sizeof(safe))) {
         return;
     }
-    FILE* f = fopen(path, "ab");
+    FILE* f = fopen(safe, "ab");
     if (!f) {
         return;
     }
@@ -2007,8 +2299,76 @@ LLIR_FN LlirDynVec* llir_dynvec_new(void) {
     return dv;
 }
 
+LLIR_FN LlirVal llir_val_promote_global(LlirVal v, const LlirReqArena* ra, int depth) {
+    if (depth > 64) return llir_val_nil();
+    switch (v.tag) {
+        case LLIR_VAL_STR:
+            if (v.s && (llir_req_arena_owns(ra, v.s) || llir_scratch_owns(v.s))) {
+                return llir_val_str(llir_strdup(v.s));
+            }
+            return v;
+        case LLIR_VAL_VEC: {
+            if (!v.v || (!llir_req_arena_owns(ra, v.v) && !llir_scratch_owns(v.v))) {
+                return v;
+            }
+            LlirDynVec* nv = (LlirDynVec*)llir_alloc(sizeof(LlirDynVec));
+            if (!nv) return llir_val_nil();
+            nv->len = v.v->len;
+            nv->cap = v.v->len > 0 ? v.v->len : 8;
+            nv->items = (LlirVal*)llir_alloc(nv->cap * sizeof(LlirVal));
+            if (!nv->items) {
+                llir_free(nv);
+                return llir_val_nil();
+            }
+            for (size_t i = 0; i < v.v->len; i++) {
+                nv->items[i] = llir_val_promote_global(v.v->items[i], ra, depth + 1);
+            }
+            return llir_val_vec(nv);
+        }
+        case LLIR_VAL_MAP: {
+            if (!v.m || (!llir_req_arena_owns(ra, v.m) && !llir_scratch_owns(v.m))) {
+                return v;
+            }
+            LlirDynMap* nm = (LlirDynMap*)llir_alloc(sizeof(LlirDynMap));
+            if (!nm) return llir_val_nil();
+            nm->cap = v.m->cap > 0 ? v.m->cap : 16;
+            nm->len = 0;
+            nm->buckets = (LlirDynMapEntry**)llir_alloc(nm->cap * sizeof(LlirDynMapEntry*));
+            if (!nm->buckets) {
+                llir_free(nm);
+                return llir_val_nil();
+            }
+            for (size_t i = 0; i < v.m->cap; i++) {
+                for (LlirDynMapEntry* e = v.m->buckets[i]; e != NULL; e = e->next) {
+                    LlirVal pv = llir_val_promote_global(e->val, ra, depth + 1);
+                    LlirDynMapEntry* ne = (LlirDynMapEntry*)llir_alloc(sizeof(LlirDynMapEntry));
+                    if (!ne) continue;
+                    ne->key = llir_strdup(e->key ? e->key : "");
+                    ne->val = pv;
+                    ne->hash = e->hash;
+                    size_t idx = (size_t)(ne->hash & (uint64_t)(nm->cap - 1));
+                    ne->next = nm->buckets[idx];
+                    nm->buckets[idx] = ne;
+                    nm->len++;
+                }
+            }
+            return llir_val_map(nm);
+        }
+        default:
+            return v;
+    }
+}
+
 LLIR_FN int llir_dynvec_push(LlirDynVec* dv, LlirVal val) {
     if (!dv) return 0;
+    if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dv)) {
+        LlirReqArena* saved = g_llir_req_arena;
+        g_llir_req_arena = NULL;
+        LlirVal pv = llir_val_promote_global(val, saved, 0);
+        int rc = llir_dynvec_push(dv, pv);
+        g_llir_req_arena = saved;
+        return rc;
+    }
     if (dv->len >= dv->cap) {
         size_t ncap = dv->cap == 0 ? 8 : dv->cap * 2;
         if (ncap <= dv->cap || ncap > SIZE_MAX / sizeof(LlirVal)) return 0;
@@ -2028,6 +2388,13 @@ LLIR_FN LlirVal llir_dynvec_get(const LlirDynVec* dv, size_t idx) {
 
 LLIR_FN int llir_dynvec_set(LlirDynVec* dv, size_t idx, LlirVal val) {
     if (!dv || idx >= dv->len) return 0;
+    if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dv)) {
+        LlirReqArena* saved = g_llir_req_arena;
+        g_llir_req_arena = NULL;
+        dv->items[idx] = llir_val_promote_global(val, saved, 0);
+        g_llir_req_arena = saved;
+        return 1;
+    }
     dv->items[idx] = val;
     return 1;
 }
@@ -2071,6 +2438,14 @@ LLIR_FN int llir_dynmap_rehash(LlirDynMap* dm, size_t new_cap) {
 
 LLIR_FN int llir_dynmap_set(LlirDynMap* dm, const char* key, LlirVal val) {
     if (!dm || !key) return 0;
+    if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dm)) {
+        LlirReqArena* saved = g_llir_req_arena;
+        g_llir_req_arena = NULL;
+        LlirVal pv = llir_val_promote_global(val, saved, 0);
+        int rc = llir_dynmap_set(dm, key, pv);
+        g_llir_req_arena = saved;
+        return rc;
+    }
     if (dm->cap == 0) {
         dm->cap = 16;
         dm->buckets = (LlirDynMapEntry**)llir_alloc(dm->cap * sizeof(LlirDynMapEntry*));
@@ -2618,62 +2993,102 @@ LLIR_FN LlirDynMap* llir_dynmap_of(int pairs, ...) {
 
 #ifdef LLIR_OS_RUNTIME
 #define LLIR_MAX_THREADS 256
+typedef struct LlirThreadSlot {
+    int active;
+    atomic_int done;
 #ifdef _WIN32
-LLIR_GLOBAL HANDLE g_llir_threads[LLIR_MAX_THREADS];
+    HANDLE handle;
 #else
-LLIR_GLOBAL pthread_t g_llir_threads[LLIR_MAX_THREADS];
+    pthread_t handle;
 #endif
-LLIR_GLOBAL size_t g_llir_thread_count = 0;
+} LlirThreadSlot;
+
+LLIR_GLOBAL LlirThreadSlot g_llir_threads[LLIR_MAX_THREADS];
 
 typedef void (*LlirThreadFn)(void);
 typedef struct LlirThreadCtx {
     LlirThreadFn fn;
+    int slot;
 } LlirThreadCtx;
 
 #ifdef _WIN32
 static DWORD WINAPI llir_win_thread_trampoline(LPVOID p) {
     LlirThreadCtx* ctx = (LlirThreadCtx*)p;
     LlirThreadFn fn = ctx->fn;
+    int slot = ctx->slot;
     free(ctx);
     fn();
     llir_scratch_thread_cleanup();
+    if (slot >= 0 && slot < LLIR_MAX_THREADS) {
+        atomic_store_explicit(&g_llir_threads[slot].done, 1, memory_order_release);
+    }
     return 0;
 }
 #else
 static void* llir_posix_thread_trampoline(void* p) {
     LlirThreadCtx* ctx = (LlirThreadCtx*)p;
     LlirThreadFn fn = ctx->fn;
+    int slot = ctx->slot;
     free(ctx);
     fn();
     llir_scratch_thread_cleanup();
+    if (slot >= 0 && slot < LLIR_MAX_THREADS) {
+        atomic_store_explicit(&g_llir_threads[slot].done, 1, memory_order_release);
+    }
     return NULL;
 }
 #endif
 
+LLIR_FN void llir_thread_reap_finished(void) {
+    for (int i = 0; i < LLIR_MAX_THREADS; i++) {
+        if (g_llir_threads[i].active && atomic_load_explicit(&g_llir_threads[i].done, memory_order_acquire)) {
+#ifdef _WIN32
+            if (g_llir_threads[i].handle != NULL) {
+                WaitForSingleObject(g_llir_threads[i].handle, INFINITE);
+                CloseHandle(g_llir_threads[i].handle);
+                g_llir_threads[i].handle = NULL;
+            }
+#else
+            pthread_join(g_llir_threads[i].handle, NULL);
+#endif
+            g_llir_threads[i].active = 0;
+            atomic_store_explicit(&g_llir_threads[i].done, 0, memory_order_relaxed);
+        }
+    }
+}
+
 LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
     if (!fn) return;
+    llir_thread_reap_finished();
+    int slot = -1;
+    for (int i = 0; i < LLIR_MAX_THREADS; i++) {
+        if (!g_llir_threads[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        llir_set_err("Thread pool limit (256) reached");
+        return;
+    }
     LlirThreadCtx* ctx = (LlirThreadCtx*)malloc(sizeof(LlirThreadCtx));
     if (!ctx) return;
     ctx->fn = fn;
+    ctx->slot = slot;
+    atomic_store_explicit(&g_llir_threads[slot].done, 0, memory_order_relaxed);
 #ifdef _WIN32
     HANDLE ht = CreateThread(NULL, 0, llir_win_thread_trampoline, ctx, 0, NULL);
     if (ht != NULL) {
-        if (g_llir_thread_count < LLIR_MAX_THREADS) {
-            g_llir_threads[g_llir_thread_count++] = ht;
-        } else {
-            CloseHandle(ht);
-        }
+        g_llir_threads[slot].handle = ht;
+        g_llir_threads[slot].active = 1;
     } else {
         free(ctx);
     }
 #else
     pthread_t pt;
     if (pthread_create(&pt, NULL, llir_posix_thread_trampoline, ctx) == 0) {
-        if (g_llir_thread_count < LLIR_MAX_THREADS) {
-            g_llir_threads[g_llir_thread_count++] = pt;
-        } else {
-            pthread_detach(pt);
-        }
+        g_llir_threads[slot].handle = pt;
+        g_llir_threads[slot].active = 1;
     } else {
         free(ctx);
     }
@@ -2681,18 +3096,20 @@ LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
 }
 
 LLIR_FN void llir_wait_threads(void) {
-    for (size_t i = 0; i < g_llir_thread_count; i++) {
+    for (int i = 0; i < LLIR_MAX_THREADS; i++) {
+        if (!g_llir_threads[i].active) continue;
 #ifdef _WIN32
-        if (g_llir_threads[i] != NULL) {
-            WaitForSingleObject(g_llir_threads[i], INFINITE);
-            CloseHandle(g_llir_threads[i]);
-            g_llir_threads[i] = NULL;
+        if (g_llir_threads[i].handle != NULL) {
+            WaitForSingleObject(g_llir_threads[i].handle, INFINITE);
+            CloseHandle(g_llir_threads[i].handle);
+            g_llir_threads[i].handle = NULL;
         }
 #else
-        pthread_join(g_llir_threads[i], NULL);
+        pthread_join(g_llir_threads[i].handle, NULL);
 #endif
+        g_llir_threads[i].active = 0;
+        atomic_store_explicit(&g_llir_threads[i].done, 0, memory_order_relaxed);
     }
-    g_llir_thread_count = 0;
 }
 
 LLIR_FN void llir_exit_cleanup(int last_sock, int client_sock) {

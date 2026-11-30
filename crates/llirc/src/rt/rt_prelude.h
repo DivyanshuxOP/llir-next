@@ -145,6 +145,8 @@ extern LlirHttpRequest* llir_http_parse(const char* buf, size_t len);
 extern LlirVal llir_val_str(const char* s);
 extern LlirVal llir_val_flt(double x);
 extern LlirVal llir_val_vec(LlirDynVec* dv);
+extern int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap);
+extern void llir_fs_set_root(const char* root);
 #else
 #define LLIR_FN static inline
 #define LLIR_GLOBAL static
@@ -165,6 +167,8 @@ typedef struct LlirHttpRequestExt {
 #define LLIR_HTTP_EXT_MAGIC 0x4C485251U
 LLIR_FN int llir_ascii_strncasecmp(const char* a, const char* b, size_t n);
 LLIR_FN void llir_sock_close(int s);
+LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap);
+LLIR_FN void llir_fs_set_root(const char* root);
 #endif
 
 #endif /* LLIR_RT_PRELUDE_H */

@@ -94,13 +94,14 @@ pub enum OptLevel {
     Release,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
     pub net: bool,
     pub sqlite: bool,
     pub gpu: bool,
     pub sh: bool,
     pub fs: bool,
+    pub fs_root: Option<String>,
 }
 
 impl Default for Capabilities {
@@ -117,6 +118,7 @@ impl Capabilities {
             gpu: true,
             sh: true,
             fs: true,
+            fs_root: None,
         }
     }
 
@@ -127,6 +129,7 @@ impl Capabilities {
             gpu: false,
             sh: false,
             fs: false,
+            fs_root: None,
         }
     }
 
@@ -665,7 +668,7 @@ impl Compiler {
 
     fn validate_expr_caps(
         expr: &Expr,
-        caps: Capabilities,
+        caps: &Capabilities,
         depth: usize,
     ) -> Result<(), CodegenError> {
         if depth > MAX_CODEGEN_DEPTH {
@@ -704,7 +707,7 @@ impl Compiler {
 
     pub fn validate_capabilities(
         program: &Program,
-        caps: Capabilities,
+        caps: &Capabilities,
     ) -> Result<(), CodegenError> {
         for expr in &program.exprs {
             Self::validate_expr_caps(expr, caps, 0)?;
@@ -1263,7 +1266,7 @@ impl Compiler {
         spans: Option<&[SpanNode]>,
         caps: Capabilities,
     ) -> Result<String, CodegenError> {
-        Self::validate_capabilities(program, caps)?;
+        Self::validate_capabilities(program, &caps)?;
         let mut out = String::new();
         if !caps.net {
             out.push_str("#define LLIR_NO_NET 1\n");
@@ -1858,6 +1861,10 @@ impl Compiler {
         // 4. Emit main()
         out.push_str("int main(int argc, char** argv) {\n");
         out.push_str("    (void)argc; (void)argv;\n");
+        if let Some(ref root) = caps.fs_root {
+            let escaped = escape_c_string(root)?;
+            out.push_str(&format!("    llir_fs_set_root({});\n", escaped));
+        }
         if standalone {
             out.push_str("#ifdef _WIN32\n    WSADATA llir_wsa;\n    WSAStartup(MAKEWORD(2,2), &llir_wsa);\n    atexit((void (*)(void))WSACleanup);\n#endif\n");
         }
