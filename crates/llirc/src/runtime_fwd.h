@@ -249,6 +249,7 @@ extern int llir_tls_ev_active(void);
 extern LlirHttpRequest* llir_tls_ev_get_req(void);
 extern int llir_tls_ev_get_keep_alive(void);
 extern void llir_sock_serve_run_legacy(int listen_sock, void (*worker)(int));
+extern void llir_sock_serve_run_tls(int listen_sock, void (*worker)(int), void* tls_ctx);
 extern void llir_ui_clear(int idx);
 extern void llir_ui_enable(int idx, int enabled);
 extern int llir_ui_checked(int idx);

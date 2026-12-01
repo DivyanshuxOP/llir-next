@@ -173,6 +173,7 @@ LLIR_FN int llir_tls_ev_active(void);
 LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void);
 LLIR_FN int llir_tls_ev_get_keep_alive(void);
 LLIR_FN void llir_sock_serve_run_legacy(int listen_sock, void (*worker)(int));
+LLIR_FN void llir_sock_serve_run_tls(int listen_sock, void (*worker)(int), void* tls_ctx);
 #endif
 
 #endif /* LLIR_RT_PRELUDE_H */

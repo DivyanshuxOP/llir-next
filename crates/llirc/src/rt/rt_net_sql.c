@@ -624,6 +624,8 @@ LLIR_FN void llir_sock_write(int s, const char* data) {
 static _Thread_local LlirSB* g_llir_tls_resp_capture = NULL;
 static _Thread_local LlirHttpRequest* g_llir_tls_ev_req = NULL;
 static _Thread_local int g_llir_tls_ev_keep = 0;
+static _Thread_local char g_llir_tls_req_id[64] = "";
+static _Thread_local int g_llir_tls_req_status = 200;
 
 LLIR_FN int llir_tls_ev_active(void) { return g_llir_tls_ev_req != NULL ? 1 : 0; }
 LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void) { return g_llir_tls_ev_req; }
@@ -633,6 +635,7 @@ LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* bo
     if (s < 0) {
         return;
     }
+    g_llir_tls_req_status = status;
     const char* b = body ? body : "";
     const char* ct = (ctype && ctype[0] != '\0') ? ctype : "text/plain";
     for (const char* q = ct; *q; q++) {
@@ -660,11 +663,20 @@ LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* bo
         return;
     }
     int ka = g_llir_tls_keep_alive;
-    int n = snprintf(
-        resp, hcap,
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
-        status, reason, ct, blen, ka ? "keep-alive" : "close", b
-    );
+    int n = 0;
+    if (g_llir_tls_req_id[0] != '\0') {
+        n = snprintf(
+            resp, hcap,
+            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nX-Request-Id: %s\r\nConnection: %s\r\n\r\n%s",
+            status, reason, ct, blen, g_llir_tls_req_id, ka ? "keep-alive" : "close", b
+        );
+    } else {
+        n = snprintf(
+            resp, hcap,
+            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n%s",
+            status, reason, ct, blen, ka ? "keep-alive" : "close", b
+        );
+    }
     if (n > 0) {
         if (g_llir_tls_resp_capture != NULL) {
             llir_sb_append_n(g_llir_tls_resp_capture, resp, (size_t)n);
@@ -1083,6 +1095,7 @@ LLIR_FN LlirHttpRequest* llir_sock_read_req(int s) {
 
 typedef enum {
     LLIR_CONN_FREE = 0,
+    LLIR_CONN_TLS_HANDSHAKE,
     LLIR_CONN_READING_HEADERS,
     LLIR_CONN_READING_BODY,
     LLIR_CONN_QUEUED,
@@ -1097,6 +1110,8 @@ typedef enum {
 
 typedef struct LlirEvConn {
     int sock;
+    void* ssl;
+    int tls_want_write;
     LlirConnState state;
     uint32_t gen;
     uint64_t deadline_ms;
@@ -1119,6 +1134,7 @@ typedef struct LlirEvWorkItem {
     char* raw_req;
     size_t req_len;
     int keep_alive;
+    char req_id[48];
 } LlirEvWorkItem;
 
 typedef struct LlirEvDoneItem {
@@ -1141,12 +1157,28 @@ typedef struct LlirEvServer {
     int done_count;
     int stop;
     LlirServeWorker worker;
+    void* tls_ctx;
     int wake_r;
     int wake_w;
+    size_t max_conns;
+    size_t max_queue;
+    size_t max_hdr;
+    size_t max_body;
+    uint64_t tls_to_ms;
     uint64_t hdr_to_ms;
     uint64_t body_to_ms;
     uint64_t ka_to_ms;
     uint64_t write_to_ms;
+    atomic_uint_fast64_t req_seq;
+    atomic_uint_fast64_t m_requests;
+    atomic_uint_fast64_t m_2xx;
+    atomic_uint_fast64_t m_4xx;
+    atomic_uint_fast64_t m_5xx;
+    atomic_uint_fast64_t m_503;
+    atomic_uint_fast64_t m_timeouts;
+    atomic_uint_fast64_t m_lat_ms_sum;
+    atomic_uint_fast64_t m_lat_ms_max;
+    atomic_int m_active_conns;
 #ifdef __linux__
     int epfd;
 #endif
@@ -1224,6 +1256,59 @@ LLIR_FN void llir_ev_drain_wake(LlirEvServer* ev) {
     }
 }
 
+LLIR_FN size_t llir_ev_limit(const char* env_name, size_t def_v, size_t min_v, size_t max_v) {
+    const char* v = getenv(env_name);
+    if (v && v[0] >= '1' && v[0] <= '9') {
+        size_t n = (size_t)strtoull(v, NULL, 10);
+        if (n >= min_v && n <= max_v) return n;
+    }
+    return def_v;
+}
+
+LLIR_FN void llir_ev_extract_req_id(LlirEvServer* ev, const char* raw, size_t len, char out[48]) {
+    const char* scan = raw;
+    const char* end = raw + len;
+    while (scan < end) {
+        const char* nl = (const char*)memchr(scan, '\n', (size_t)(end - scan));
+        const char* le = nl ? nl : end;
+        const char* ce = (le > scan && le[-1] == '\r') ? (le - 1) : le;
+        if (ce == scan) break;
+        size_t hlen = (size_t)(ce - scan);
+        if (hlen >= 13 && llir_ascii_strncasecmp(scan, "X-Request-Id:", 13) == 0) {
+            const char* p = scan + 13;
+            while (p < ce && (*p == ' ' || *p == '\t')) p++;
+            size_t idlen = (size_t)(ce - p);
+            if (idlen >= 1 && idlen < 47) {
+                int ok = 1;
+                for (size_t i = 0; i < idlen; i++) {
+                    unsigned char ch = (unsigned char)p[i];
+                    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                if (ok) {
+                    memcpy(out, p, idlen);
+                    out[idlen] = '\0';
+                    return;
+                }
+            }
+        }
+        if (!nl) break;
+        scan = nl + 1;
+    }
+    uint64_t seq = atomic_fetch_add(&ev->req_seq, 1) + 1;
+    snprintf(out, 48, "req-%08llx-%04llx", (unsigned long long)llir_monotonic_ms(), (unsigned long long)(seq & 0xFFFFULL));
+}
+
+LLIR_FN void* llir_ev_ssl_new_fd(void* ctx, int sock);
+LLIR_FN int llir_ev_ssl_accept(void* ssl);
+LLIR_FN int llir_ev_ssl_read(void* ssl, void* buf, int n);
+LLIR_FN int llir_ev_ssl_write(void* ssl, const void* buf, int n);
+LLIR_FN int llir_ev_ssl_get_error(void* ssl, int rc);
+LLIR_FN void llir_ev_ssl_free(void* ssl);
+
 LLIR_FN void llir_ev_close_conn(LlirEvServer* ev, int cid) {
     if (!ev || cid < 0 || cid >= LLIR_EV_MAX_CONNS) return;
     LlirEvConn* c = &ev->conns[cid];
@@ -1233,6 +1318,10 @@ LLIR_FN void llir_ev_close_conn(LlirEvServer* ev, int cid) {
         epoll_ctl(ev->epfd, EPOLL_CTL_DEL, c->sock, NULL);
     }
 #endif
+    if (c->ssl) {
+        llir_ev_ssl_free(c->ssl);
+        c->ssl = NULL;
+    }
     if (c->sock >= 0) llir_sock_close(c->sock);
     free(c->in_buf);
     free(c->out_buf);
@@ -1241,6 +1330,7 @@ LLIR_FN void llir_ev_close_conn(LlirEvServer* ev, int cid) {
     c->sock = -1;
     c->gen = next_gen;
     c->state = LLIR_CONN_FREE;
+    atomic_fetch_sub(&ev->m_active_conns, 1);
 }
 
 LLIR_FN void llir_ev_set_static_resp(LlirEvServer* ev, int cid, int status, const char* msg, int ka) {
@@ -1277,9 +1367,11 @@ LLIR_FN void llir_ev_update_epoll(LlirEvServer* ev, int cid) {
     struct epoll_event e;
     memset(&e, 0, sizeof(e));
     e.data.u32 = (uint32_t)cid;
-    if (c->state == LLIR_CONN_WRITING) {
+    if (c->state == LLIR_CONN_WRITING ||
+        (c->state == LLIR_CONN_TLS_HANDSHAKE && c->tls_want_write)) {
         e.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
-    } else if (c->state == LLIR_CONN_READING_HEADERS ||
+    } else if (c->state == LLIR_CONN_TLS_HANDSHAKE ||
+               c->state == LLIR_CONN_READING_HEADERS ||
                c->state == LLIR_CONN_READING_BODY ||
                c->state == LLIR_CONN_KEEPALIVE) {
         e.events = EPOLLIN | EPOLLERR | EPOLLHUP;
@@ -1307,9 +1399,10 @@ LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
     c->in_len = rem;
 
     int queued = 0;
+    int qcap = (int)ev->max_queue;
 #ifdef _WIN32
     EnterCriticalSection(&ev->mu);
-    if (ev->work_count < LLIR_SERVE_QUEUE_CAP) {
+    if (ev->work_count < qcap) {
         LlirEvWorkItem* w = &ev->work_q[ev->work_tail];
         w->conn_id = cid;
         w->gen = c->gen;
@@ -1317,6 +1410,7 @@ LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
         w->raw_req = raw;
         w->req_len = req_len;
         w->keep_alive = (c->keep_alive && c->ka_count < 63) ? 1 : 0;
+        llir_ev_extract_req_id(ev, raw, req_len, w->req_id);
         ev->work_tail = (ev->work_tail + 1) % LLIR_SERVE_QUEUE_CAP;
         ev->work_count++;
         queued = 1;
@@ -1325,7 +1419,7 @@ LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
     LeaveCriticalSection(&ev->mu);
 #else
     pthread_mutex_lock(&ev->mu);
-    if (ev->work_count < LLIR_SERVE_QUEUE_CAP) {
+    if (ev->work_count < qcap) {
         LlirEvWorkItem* w = &ev->work_q[ev->work_tail];
         w->conn_id = cid;
         w->gen = c->gen;
@@ -1333,6 +1427,7 @@ LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
         w->raw_req = raw;
         w->req_len = req_len;
         w->keep_alive = (c->keep_alive && c->ka_count < 63) ? 1 : 0;
+        llir_ev_extract_req_id(ev, raw, req_len, w->req_id);
         ev->work_tail = (ev->work_tail + 1) % LLIR_SERVE_QUEUE_CAP;
         ev->work_count++;
         queued = 1;
@@ -1341,6 +1436,7 @@ LLIR_FN int llir_ev_enqueue_work(LlirEvServer* ev, int cid, size_t req_len) {
     pthread_mutex_unlock(&ev->mu);
 #endif
     if (!queued) {
+        atomic_fetch_add(&ev->m_503, 1);
         free(raw);
         return 0;
     }
@@ -1361,7 +1457,7 @@ LLIR_FN void llir_ev_try_progress_inbuf(LlirEvServer* ev, int cid, uint64_t now)
         size_t eoh_sep = 0;
         const char* hdr_end = llir_sock_find_eoh(c->in_buf, c->in_len, &eoh_sep);
         if (!hdr_end) {
-            if (c->in_len >= LLIR_EV_MAX_HDR) {
+            if (c->in_len >= ev->max_hdr) {
                 llir_sec_log("http", "400 Bad Request: oversized headers");
                 llir_ev_set_static_resp(ev, cid, 400, "Bad Request", 0);
                 llir_ev_update_epoll(ev, cid);
@@ -1371,7 +1467,7 @@ LLIR_FN void llir_ev_try_progress_inbuf(LlirEvServer* ev, int cid, uint64_t now)
         size_t hdr_bytes = (size_t)(hdr_end - c->in_buf) + eoh_sep;
         size_t cl = 0;
         int ka = 1;
-        if (!llir_http_validate_headers(c->in_buf, hdr_end, LLIR_EV_MAX_BODY, &cl, &ka)) {
+        if (!llir_http_validate_headers(c->in_buf, hdr_end, ev->max_body, &cl, &ka)) {
             llir_ev_set_static_resp(ev, cid, 400, "Bad Request", 0);
             llir_ev_update_epoll(ev, cid);
             return;
@@ -1393,8 +1489,35 @@ LLIR_FN void llir_ev_try_progress_inbuf(LlirEvServer* ev, int cid, uint64_t now)
     }
 }
 
+LLIR_FN void llir_ev_handle_tls_handshake(LlirEvServer* ev, int cid) {
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->state != LLIR_CONN_TLS_HANDSHAKE || !c->ssl) return;
+    int rc = llir_ev_ssl_accept(c->ssl);
+    if (rc == 1) {
+        c->tls_want_write = 0;
+        c->state = LLIR_CONN_READING_HEADERS;
+        c->deadline_ms = llir_monotonic_ms() + ev->hdr_to_ms;
+        llir_ev_update_epoll(ev, cid);
+        return;
+    }
+    int err = llir_ev_ssl_get_error(c->ssl, rc);
+    if (err == 2 /* SSL_ERROR_WANT_READ */) {
+        c->tls_want_write = 0;
+        llir_ev_update_epoll(ev, cid);
+    } else if (err == 3 /* SSL_ERROR_WANT_WRITE */) {
+        c->tls_want_write = 1;
+        llir_ev_update_epoll(ev, cid);
+    } else {
+        llir_ev_close_conn(ev, cid);
+    }
+}
+
 LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
     LlirEvConn* c = &ev->conns[cid];
+    if (c->state == LLIR_CONN_TLS_HANDSHAKE) {
+        llir_ev_handle_tls_handshake(ev, cid);
+        return;
+    }
     if (c->state != LLIR_CONN_READING_HEADERS &&
         c->state != LLIR_CONN_READING_BODY &&
         c->state != LLIR_CONN_KEEPALIVE) {
@@ -1403,8 +1526,8 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
     uint64_t now = llir_monotonic_ms();
     size_t max_in = (c->state == LLIR_CONN_READING_BODY)
         ? (c->hdr_bytes + c->content_length)
-        : LLIR_EV_MAX_HDR;
-    if (max_in > LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY) {
+        : ev->max_hdr;
+    if (max_in > ev->max_hdr + ev->max_body) {
         llir_ev_close_conn(ev, cid);
         return;
     }
@@ -1413,8 +1536,8 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
         if (c->in_len + 4096 > c->in_cap) {
             size_t new_cap = c->in_cap ? c->in_cap * 2 : 4096;
             if (new_cap < c->in_len + 4096) new_cap = c->in_len + 4096;
-            if (new_cap > LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY + 1) {
-                new_cap = LLIR_EV_MAX_HDR + LLIR_EV_MAX_BODY + 1;
+            if (new_cap > ev->max_hdr + ev->max_body + 1) {
+                new_cap = ev->max_hdr + ev->max_body + 1;
             }
             if (new_cap <= c->in_cap) break;
             char* nb = (char*)realloc(c->in_buf, new_cap);
@@ -1428,13 +1551,15 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
         size_t avail = c->in_cap - c->in_len - 1;
         if (avail > 65536U) avail = 65536U;
         if (avail == 0) break;
-        int n = (int)recv((
+        int n = c->ssl
+            ? llir_ev_ssl_read(c->ssl, c->in_buf + c->in_len, (int)avail)
+            : (int)recv((
 #ifdef _WIN32
-            SOCKET
+                SOCKET
 #else
-            int
+                int
 #endif
-        )c->sock, c->in_buf + c->in_len, (int)avail, 0);
+            )c->sock, c->in_buf + c->in_len, (int)avail, 0);
         if (n > 0) {
             c->in_len += (size_t)n;
             c->in_buf[c->in_len] = '\0';
@@ -1445,10 +1570,15 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
             if (c->state == LLIR_CONN_READING_HEADERS) {
                 size_t dummy = 0;
                 if (llir_sock_find_eoh(c->in_buf, c->in_len, &dummy)) break;
-                if (c->in_len >= LLIR_EV_MAX_HDR) break;
+                if (c->in_len >= ev->max_hdr) break;
             } else if (c->state == LLIR_CONN_READING_BODY) {
                 if (c->in_len >= c->hdr_bytes + c->content_length) break;
             }
+        } else if (c->ssl) {
+            int serr = llir_ev_ssl_get_error(c->ssl, n);
+            if (serr == 2 || serr == 3) break;
+            llir_ev_close_conn(ev, cid);
+            return;
         } else if (n == 0) {
             llir_ev_close_conn(ev, cid);
             return;
@@ -1463,19 +1593,30 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
 
 LLIR_FN void llir_ev_handle_write(LlirEvServer* ev, int cid) {
     LlirEvConn* c = &ev->conns[cid];
+    if (c->state == LLIR_CONN_TLS_HANDSHAKE) {
+        llir_ev_handle_tls_handshake(ev, cid);
+        return;
+    }
     if (c->state != LLIR_CONN_WRITING) return;
     while (c->out_sent < c->out_len) {
         size_t rem = c->out_len - c->out_sent;
         int chunk = (rem > 65536U) ? 65536 : (int)rem;
-        int n = (int)send((
+        int n = c->ssl
+            ? llir_ev_ssl_write(c->ssl, c->out_buf + c->out_sent, chunk)
+            : (int)send((
 #ifdef _WIN32
-            SOCKET
+                SOCKET
 #else
-            int
+                int
 #endif
-        )c->sock, c->out_buf + c->out_sent, chunk, 0);
+            )c->sock, c->out_buf + c->out_sent, chunk, 0);
         if (n > 0) {
             c->out_sent += (size_t)n;
+        } else if (c->ssl) {
+            int serr = llir_ev_ssl_get_error(c->ssl, n);
+            if (serr == 2 || serr == 3) return;
+            llir_ev_close_conn(ev, cid);
+            return;
         } else if (n < 0 && llir_ev_would_block()) {
             return;
         } else {
@@ -1545,7 +1686,27 @@ LLIR_FN void llir_ev_process_done(LlirEvServer* ev) {
     }
 }
 
+LLIR_FN void llir_ev_log_json(const char* req_id, const LlirHttpRequest* req, int status, uint64_t lat_ms, int ka) {
+    const char* m = (req && req->method) ? req->method : "-";
+    const char* p = (req && req->path) ? req->path : "/";
+    fprintf(stderr, "{\"ts\":%llu,\"req_id\":\"%s\",\"method\":\"", (unsigned long long)llir_monotonic_ms(), req_id ? req_id : "");
+    for (const char* q = m; *q; q++) {
+        unsigned char ch = (unsigned char)*q;
+        if (ch == '"' || ch == '\\') fputc('\\', stderr);
+        if (ch >= 0x20) fputc(ch, stderr);
+    }
+    fprintf(stderr, "\",\"path\":\"");
+    for (const char* q = p; *q; q++) {
+        unsigned char ch = (unsigned char)*q;
+        if (ch == '"' || ch == '\\') fputc('\\', stderr);
+        if (ch >= 0x20) fputc(ch, stderr);
+    }
+    fprintf(stderr, "\",\"status\":%d,\"latency_ms\":%llu,\"keep_alive\":%d}\n", status, (unsigned long long)lat_ms, ka);
+    fflush(stderr);
+}
+
 LLIR_FN void llir_ev_run_worker_item(LlirEvServer* ev, const LlirEvWorkItem* item) {
+    uint64_t t0 = llir_monotonic_ms();
     llir_req_arena_enter();
     LlirHttpRequest* req = llir_http_parse(item->raw_req, item->req_len);
     free(item->raw_req);
@@ -1555,12 +1716,66 @@ LLIR_FN void llir_ev_run_worker_item(LlirEvServer* ev, const LlirEvWorkItem* ite
     g_llir_tls_resp_capture = &resp_sb;
     g_llir_tls_ev_req = req;
     g_llir_tls_ev_keep = item->keep_alive;
+    g_llir_tls_keep_alive = item->keep_alive;
+    snprintf(g_llir_tls_req_id, sizeof(g_llir_tls_req_id), "%s", item->req_id);
+    g_llir_tls_req_status = 200;
 
-    ev->worker(item->sock);
+    int handled_builtin = 0;
+    const char* metrics_env = getenv("LLIR_METRICS");
+    if (metrics_env && metrics_env[0] == '1' && req && req->valid && req->path) {
+        if (strcmp(req->path, "/_health") == 0) {
+            llir_sock_resp(item->sock, 200, "application/json", "{\"status\":\"ok\"}");
+            handled_builtin = 1;
+        } else if (strcmp(req->path, "/_metrics") == 0) {
+            uint64_t reqs = atomic_load(&ev->m_requests);
+            uint64_t s2 = atomic_load(&ev->m_2xx);
+            uint64_t s4 = atomic_load(&ev->m_4xx);
+            uint64_t s5 = atomic_load(&ev->m_5xx);
+            uint64_t s503 = atomic_load(&ev->m_503);
+            uint64_t tos = atomic_load(&ev->m_timeouts);
+            uint64_t lsum = atomic_load(&ev->m_lat_ms_sum);
+            uint64_t lmax = atomic_load(&ev->m_lat_ms_max);
+            int aconns = atomic_load(&ev->m_active_conns);
+            double avg = reqs > 0 ? ((double)lsum / (double)reqs) : 0.0;
+            char mbuf[512];
+            snprintf(
+                mbuf, sizeof(mbuf),
+                "{\"status\":\"ok\",\"active_conns\":%d,\"requests_total\":%llu,"
+                "\"status_2xx\":%llu,\"status_4xx\":%llu,\"status_5xx\":%llu,"
+                "\"rejected_503\":%llu,\"timeouts_total\":%llu,"
+                "\"avg_latency_ms\":%.3f,\"max_latency_ms\":%llu}",
+                aconns, (unsigned long long)reqs,
+                (unsigned long long)s2, (unsigned long long)s4, (unsigned long long)s5,
+                (unsigned long long)s503, (unsigned long long)tos,
+                avg, (unsigned long long)lmax
+            );
+            llir_sock_resp(item->sock, 200, "application/json", mbuf);
+            handled_builtin = 1;
+        }
+    }
+    if (!handled_builtin) {
+        ev->worker(item->sock);
+    }
+
+    int final_status = g_llir_tls_req_status;
+    uint64_t lat_ms = llir_monotonic_ms() - t0;
+    atomic_fetch_add(&ev->m_requests, 1);
+    if (final_status >= 200 && final_status < 300) atomic_fetch_add(&ev->m_2xx, 1);
+    else if (final_status >= 400 && final_status < 500) atomic_fetch_add(&ev->m_4xx, 1);
+    else if (final_status >= 500) atomic_fetch_add(&ev->m_5xx, 1);
+    atomic_fetch_add(&ev->m_lat_ms_sum, lat_ms);
+    uint64_t prev_max = atomic_load(&ev->m_lat_ms_max);
+    while (lat_ms > prev_max && !atomic_compare_exchange_weak(&ev->m_lat_ms_max, &prev_max, lat_ms)) {}
+
+    const char* alog = getenv("LLIR_ACCESS_LOG");
+    if (alog && alog[0] == '1') {
+        llir_ev_log_json(item->req_id, req, final_status, lat_ms, item->keep_alive);
+    }
 
     g_llir_tls_resp_capture = NULL;
     g_llir_tls_ev_req = NULL;
     g_llir_tls_ev_keep = 0;
+    g_llir_tls_req_id[0] = '\0';
 
     char* ob = NULL;
     size_t olen = resp_sb.len;
@@ -1694,9 +1909,9 @@ LLIR_FN void llir_ev_accept_all(LlirEvServer* ev, int listen_sock) {
         if (csock < 0) break;
         llir_sock_set_nonblock(csock, 1);
         int cid = -1;
-        for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) {
+        for (size_t i = 0; i < ev->max_conns; i++) {
             if (ev->conns[i].state == LLIR_CONN_FREE) {
-                cid = i;
+                cid = (int)i;
                 break;
             }
         }
@@ -1706,13 +1921,28 @@ LLIR_FN void llir_ev_accept_all(LlirEvServer* ev, int listen_sock) {
         }
         LlirEvConn* c = &ev->conns[cid];
         c->sock = csock;
-        c->state = LLIR_CONN_READING_HEADERS;
-        c->deadline_ms = now + ev->hdr_to_ms;
+        c->ssl = NULL;
+        c->tls_want_write = 0;
         c->in_len = 0;
         c->hdr_bytes = 0;
         c->content_length = 0;
         c->keep_alive = 1;
         c->ka_count = 0;
+        if (ev->tls_ctx) {
+            void* ssl = llir_ev_ssl_new_fd(ev->tls_ctx, csock);
+            if (!ssl) {
+                llir_sock_close(csock);
+                c->sock = -1;
+                continue;
+            }
+            c->ssl = ssl;
+            c->state = LLIR_CONN_TLS_HANDSHAKE;
+            c->deadline_ms = now + ev->tls_to_ms;
+        } else {
+            c->state = LLIR_CONN_READING_HEADERS;
+            c->deadline_ms = now + ev->hdr_to_ms;
+        }
+        atomic_fetch_add(&ev->m_active_conns, 1);
 #ifdef __linux__
         struct epoll_event e;
         memset(&e, 0, sizeof(e));
@@ -1720,8 +1950,12 @@ LLIR_FN void llir_ev_accept_all(LlirEvServer* ev, int listen_sock) {
         e.data.u32 = (uint32_t)cid;
         if (epoll_ctl(ev->epfd, EPOLL_CTL_ADD, csock, &e) != 0) {
             llir_ev_close_conn(ev, cid);
+            continue;
         }
 #endif
+        if (c->state == LLIR_CONN_TLS_HANDSHAKE) {
+            llir_ev_handle_tls_handshake(ev, cid);
+        }
     }
 }
 
@@ -1732,15 +1966,18 @@ LLIR_FN int llir_ev_sweep_timeouts(LlirEvServer* ev, int draining) {
         LlirEvConn* c = &ev->conns[i];
         if (c->state == LLIR_CONN_FREE) continue;
         if (draining && (c->state == LLIR_CONN_KEEPALIVE ||
-                         (c->state == LLIR_CONN_READING_HEADERS && c->in_len == 0))) {
+                         (c->state == LLIR_CONN_READING_HEADERS && c->in_len == 0) ||
+                         c->state == LLIR_CONN_TLS_HANDSHAKE)) {
             llir_ev_close_conn(ev, i);
             continue;
         }
-        if ((c->state == LLIR_CONN_READING_HEADERS ||
+        if ((c->state == LLIR_CONN_TLS_HANDSHAKE ||
+             c->state == LLIR_CONN_READING_HEADERS ||
              c->state == LLIR_CONN_READING_BODY ||
              c->state == LLIR_CONN_WRITING ||
              c->state == LLIR_CONN_KEEPALIVE) &&
             now >= c->deadline_ms) {
+            atomic_fetch_add(&ev->m_timeouts, 1);
             llir_ev_close_conn(ev, i);
             continue;
         }
@@ -1749,7 +1986,7 @@ LLIR_FN int llir_ev_sweep_timeouts(LlirEvServer* ev, int draining) {
     return active;
 }
 
-LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
+LLIR_FN void llir_sock_serve_run_ev_ex(int listen_sock, LlirServeWorker worker, void* tls_ctx) {
     if (listen_sock < 0 || !worker) return;
     llir_install_sig_handlers();
     g_llir_stop = 0;
@@ -1758,8 +1995,14 @@ LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
     if (!ev) return;
     for (int i = 0; i < LLIR_EV_MAX_CONNS; i++) ev->conns[i].sock = -1;
     ev->worker = worker;
+    ev->tls_ctx = tls_ctx;
     ev->wake_r = -1;
     ev->wake_w = -1;
+    ev->max_conns = llir_ev_limit("LLIR_MAX_CONNS", LLIR_EV_MAX_CONNS, 1, LLIR_EV_MAX_CONNS);
+    ev->max_queue = llir_ev_limit("LLIR_QUEUE_CAP", LLIR_SERVE_QUEUE_CAP, 1, LLIR_SERVE_QUEUE_CAP);
+    ev->max_hdr = llir_ev_limit("LLIR_MAX_HDR", LLIR_EV_MAX_HDR, 1024U, 65536U);
+    ev->max_body = llir_ev_limit("LLIR_MAX_BODY", LLIR_EV_MAX_BODY, 1024U, 16777216U);
+    ev->tls_to_ms = llir_ev_timeout_ms("LLIR_TLS_HANDSHAKE_TIMEOUT_MS", 5000ULL);
     ev->hdr_to_ms = llir_ev_timeout_ms("LLIR_HEADER_TIMEOUT_MS", 5000ULL);
     ev->body_to_ms = llir_ev_timeout_ms("LLIR_BODY_TIMEOUT_MS", 15000ULL);
     ev->ka_to_ms = llir_ev_timeout_ms("LLIR_KEEPALIVE_TIMEOUT_MS", 10000ULL);
@@ -1837,7 +2080,9 @@ LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
                     llir_ev_close_conn(ev, cid);
                 } else {
                     if (evf & EPOLLIN) llir_ev_handle_read(ev, cid);
-                    if (ev->conns[cid].state == LLIR_CONN_WRITING && (evf & EPOLLOUT)) {
+                    if ((ev->conns[cid].state == LLIR_CONN_WRITING ||
+                         (ev->conns[cid].state == LLIR_CONN_TLS_HANDSHAKE && ev->conns[cid].tls_want_write)) &&
+                        (evf & EPOLLOUT)) {
                         llir_ev_handle_write(ev, cid);
                     }
                 }
@@ -1885,14 +2130,16 @@ LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
             LlirEvConn* c = &ev->conns[i];
             if (c->state == LLIR_CONN_FREE || c->sock < 0) continue;
             short evs = 0;
-            if (c->state == LLIR_CONN_WRITING) {
+            if (c->state == LLIR_CONN_WRITING ||
+                (c->state == LLIR_CONN_TLS_HANDSHAKE && c->tls_want_write)) {
                 evs =
 #ifdef _WIN32
                     POLLWRNORM;
 #else
                     POLLOUT;
 #endif
-            } else if (c->state == LLIR_CONN_READING_HEADERS ||
+            } else if (c->state == LLIR_CONN_TLS_HANDSHAKE ||
+                       c->state == LLIR_CONN_READING_HEADERS ||
                        c->state == LLIR_CONN_READING_BODY ||
                        c->state == LLIR_CONN_KEEPALIVE) {
                 evs =
@@ -1949,7 +2196,9 @@ LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
                             POLLIN
 #endif
                         )) llir_ev_handle_read(ev, cid);
-                        if (ev->conns[cid].state == LLIR_CONN_WRITING && (rev & (
+                        if ((ev->conns[cid].state == LLIR_CONN_WRITING ||
+                             (ev->conns[cid].state == LLIR_CONN_TLS_HANDSHAKE && ev->conns[cid].tls_want_write)) &&
+                            (rev & (
 #ifdef _WIN32
                             POLLWRNORM
 #else
@@ -2000,6 +2249,19 @@ LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
     }
     free(ev);
     llir_sock_close(listen_sock);
+}
+
+LLIR_FN void llir_sock_serve_run_ev(int listen_sock, LlirServeWorker worker) {
+    llir_sock_serve_run_ev_ex(listen_sock, worker, NULL);
+}
+
+LLIR_FN void llir_sock_serve_run_tls(int listen_sock, LlirServeWorker worker, void* tls_ctx) {
+    const char* leg = getenv("LLIR_LEGACY_SERVE");
+    if (leg && leg[0] == '1') {
+        llir_sock_serve_run_legacy(listen_sock, worker);
+        return;
+    }
+    llir_sock_serve_run_ev_ex(listen_sock, worker, tls_ctx);
 }
 
 LLIR_FN void llir_sock_serve_run(int listen_sock, LlirServeWorker worker) {
@@ -3096,6 +3358,7 @@ typedef void* (*llir_ssl_get0_param_fn)(LLIR_SSL*);
 typedef int (*llir_x509_set1_ip_asc_fn)(void*, const char*);
 typedef int (*llir_ssl_read_fn)(LLIR_SSL*, void*, int);
 typedef int (*llir_ssl_write_fn)(LLIR_SSL*, const void*, int);
+typedef int (*llir_ssl_get_error_fn)(const LLIR_SSL*, int);
 
 typedef struct LlirSslApi {
     int loaded;
@@ -3120,6 +3383,7 @@ typedef struct LlirSslApi {
     llir_ssl_accept_fn ssl_accept;
     llir_ssl_read_fn ssl_read;
     llir_ssl_write_fn ssl_write;
+    llir_ssl_get_error_fn ssl_get_error;
     LLIR_SSL_CTX* shared_ctx;
 } LlirSslApi;
 
@@ -3159,6 +3423,7 @@ LLIR_FN int llir_ssl_ensure(void) {
     llir_s3_load_sym(lib, "SSL_accept", &g_llir_ssl.ssl_accept, sizeof(void*));
     llir_s3_load_sym(lib, "SSL_read", &g_llir_ssl.ssl_read, sizeof(void*));
     llir_s3_load_sym(lib, "SSL_write", &g_llir_ssl.ssl_write, sizeof(void*));
+    llir_s3_load_sym(lib, "SSL_get_error", &g_llir_ssl.ssl_get_error, sizeof(void*));
     if (g_llir_ssl.client_method && g_llir_ssl.ctx_new && g_llir_ssl.ssl_new &&
         g_llir_ssl.ssl_set_fd && g_llir_ssl.ssl_connect && g_llir_ssl.ssl_read && g_llir_ssl.ssl_write) {
         g_llir_ssl.shared_ctx = g_llir_ssl.ctx_new(g_llir_ssl.client_method());
@@ -3221,6 +3486,29 @@ LLIR_FN int llir_tls_srv_accept(void* ctx_ptr, int sock) {
 
 LLIR_FN void llir_tls_srv_ctx_free(void* ctx_ptr) {
     if (ctx_ptr && g_llir_ssl.ctx_free) g_llir_ssl.ctx_free((LLIR_SSL_CTX*)ctx_ptr);
+}
+
+LLIR_FN void* llir_ev_ssl_new_fd(void* ctx, int sock) {
+    if (!ctx || sock < 0 || !g_llir_ssl.ssl_new || !g_llir_ssl.ssl_set_fd) return NULL;
+    LLIR_SSL* ssl = g_llir_ssl.ssl_new((LLIR_SSL_CTX*)ctx);
+    if (!ssl) return NULL;
+    g_llir_ssl.ssl_set_fd(ssl, sock);
+    return (void*)ssl;
+}
+LLIR_FN int llir_ev_ssl_accept(void* ssl) {
+    return (ssl && g_llir_ssl.ssl_accept) ? g_llir_ssl.ssl_accept((LLIR_SSL*)ssl) : -1;
+}
+LLIR_FN int llir_ev_ssl_read(void* ssl, void* buf, int n) {
+    return (ssl && g_llir_ssl.ssl_read) ? g_llir_ssl.ssl_read((LLIR_SSL*)ssl, buf, n) : -1;
+}
+LLIR_FN int llir_ev_ssl_write(void* ssl, const void* buf, int n) {
+    return (ssl && g_llir_ssl.ssl_write) ? g_llir_ssl.ssl_write((LLIR_SSL*)ssl, buf, n) : -1;
+}
+LLIR_FN int llir_ev_ssl_get_error(void* ssl, int rc) {
+    return (ssl && g_llir_ssl.ssl_get_error) ? g_llir_ssl.ssl_get_error((LLIR_SSL*)ssl, rc) : 0;
+}
+LLIR_FN void llir_ev_ssl_free(void* ssl) {
+    if (ssl && g_llir_ssl.ssl_free) g_llir_ssl.ssl_free((LLIR_SSL*)ssl);
 }
 
 #define LLIR_MAX_WS 128

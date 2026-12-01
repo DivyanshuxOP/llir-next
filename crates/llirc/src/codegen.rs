@@ -1782,7 +1782,7 @@ impl Compiler {
             let mut srv_body = String::new();
             if sw.is_tls {
                 srv_body.push_str(&format!(
-                    "    if (!llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); return; }}\n",
+                    "    if (!llir_tls_ev_active() && !llir_tls_srv_accept(g_llir_tls_srv_ctx_{}, llir_req_sock)) {{ llir_sock_close(llir_req_sock); return; }}\n",
                     sw.id
                 ));
             }
@@ -5508,8 +5508,8 @@ impl Compiler {
                                 pad, sid, sid, ip_code, port.code
                             ));
                             s.push_str(&format!(
-                                "{}    if (_srv_{} >= 0) llir_sock_serve_run_legacy(_srv_{}, llir_serve_worker_{});\n",
-                                pad, sid, sid, sid
+                                "{}    if (_srv_{} >= 0) llir_sock_serve_run_tls(_srv_{}, llir_serve_worker_{}, g_llir_tls_srv_ctx_{});\n",
+                                pad, sid, sid, sid, sid
                             ));
                             s.push_str(&format!(
                                 "{}    if (g_llir_tls_srv_ctx_{}) {{ llir_tls_srv_ctx_free(g_llir_tls_srv_ctx_{}); g_llir_tls_srv_ctx_{} = NULL; }}\n",

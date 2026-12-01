@@ -1940,3 +1940,156 @@ fn test_v06_http_protocol_edge_cases() {
     let _ = child.wait();
     let _ = fs::remove_file(exe_path);
 }
+
+#[test]
+fn test_v07_request_id_and_json_access_log() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let src = format!(
+        r#"(Serve "127.0.0.1" {} (Route "GET" "/ok" (Resp 200 "text/plain" "v07-ok")))"#,
+        port
+    );
+    let prog = parse(&src).expect("parse v07 log prog");
+    let _ = fs::create_dir_all("target");
+    let exe_name = if cfg!(windows) { "target/test_v07_log.exe" } else { "target/test_v07_log" };
+    let exe_path = Path::new(exe_name);
+    Compiler::compile_to_binary(&prog, exe_path).expect("compile v07 log");
+
+    let mut child = std::process::Command::new(exe_path)
+        .env("LLIR_ACCESS_LOG", "1")
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn v07 log server");
+
+    let addr = format!("127.0.0.1:{}", port);
+    let mut ready = false;
+    for _ in 0..40 {
+        if TcpStream::connect(&addr).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(exe_path);
+        panic!("v07 log server failed to start");
+    }
+
+    let mut s1 = TcpStream::connect(&addr).unwrap();
+    s1.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    s1.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Request-Id: trace-abc-123\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r1 = String::new();
+    s1.read_to_string(&mut r1).unwrap();
+    assert!(r1.contains("X-Request-Id: trace-abc-123"), "Expected echoed X-Request-Id: {}", r1);
+
+    let mut s2 = TcpStream::connect(&addr).unwrap();
+    s2.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    s2.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r2 = String::new();
+    s2.read_to_string(&mut r2).unwrap();
+    assert!(r2.contains("X-Request-Id: req-"), "Expected generated X-Request-Id: {}", r2);
+
+    std::thread::sleep(Duration::from_millis(50));
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    let _ = fs::remove_file(exe_path);
+
+    let logs = String::from_utf8_lossy(&out.stderr);
+    assert!(logs.contains("\"req_id\":\"trace-abc-123\""), "Missing custom req_id in JSON log: {}", logs);
+    assert!(logs.contains("\"method\":\"GET\",\"path\":\"/ok\",\"status\":200"), "Missing JSON access log fields: {}", logs);
+}
+
+#[test]
+fn test_v07_metrics_and_health_endpoints() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "GET" "/ok" (Resp 200 "text/plain" "ok")))"#,
+        "v07_metrics",
+        &[("LLIR_METRICS", "1")],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let send = |path: &str| -> String {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let req = format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", path);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut r = String::new();
+        s.read_to_string(&mut r).unwrap();
+        r
+    };
+
+    let h = send("/_health");
+    assert!(h.contains("200 OK") && h.contains("{\"status\":\"ok\"}"), "health failed: {}", h);
+    let _ = send("/ok");
+    let _ = send("/missing");
+    let m = send("/_metrics");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert!(m.contains("200 OK") && m.contains("\"requests_total\":") && m.contains("\"status_2xx\":") && m.contains("\"status_4xx\":"), "metrics failed: {}", m);
+}
+
+#[test]
+fn test_v07_configurable_limits_max_conns_and_body() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "POST" "/up" (Resp 200 "text/plain" "ok")) (Route "GET" "/ok" (Resp 200 "text/plain" "ok")))"#,
+        "v07_limits",
+        &[("LLIR_MAX_CONNS", "4"), ("LLIR_MAX_BODY", "1024")],
+    );
+    let addr = format!("127.0.0.1:{}", port);
+
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        s.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n").unwrap();
+        let mut b = [0u8; 256];
+        let n = s.read(&mut b).unwrap_or(0);
+        assert!(String::from_utf8_lossy(&b[..n]).contains("200 OK"));
+        held.push(s);
+    }
+
+    // 5th connection exceeds LLIR_MAX_CONNS=4 and must be closed
+    if let Ok(mut s5) = TcpStream::connect(&addr) {
+        s5.set_read_timeout(Some(Duration::from_millis(500))).ok();
+        let _ = s5.write_all(b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let mut b = [0u8; 64];
+        let n = s5.read(&mut b).unwrap_or(0);
+        assert_eq!(n, 0, "5th connection should be rejected under LLIR_MAX_CONNS=4");
+    }
+
+    drop(held);
+    std::thread::sleep(Duration::from_millis(100));
+
+    // Oversized body > LLIR_MAX_BODY=1024 -> 400 Bad Request
+    let mut s_big = TcpStream::connect(&addr).unwrap();
+    s_big.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    s_big.write_all(b"POST /up HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2048\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r_big = String::new();
+    s_big.read_to_string(&mut r_big).unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(exe_path);
+
+    assert!(r_big.contains("400 Bad Request"), "Expected 400 for > LLIR_MAX_BODY=1024, got: {}", r_big);
+}
