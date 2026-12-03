@@ -19,6 +19,11 @@ pub enum Opcode {
     Param,
     ReqQuery,
     ReqHeader,
+    ReqId,
+    HttpHeader,
+    RespFile,
+    ArgCount,
+    ArgGet,
 
     // HTTP & Webhooks
     Http,
@@ -41,6 +46,7 @@ pub enum Opcode {
     Cat,
     Len,
     EqS,
+    EqSCT,
     Has,
     Str,
     IntCast,
@@ -84,11 +90,15 @@ pub enum Opcode {
     DirList,
 
     // Crypto & WebSockets
+    B64Enc,
+    B64Dec,
     SHA256,
     HMAC,
     WSConnect,
     WSSend,
     WSRecv,
+    WSPoll,
+    WSEof,
     WSClose,
 
     // Regex & CSV
@@ -136,6 +146,21 @@ pub enum Opcode {
     Sleep,
     Ret,
 
+    // Structured errors
+    Ok,
+    Fail,
+    Result,
+    IsOk,
+    ResultValue,
+    ResultError,
+    Try,
+
+    // Typed records
+    Struct,
+    New,
+    Field,
+    FieldSet,
+
     // Functions
     Fn,
     Call,
@@ -152,6 +177,7 @@ pub enum Opcode {
     Epoch,
     TParse,
     TFmt,
+    UUID,
     Err,
     ErrClr,
 

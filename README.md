@@ -1,72 +1,55 @@
-# LLIR (Low-Level Intermediate Representation) v0.4
+# LLIR
 
-> Ultra-compact, type-checked, memory-safe systems language built for LLMs and lean edge servers.  
-> Compiles S-expression programs directly to tiny native binaries (**~10–48 KB** Linux ELF / **~56 KB** Windows PE) with zero Python, Electron, or JVM bloat.
+![LLIR logo](assets/llir-logo.svg)
 
-## Highlights
-- **Lean Concurrent HTTP/1.1 & TLS Server:** `Serve` and native `ServeTLS` backed by a 16-thread worker pool (256-slot queue), HTTP/1.1 `Connection: keep-alive` (up to 64 requests/connection with pipelining buffer), per-request heap arenas (zero cross-request heap growth), `{param}` routing, isolated per-route scopes, and graceful `SIGINT`/`SIGTERM` drain.
-- **Security & Sandboxing:**
-  - **Capability Flags (`--cap`):** Restrict untrusted scripts at compile time (`--cap=net,sqlite,gpu,sh,fs`, `all`, or `none`).
-  - **SSRF Guard (`LLIR_BLOCK_PRIVATE_NET=1`):** Blocks loopback, RFC 1918, link-local (`169.254/16`), CGNAT, and private IPv6 ranges with DNS-pinning and redirect disabling.
-  - **Origin & Audit Logging:** `LLIR_ALLOWED_ORIGIN=<origin>` enforces strict `Origin` matching on server requests; `LLIR_SECURITY_LOG=1` emits `[llir-sec:...]` logs to `stderr`.
-  - **Hardened URL & WebSockets:** Strict URL validation, CSPRNG `Sec-WebSocket-Key` + SHA-1 `Sec-WebSocket-Accept` verification, and concurrent-close-safe WS handles.
-- **In-Process Integrations (Zero Subprocess Bloat):**
-  - **SQLite (`?`-bound):** `dlopen("libsqlite3.so.0")` on Linux, `winsqlite3.dll` on Windows.
-  - **HTTP/HTTPS Client:** `dlopen("libcurl.so.4")` / OpenSSL system CA store on Linux; WinHTTP / Schannel on Windows.
-  - **WebSockets (`ws://` / `wss://`):** RFC 6455 client via OpenSSL (`dlopen("libssl.so.3")`) / native sockets.
-  - **GPU Compute (`OpenCL 1.2` + CPU fallback):** Vector ops, dot product, matrix multiply, and custom OpenCL kernels (`OpenCL.dll` / `libOpenCL.so.1`) with automatic C11 CPU fallback.
-  - **Native Desktop & Terminal UI:** Real Win32 native controls (`--gui`) on Windows; interactive `dlopen` ncurses TUI on Linux.
-- **Batteries Included:** JSON (`JDec`/`JEnc`/`JPath`), CSV (`CSVDec`/`CSVEnc`), ReDoS-guarded Regex (`RxMatch`/`RxFind`/`RxRep`), SHA-256 / HMAC-SHA256, multi-file `(Import ...)`, `(For ...)`, `(Break)`/`(Continue)`, `--watch` hot-reload, and `line:col` compiler diagnostics.
+LLIR is a statically typed programming language with compact, prefix-style syntax. Its Rust compiler translates `.llir` programs to C11 and invokes a native C toolchain, producing Windows or Linux executables. The project includes a C runtime for HTTP services, files, SQLite, JSON, WebSockets, and other system features.
 
-## Runtime & Security Environment Variables
+LLIR v1.0.0 is the first stable release. LLIR is a language and runtime, not a full web framework. See [ABOUT.md](ABOUT.md) for the architecture, source map, security model, research references, and measured performance comparisons.
 
-| Variable | Effect |
-| :--- | :--- |
-| `LLIR_BLOCK_PRIVATE_NET=1` | Block outbound `Http` / `WSConnect` to loopback, RFC 1918, link-local, and private IPv6 ranges |
-| `LLIR_ALLOWED_ORIGIN=<url>` | Reject server requests whose `Origin` header does not match `<url>` (`400 Bad Request`) |
-| `LLIR_SECURITY_LOG=1` | Emit structured `[llir-sec:...]` security rejection logs to `stderr` |
+## Try LLIR
 
-## Quick Start
+Install Rust/Cargo and a C compiler (`gcc` on Linux, `clang` on Windows), then build the compiler:
 
-### Install from Source
-Requires Rust (`cargo`) + `gcc` (Linux) or `clang` (Windows).
-
-**Linux / macOS:**
-```bash
-./install.sh
+```sh
+cargo build --release --bin llirc
 ```
 
-**Windows (PowerShell):**
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
+Save this as `hello.llir`:
 
-### Usage
-```bash
-llirc run examples/gpu_compute.llir         # Fast compile & run
-llirc watch examples/sqlite_dashboard.llir   # Auto-recompile & restart on edit
-llirc examples/personal_api_v2.llir -o api   # Release native binary (~47 KB ELF)
-llirc examples/desktop_notes.llir --gui      # Zero-console native Win32 GUI
-llirc examples/cron_job.llir -c -o cron.c    # Emit standalone C11 source
-llirc examples/api.llir --cap=net,sqlite     # Sandbox untrusted script capabilities
-```
-
-## Example: Concurrent HTTPS / SQLite API
 ```llir
-(Set db "notes.db")
-(SQLExec db "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT)")
-
-(Serve "127.0.0.1" 8089
-    (Route "GET" "/health"
-        (Resp 200 "application/json" (JEnc (M "ok" 1 "time" (TFmt (Epoch) "%H:%M:%S" "IST")))))
-    (Route "POST" "/notes"
-        (Set b (JDec (ReqBody)))
-        (SQLExec db "INSERT INTO notes(body) VALUES(?)" (JGet b "body"))
-        (Resp 201 "application/json" (JEnc (M "id" (SQLId))))))
+(P "Hello from LLIR")
 ```
 
-## Running Tests
-```bash
+Run it through Cargo:
+
+```sh
+cargo run --release -p llirc -- run hello.llir
+```
+
+Compile a native executable:
+
+```sh
+cargo run --release -p llirc -- hello.llir -o hello
+```
+
+For a native HTTP service, filesystem capabilities, standalone C emission, or the full opcode guide, start at [ABOUT.md](ABOUT.md) and browse [`examples/`](examples/).
+
+## Build and test
+
+```sh
+cargo build --release --workspace
 cargo test --workspace
 ```
-Includes parser tests, codegen/e2e tests, 38 security audit tests (keep-alive, Origin allowlist, arena isolation, SSRF, CSPRNG WS, `--cap` sandboxing, ASan/UBSan + fuzz-corpus checks), concurrent `Serve`/TLS/WebSocket/Regex/CSV tests, and OpenCL GPU + CPU fallback verification. See `fuzz/README.md` for standalone `libFuzzer` harnesses.
+
+Windows and Linux are the primary tested targets. Some features link to system libraries; see the runtime and platform notes in [ABOUT.md](ABOUT.md).
+
+## Documentation
+
+- [Project overview, architecture, source tree, security model, research and benchmarks](ABOUT.md)
+- [Documentation index](docs/README.md)
+- [Performance research and code audit](docs/performance/llir-performance-research-2026-12-03.md)
+- [Windows IOCP/Rust/Go/Node comparison](docs/performance/windows-iocp-comparison-2026-12-03.md)
+- [Security and memory audit](docs/security-and-memory-audit.md)
+- [Web framework background](docs/llir-web-framework-background.md)
+
+Performance figures describe the named test programs, host, client, and workload. They are not claims that LLIR is faster than Rust, Go, or Node in general.

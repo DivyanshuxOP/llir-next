@@ -1,7 +1,8 @@
 [package]
 name = "llirc"
-version = "0.4.0"
+version = "1.0.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 llir-syntax = { path = "../llir-syntax" }

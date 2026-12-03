@@ -5,12 +5,12 @@ use std::process::Command;
 #[test]
 fn test_cli_version_flag() {
     let output = Command::new("cargo")
-        .args(&["run", "-p", "llirc", "--", "--version"])
+        .args(["run", "-p", "llirc", "--", "--version"])
         .output()
         .expect("failed to execute process");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("llirc 0.4.0"));
+    assert!(stdout.contains("llirc 1.0.0"));
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn test_cli_compile_source_file_to_exe() {
     fs::write(test_src, "(Ret 0)").unwrap();
 
     let output = Command::new("cargo")
-        .args(&["run", "-p", "llirc", "--", test_src, "-o", test_out])
+        .args(["run", "-p", "llirc", "--", test_src, "-o", test_out])
         .output()
         .expect("failed to run llirc");
 
@@ -39,7 +39,7 @@ fn test_cli_run_scripting_mode() {
     fs::write(script_path, "(P \"Hello from LLIR script!\\n\")(Ret 0)").unwrap();
 
     let output = Command::new("cargo")
-        .args(&["run", "-p", "llirc", "--", "run", script_path])
+        .args(["run", "-p", "llirc", "--", "run", script_path])
         .output()
         .expect("failed to execute process");
 
@@ -53,12 +53,16 @@ fn test_cli_run_scripting_mode() {
 #[test]
 fn test_cli_help_lists_watch_mode() {
     let output = Command::new("cargo")
-        .args(&["run", "-p", "llirc", "--", "--help"])
+        .args(["run", "-p", "llirc", "--", "--help"])
         .output()
         .expect("failed to execute llirc --help");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("watch"), "Help should list watch mode: {}", stdout);
+    assert!(
+        stdout.contains("watch"),
+        "Help should list watch mode: {}",
+        stdout
+    );
 }
 
 #[test]
@@ -68,12 +72,15 @@ fn test_cli_error_reports_line_col() {
     fs::write(bad_path, "(Set ok 1)\n(Set bad (+ 1 \"nope\"))").unwrap();
 
     let output = Command::new("cargo")
-        .args(&["run", "-p", "llirc", "--", bad_path])
+        .args(["run", "-p", "llirc", "--", bad_path])
         .output()
         .expect("failed to execute llirc");
     let _ = fs::remove_file(bad_path);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("2:1:"), "Expected 2:1 location in stderr: {}", stderr);
+    assert!(
+        stderr.contains("2:1:"),
+        "Expected 2:1 location in stderr: {}",
+        stderr
+    );
 }
-

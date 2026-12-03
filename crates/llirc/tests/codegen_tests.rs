@@ -3,10 +3,49 @@ use llirc::codegen::Compiler;
 use std::path::Path;
 
 #[test]
+fn test_forwarded_string_and_single_dynamic_len_evaluation() {
+    use std::fmt::Write;
+
+    let mut src = String::new();
+    for i in 0..12 {
+        writeln!(src, "(Fn f{i} () (Ret (Call f{})))", i + 1).unwrap();
+    }
+    src.push_str(
+        r#"
+        (Fn f12 () (Ret "abc"))
+        (Fn decode () (P "decode") (Ret (JDec "[1,2,3]")))
+        (P (Cat (Call f0) "-" (Str (Len (Call decode)))))
+    "#,
+    );
+    let program = parse(&src).unwrap();
+    let exe = Path::new("target/test_forwarded_string_and_dynamic_len.exe");
+    Compiler::compile_to_binary(&program, exe).unwrap();
+    let output = std::process::Command::new(exe).output().unwrap();
+    let _ = std::fs::remove_file(exe);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .matches("decode")
+            .count(),
+        1
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("abc-3"));
+}
+
+#[test]
 fn test_emit_native_c_representation() {
     let prog = parse("(Ret 42)").unwrap();
     let c_code = Compiler::emit_native_c(&prog).expect("C emission failed");
     assert!(c_code.contains("return 42;"));
+}
+
+#[test]
+fn test_standalone_window_without_widgets_uses_shared_ui_runtime() {
+    let prog = parse(r#"(Win "window" 320 200) (Ret 0)"#).unwrap();
+    let c_code = Compiler::emit_native_c(&prog).expect("C emission failed");
+    assert!(c_code.contains("llir_win_create(\"window\", 320, 200);"));
+    assert!(c_code.contains("if (llir_ui_win_open(title, width, height) == 0) llir_ui_run();"));
+    assert!(!c_code.contains("_wc.lpfnWndProc = DefWindowProcA;"));
 }
 
 #[test]
@@ -170,7 +209,11 @@ fn test_error_messages_include_line_col() {
     let err_lex = llir_syntax::parser::parse_with_spans(bad_lex)
         .unwrap_err()
         .to_string();
-    assert!(err_lex.starts_with("2:"), "Expected line 2 error, got: {}", err_lex);
+    assert!(
+        err_lex.starts_with("2:"),
+        "Expected line 2 error, got: {}",
+        err_lex
+    );
 
     let bad_paren = "(Set x 1)\n  (Set y 2";
     let err_paren = llir_syntax::parser::parse_with_spans(bad_paren)

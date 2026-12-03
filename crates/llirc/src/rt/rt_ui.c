@@ -66,7 +66,15 @@ LLIR_FN int llir_ui_win_open(const char* title, int width, int height) {
     wc.lpszClassName = "LLIR_DesktopWin";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    RegisterClassA(&wc);
+    ATOM class_atom = RegisterClassA(&wc);
+    if (!class_atom) {
+        WNDCLASSA existing = {0};
+        if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+            !GetClassInfoA(wc.hInstance, wc.lpszClassName, &existing) ||
+            existing.lpfnWndProc != llir_ui_wndproc) {
+            return -1;
+        }
+    }
     RECT r = { 0, 0, width > 0 ? width : 400, height > 0 ? height : 300 };
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     g_llir_ui_main = CreateWindowExA(
@@ -75,7 +83,10 @@ LLIR_FN int llir_ui_win_open(const char* title, int width, int height) {
         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
         NULL, NULL, wc.hInstance, NULL
     );
-    if (!g_llir_ui_main) return -1;
+    if (!g_llir_ui_main) {
+        if (class_atom) UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        return -1;
+    }
     g_llir_ui_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     return 0;
 }
@@ -389,14 +400,14 @@ LLIR_FN void llir_ui_run(void) {
 
             char line[1056];
             if (k == LLIR_UI_BUTTON) {
-                snprintf(line, sizeof(line), "[ %s ]", g_llir_ui_texts[i]);
+                snprintf(line, sizeof(line), "[ %.1050s ]", g_llir_ui_texts[i]);
                 g_llir_nc.mvaddnstr(r, c, line, cw);
             } else if (k == LLIR_UI_INPUT) {
                 snprintf(line, sizeof(line), "> %-*.*s", cw > 4 ? cw - 3 : 4, cw > 4 ? cw - 3 : 4, g_llir_ui_texts[i]);
                 g_llir_nc.mvaddnstr(r, c, line, cw);
             } else if (k == LLIR_UI_CHECK) {
                 int on = (g_llir_ui_texts[i][0] == '1' || g_llir_ui_texts[i][0] == 't' || g_llir_ui_texts[i][0] == 'T');
-                snprintf(line, sizeof(line), "[%c] %s", on ? 'X' : ' ', g_llir_ui_texts[i]);
+                snprintf(line, sizeof(line), "[%c] %.1050s", on ? 'X' : ' ', g_llir_ui_texts[i]);
                 g_llir_nc.mvaddnstr(r, c, line, cw);
             } else if (k == LLIR_UI_LIST) {
                 int total = llir_tui_list_count(g_llir_ui_texts[i]);

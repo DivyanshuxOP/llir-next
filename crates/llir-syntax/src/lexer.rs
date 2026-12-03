@@ -1,3 +1,5 @@
+pub const MAX_TOKEN_COUNT: usize = 262_144;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     LParen,
@@ -17,11 +19,37 @@ pub struct Span {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LexerError(pub String);
 
+fn push_token_limited(
+    tokens: &mut Vec<(Token, Span)>,
+    token: Token,
+    span: Span,
+    max_tokens: usize,
+) -> Result<(), LexerError> {
+    if tokens.len() >= max_tokens {
+        return Err(LexerError(format!(
+            "{}:{}: Token count exceeds limit ({})",
+            span.line, span.col, max_tokens
+        )));
+    }
+    tokens.push((token, span));
+    Ok(())
+}
+
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexerError> {
-    Ok(tokenize_with_spans(input)?.into_iter().map(|(t, _)| t).collect())
+    Ok(tokenize_with_spans(input)?
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect())
 }
 
 pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError> {
+    tokenize_with_spans_limited(input, MAX_TOKEN_COUNT)
+}
+
+pub(crate) fn tokenize_with_spans_limited(
+    input: &str,
+    max_tokens: usize,
+) -> Result<Vec<(Token, Span)>, LexerError> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
     let mut line: usize = 1;
@@ -39,7 +67,7 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                 col = 1;
             }
             ';' => {
-                while let Some(c) = chars.next() {
+                for c in chars.by_ref() {
                     if c == '\n' {
                         line += 1;
                         col = 1;
@@ -52,13 +80,13 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                 let sp = Span { line, col };
                 chars.next();
                 col += 1;
-                tokens.push((Token::LParen, sp));
+                push_token_limited(&mut tokens, Token::LParen, sp, max_tokens)?;
             }
             ')' => {
                 let sp = Span { line, col };
                 chars.next();
                 col += 1;
-                tokens.push((Token::RParen, sp));
+                push_token_limited(&mut tokens, Token::RParen, sp, max_tokens)?;
             }
             '"' => {
                 let sp = Span { line, col };
@@ -107,11 +135,13 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                         sp.line, sp.col
                     )));
                 }
-                tokens.push((Token::StringLit(s), sp));
+                push_token_limited(&mut tokens, Token::StringLit(s), sp, max_tokens)?;
             }
             _ => {
                 let sp = Span { line, col };
-                if ch.is_ascii_digit() || (ch == '-' && chars.clone().nth(1).map_or(false, |c| c.is_ascii_digit())) {
+                if ch.is_ascii_digit()
+                    || (ch == '-' && chars.clone().nth(1).is_some_and(|c| c.is_ascii_digit()))
+                {
                     let mut num_str = String::new();
                     num_str.push(chars.next().unwrap());
                     col += 1;
@@ -123,7 +153,9 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                             break;
                         }
                     }
-                    if chars.peek() == Some(&'.') && chars.clone().nth(1).map_or(false, |c| c.is_ascii_digit()) {
+                    if chars.peek() == Some(&'.')
+                        && chars.clone().nth(1).is_some_and(|c| c.is_ascii_digit())
+                    {
                         num_str.push(chars.next().unwrap()); // '.'
                         col += 1;
                         while let Some(&c) = chars.peek() {
@@ -135,14 +167,20 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                             }
                         }
                         let flt = num_str.parse::<f64>().map_err(|e| {
-                            LexerError(format!("{}:{}: Invalid float {}: {}", sp.line, sp.col, num_str, e))
+                            LexerError(format!(
+                                "{}:{}: Invalid float {}: {}",
+                                sp.line, sp.col, num_str, e
+                            ))
                         })?;
-                        tokens.push((Token::Float(flt), sp));
+                        push_token_limited(&mut tokens, Token::Float(flt), sp, max_tokens)?;
                     } else {
                         let num = num_str.parse::<i32>().map_err(|e| {
-                            LexerError(format!("{}:{}: Invalid integer {}: {}", sp.line, sp.col, num_str, e))
+                            LexerError(format!(
+                                "{}:{}: Invalid integer {}: {}",
+                                sp.line, sp.col, num_str, e
+                            ))
                         })?;
-                        tokens.push((Token::Integer(num), sp));
+                        push_token_limited(&mut tokens, Token::Integer(num), sp, max_tokens)?;
                     }
                 } else {
                     let mut sym = String::new();
@@ -153,7 +191,7 @@ pub fn tokenize_with_spans(input: &str) -> Result<Vec<(Token, Span)>, LexerError
                         sym.push(chars.next().unwrap());
                         col += 1;
                     }
-                    tokens.push((Token::Symbol(sym), sp));
+                    push_token_limited(&mut tokens, Token::Symbol(sym), sp, max_tokens)?;
                 }
             }
         }

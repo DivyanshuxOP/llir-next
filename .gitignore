@@ -1,4 +1,6 @@
 /target/
+dist/
+**/target_*/
 **/*.rs.bk
 *.exe
 *.out

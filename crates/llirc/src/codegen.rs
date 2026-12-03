@@ -167,13 +167,73 @@ impl Capabilities {
     }
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 14695981039346656037;
+fn fnv1a_64_update(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         h ^= b as u64;
         h = h.wrapping_mul(1099511628211);
     }
     h
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fnv1a_64_update(14695981039346656037, bytes)
+}
+
+#[cfg(test)]
+mod cache_hash_tests {
+    use super::{fnv1a_64, fnv1a_64_update};
+
+    #[test]
+    fn incremental_runtime_cache_hashes_match_legacy_keys() {
+        let headers = ["runtime-forward-header", "standalone-prelude"];
+        let modules = ["core-runtime-bytes", "network-runtime-bytes", ""];
+
+        let legacy_header_key = format!("{}{}", headers[0], headers[1]);
+        let legacy_header_hash = fnv1a_64(legacy_header_key.as_bytes());
+        let mut incremental_header_hash = fnv1a_64(headers[0].as_bytes());
+        incremental_header_hash = fnv1a_64_update(incremental_header_hash, headers[1].as_bytes());
+        assert_eq!(incremental_header_hash, legacy_header_hash);
+
+        for compiler in ["cc", "clang.exe"] {
+            for platform in [false, true] {
+                let inc_hash_hex = format!("{:016x}", legacy_header_hash);
+                let prefix = format!("{}:{}:{:016x}", compiler, platform, legacy_header_hash);
+                let mut legacy_archive_key = prefix.clone();
+                let mut incremental_archive_hash = fnv1a_64(prefix.as_bytes());
+
+                for module in modules {
+                    let legacy_module_key = format!(
+                        "{}:{}:{:016x}:{}",
+                        compiler, platform, legacy_header_hash, module
+                    );
+                    let legacy_module_hash = fnv1a_64(legacy_module_key.as_bytes());
+
+                    let platform_key: &[u8] = if platform { b"true" } else { b"false" };
+                    let mut incremental_module_hash = fnv1a_64(compiler.as_bytes());
+                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
+                    incremental_module_hash =
+                        fnv1a_64_update(incremental_module_hash, platform_key);
+                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
+                    incremental_module_hash =
+                        fnv1a_64_update(incremental_module_hash, inc_hash_hex.as_bytes());
+                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
+                    incremental_module_hash =
+                        fnv1a_64_update(incremental_module_hash, module.as_bytes());
+                    assert_eq!(incremental_module_hash, legacy_module_hash);
+
+                    let module_hash_hex = format!("{:016x}", legacy_module_hash);
+                    legacy_archive_key.push_str(&format!(":{}", module_hash_hex));
+                    incremental_archive_hash = fnv1a_64_update(incremental_archive_hash, b":");
+                    incremental_archive_hash =
+                        fnv1a_64_update(incremental_archive_hash, module_hash_hex.as_bytes());
+                }
+                assert_eq!(
+                    incremental_archive_hash,
+                    fnv1a_64(legacy_archive_key.as_bytes())
+                );
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -195,7 +255,10 @@ fn attach_error_loc(err: CodegenError, span: Option<Span>, ctx_label: &str) -> C
     match err {
         CodegenError::CompileError(msg) => {
             if let Some(sp) = span {
-                CodegenError::CompileError(format!("{}:{}: {}: {}", sp.line, sp.col, ctx_label, msg))
+                CodegenError::CompileError(format!(
+                    "{}:{}: {}: {}",
+                    sp.line, sp.col, ctx_label, msg
+                ))
             } else {
                 CodegenError::CompileError(format!("{}: {}", ctx_label, msg))
             }
@@ -221,6 +284,8 @@ enum ValType {
     Map,
     DynMap,
     Dyn,
+    Result,
+    Struct(u32),
     Void,
 }
 
@@ -236,6 +301,8 @@ impl ValType {
             ValType::Map => "LlirMap*",
             ValType::DynMap => "LlirDynMap*",
             ValType::Dyn => "LlirVal",
+            ValType::Result => "LlirVal",
+            ValType::Struct(_) => "LlirDynMap*",
             ValType::Void => "void",
         }
     }
@@ -249,6 +316,26 @@ impl ValType {
 struct FnSig {
     params: Vec<(String, ValType)>,
     ret_type: ValType,
+}
+
+struct FnHeader<'a> {
+    name: String,
+    params: Vec<(String, Option<ValType>)>,
+    return_type: Option<ValType>,
+    body: &'a [Expr],
+}
+
+#[derive(Debug, Clone)]
+struct StructField {
+    name: String,
+    ty: ValType,
+}
+
+#[derive(Debug, Clone)]
+struct StructInfo {
+    id: u32,
+    name: String,
+    fields: Vec<StructField>,
 }
 
 struct LoweredExpr {
@@ -268,20 +355,503 @@ struct ServeWorkerItem {
     body: Vec<Expr>,
 }
 
+struct RouteEntry<'a> {
+    idx: usize,
+    method: String,
+    pattern: String,
+    has_params: bool,
+    body: &'a [Expr],
+}
+
+struct RouteTrieEmitCtx<'out, 'route> {
+    out: &'out mut String,
+    routes: &'out [RouteEntry<'route>],
+}
+
+struct RouteTrieNode {
+    min_idx: usize,
+    wildcard_routes: Vec<usize>,
+    terminal_routes: Vec<usize>,
+    exact_children: std::collections::BTreeMap<String, RouteTrieNode>,
+    param_child: Option<Box<RouteTrieNode>>,
+}
+
+impl Default for RouteTrieNode {
+    fn default() -> Self {
+        Self {
+            min_idx: usize::MAX,
+            wildcard_routes: Vec::new(),
+            terminal_routes: Vec::new(),
+            exact_children: std::collections::BTreeMap::new(),
+            param_child: None,
+        }
+    }
+}
+
+impl RouteTrieNode {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn insert(&mut self, segs: &[&str], route_idx: usize) {
+        if route_idx < self.min_idx {
+            self.min_idx = route_idx;
+        }
+        if segs.is_empty() {
+            self.terminal_routes.push(route_idx);
+            return;
+        }
+        let seg = segs[0];
+        if seg.starts_with('*') {
+            self.wildcard_routes.push(route_idx);
+            return;
+        }
+        if seg.len() >= 3 && seg.starts_with('{') && seg.ends_with('}') {
+            let pc = self
+                .param_child
+                .get_or_insert_with(|| Box::new(RouteTrieNode::new()));
+            pc.insert(&segs[1..], route_idx);
+        } else {
+            let ec = self.exact_children.entry(seg.to_string()).or_default();
+            ec.insert(&segs[1..], route_idx);
+        }
+    }
+}
+
 struct LoweringCtx<'a> {
     fn_sigs: &'a HashMap<String, FnSig>,
+    structs: &'a HashMap<String, StructInfo>,
+    promoted_globals: &'a HashSet<String>,
+    promoted_struct_globals: &'a HashSet<String>,
     scope: &'a mut HashMap<String, ValType>,
     thread_idx: &'a mut usize,
     ui_cb_idx: &'a mut usize,
     serve_idx: &'a mut usize,
     loop_idx: &'a mut usize,
     loop_depth: usize,
+    loop_arena_active: bool,
+    enclosing_body: Option<&'a [Expr]>,
     standalone: bool,
     allow_scratch_reset: bool,
     in_main: bool,
     has_curr_req: bool,
+    workers_started: bool,
     serve_done_label: Option<String>,
+    in_route: bool,
     fn_ret_type: Option<ValType>,
+    fast_path_fn_bodies: Option<&'a HashMap<String, &'a [Expr]>>,
+    serve_fast_ids: &'a HashSet<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FastPathKind {
+    None,
+    AllInline,
+    Selective,
+}
+
+fn fast_path_op_allowed(op: &Opcode) -> bool {
+    matches!(
+        op,
+        Opcode::ReqMethod
+            | Opcode::ReqPath
+            | Opcode::ReqBody
+            | Opcode::Resp
+            | Opcode::Route
+            | Opcode::Param
+            | Opcode::ReqQuery
+            | Opcode::ReqHeader
+            | Opcode::ReqId
+            | Opcode::HttpHeader
+            | Opcode::ArgCount
+            | Opcode::ArgGet
+            | Opcode::JGet
+            | Opcode::JPath
+            | Opcode::JDec
+            | Opcode::JEnc
+            | Opcode::Cat
+            | Opcode::Len
+            | Opcode::EqS
+            | Opcode::EqSCT
+            | Opcode::Has
+            | Opcode::Str
+            | Opcode::IntCast
+            | Opcode::FltCast
+            | Opcode::Round
+            | Opcode::SubStr
+            | Opcode::Idx
+            | Opcode::Split
+            | Opcode::Words
+            | Opcode::Join
+            | Opcode::Starts
+            | Opcode::Ends
+            | Opcode::Trim
+            | Opcode::Lower
+            | Opcode::Upper
+            | Opcode::Rep
+            | Opcode::UrlEnc
+            | Opcode::VecNew
+            | Opcode::VecLit
+            | Opcode::Push
+            | Opcode::VGet
+            | Opcode::VSet
+            | Opcode::VLen
+            | Opcode::MapNew
+            | Opcode::MapLit
+            | Opcode::MSet
+            | Opcode::MGet
+            | Opcode::MDel
+            | Opcode::MHas
+            | Opcode::MKeys
+            | Opcode::B64Enc
+            | Opcode::B64Dec
+            | Opcode::SHA256
+            | Opcode::HMAC
+            | Opcode::RxMatch
+            | Opcode::RxFind
+            | Opcode::RxRep
+            | Opcode::CSVDec
+            | Opcode::CSVEnc
+            | Opcode::If
+            | Opcode::Do
+            | Opcode::Ret
+            | Opcode::Ok
+            | Opcode::Fail
+            | Opcode::Result
+            | Opcode::IsOk
+            | Opcode::ResultValue
+            | Opcode::ResultError
+            | Opcode::Try
+            | Opcode::New
+            | Opcode::Field
+            | Opcode::FieldSet
+            | Opcode::Call
+            | Opcode::Arr
+            | Opcode::Put
+            | Opcode::Get
+            | Opcode::Env
+            | Opcode::Epoch
+            | Opcode::TParse
+            | Opcode::TFmt
+            | Opcode::UUID
+            | Opcode::Err
+            | Opcode::ErrClr
+            | Opcode::Set
+            | Opcode::Add
+            | Opcode::Sub
+            | Opcode::Mul
+            | Opcode::Div
+            | Opcode::Mod
+            | Opcode::Eq
+            | Opcode::Neq
+            | Opcode::Lt
+            | Opcode::Gt
+            | Opcode::Lte
+            | Opcode::Gte
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Not
+            | Opcode::ConstI32(_)
+            | Opcode::ConstF64(_)
+            | Opcode::ConstStr(_)
+    )
+}
+
+fn expr_is_fast_path_safe(
+    expr: &Expr,
+    fn_bodies: &HashMap<String, &[Expr]>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    match expr {
+        Expr::Ident(_) => true,
+        Expr::Atom(op) => fast_path_op_allowed(op),
+        Expr::List(list) => {
+            let Some(first) = list.first() else {
+                return true;
+            };
+            let Expr::Atom(op) = first else {
+                return false;
+            };
+            if !fast_path_op_allowed(op) {
+                return false;
+            }
+            if *op == Opcode::Call {
+                let Some(Expr::Ident(fname)) = list.get(1) else {
+                    return false;
+                };
+                if !visiting.contains(fname) {
+                    let Some(fbody) = fn_bodies.get(fname) else {
+                        return false;
+                    };
+                    visiting.insert(fname.clone());
+                    let ok = fbody
+                        .iter()
+                        .all(|s| expr_is_fast_path_safe(s, fn_bodies, visiting));
+                    visiting.remove(fname);
+                    if !ok {
+                        return false;
+                    }
+                }
+            }
+            list.iter()
+                .all(|item| expr_is_fast_path_safe(item, fn_bodies, visiting))
+        }
+    }
+}
+
+fn stmts_are_fast_path_safe(stmts: &[Expr], fn_bodies: &HashMap<String, &[Expr]>) -> bool {
+    let mut visiting = HashSet::new();
+    stmts
+        .iter()
+        .all(|s| expr_is_fast_path_safe(s, fn_bodies, &mut visiting))
+}
+
+fn classify_serve_fast_path(body: &[Expr], fn_bodies: &HashMap<String, &[Expr]>) -> FastPathKind {
+    let mut any_fast_route = false;
+    let mut any_blocking_route = false;
+    for item in body {
+        if let Expr::List(list) = item {
+            if list.len() >= 4 && list[0] == Expr::Atom(Opcode::Route) {
+                if stmts_are_fast_path_safe(&list[3..], fn_bodies) {
+                    any_fast_route = true;
+                } else {
+                    any_blocking_route = true;
+                }
+                continue;
+            }
+        }
+        if !stmts_are_fast_path_safe(std::slice::from_ref(item), fn_bodies) {
+            return FastPathKind::None;
+        }
+    }
+    if !any_blocking_route {
+        FastPathKind::AllInline
+    } else if any_fast_route {
+        FastPathKind::Selective
+    } else {
+        FastPathKind::None
+    }
+}
+
+fn collect_idents_outside_node(expr: &Expr, skip_ptr: *const Expr, out: &mut HashSet<String>) {
+    if std::ptr::eq(expr, skip_ptr) {
+        return;
+    }
+    match expr {
+        Expr::Ident(s) => {
+            out.insert(s.clone());
+        }
+        Expr::List(list) => {
+            if matches!(list.first(), Some(Expr::Atom(Opcode::Fn))) {
+                return;
+            }
+            for item in list {
+                collect_idents_outside_node(item, skip_ptr, out);
+            }
+        }
+        Expr::Atom(_) => {}
+    }
+}
+
+fn collect_loop_mutations(expr: &Expr, out: &mut HashSet<String>) {
+    let Expr::List(list) = expr else {
+        return;
+    };
+    let Some(first) = list.first() else {
+        return;
+    };
+    match first {
+        Expr::Atom(Opcode::Set) if list.len() >= 2 => {
+            if let Expr::Ident(name) = &list[1] {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Atom(
+            Opcode::Push | Opcode::VSet | Opcode::MSet | Opcode::FieldSet | Opcode::MDel,
+        ) if list.len() >= 2 => {
+            if let Expr::Ident(name) = &list[1] {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Atom(Opcode::For) if list.len() >= 2 => {
+            if let Expr::Ident(name) = &list[1] {
+                out.insert(name.clone());
+            }
+        }
+        _ => {}
+    }
+    for item in list {
+        collect_loop_mutations(item, out);
+    }
+}
+
+fn expr_safe_for_loop_arena(
+    expr: &Expr,
+    assigned: &HashSet<String>,
+    mutated: &HashSet<String>,
+    ctx: &LoweringCtx,
+) -> bool {
+    match expr {
+        Expr::Ident(s) => {
+            if matches!(ctx.scope.get(s), Some(ValType::Int | ValType::Flt)) {
+                return true;
+            }
+            !mutated.contains(s) || assigned.contains(s)
+        }
+        Expr::Atom(_) => true,
+        Expr::List(list) => {
+            let Some(first) = list.first() else {
+                return true;
+            };
+            match first {
+                Expr::Atom(Opcode::Thread | Opcode::Serve | Opcode::ServeTLS | Opcode::Try) => {
+                    return false;
+                }
+                Expr::Atom(Opcode::Call) if !ctx.structs.is_empty() => {
+                    return false;
+                }
+                Expr::Atom(
+                    Opcode::Push | Opcode::VSet | Opcode::MSet | Opcode::FieldSet | Opcode::MDel,
+                ) => {
+                    if let Some(Expr::Ident(name)) = list.get(1) {
+                        if !assigned.contains(name) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                Expr::Atom(Opcode::Set) => {
+                    return false;
+                }
+                _ => {}
+            }
+            list.iter()
+                .all(|item| expr_safe_for_loop_arena(item, assigned, mutated, ctx))
+        }
+    }
+}
+
+fn stmt_safe_for_loop_arena(
+    stmt: &Expr,
+    assigned: &mut HashSet<String>,
+    mutated: &HashSet<String>,
+    ctx: &LoweringCtx,
+    top_level: bool,
+) -> bool {
+    let Expr::List(list) = stmt else {
+        return expr_safe_for_loop_arena(stmt, assigned, mutated, ctx);
+    };
+    let Some(first) = list.first() else {
+        return true;
+    };
+    if top_level {
+        if let Expr::Atom(Opcode::Set) = first {
+            if list.len() == 3 {
+                if let Expr::Ident(name) = &list[1] {
+                    if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx) {
+                        return false;
+                    }
+                    assigned.insert(name.clone());
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+    match first {
+        Expr::Atom(Opcode::If) if list.len() >= 3 => {
+            if !expr_safe_for_loop_arena(&list[1], assigned, mutated, ctx) {
+                return false;
+            }
+            let mut then_assigned = assigned.clone();
+            if !stmt_safe_for_loop_arena(&list[2], &mut then_assigned, mutated, ctx, false) {
+                return false;
+            }
+            if list.len() == 4 {
+                let mut else_assigned = assigned.clone();
+                if !stmt_safe_for_loop_arena(&list[3], &mut else_assigned, mutated, ctx, false) {
+                    return false;
+                }
+            }
+            true
+        }
+        Expr::Atom(Opcode::Set) => {
+            if list.len() == 3 {
+                if let Expr::Ident(name) = &list[1] {
+                    if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx) {
+                        return false;
+                    }
+                    return matches!(ctx.scope.get(name), Some(ValType::Int | ValType::Flt))
+                        || assigned.contains(name);
+                }
+            }
+            false
+        }
+        Expr::Atom(Opcode::While) if list.len() >= 3 => {
+            if !expr_safe_for_loop_arena(&list[1], assigned, mutated, ctx) {
+                return false;
+            }
+            list[2..]
+                .iter()
+                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
+        }
+        Expr::Atom(Opcode::For) if list.len() >= 5 => {
+            if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx)
+                || !expr_safe_for_loop_arena(&list[3], assigned, mutated, ctx)
+            {
+                return false;
+            }
+            list[4..]
+                .iter()
+                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
+        }
+        Expr::Atom(Opcode::Loop) if list.len() >= 2 => list[1..]
+            .iter()
+            .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false)),
+        _ => expr_safe_for_loop_arena(stmt, assigned, mutated, ctx),
+    }
+}
+
+fn loop_can_use_arena(
+    loop_expr: &Expr,
+    cond: Option<&Expr>,
+    body: &[Expr],
+    ctx: &LoweringCtx,
+) -> bool {
+    if !ctx.allow_scratch_reset || !ctx.in_main || ctx.loop_arena_active || ctx.loop_depth > 0 {
+        return false;
+    }
+    let Some(enclosing) = ctx.enclosing_body else {
+        return false;
+    };
+    let mut outside_vars = HashSet::new();
+    let skip_ptr = loop_expr as *const Expr;
+    for stmt in enclosing {
+        collect_idents_outside_node(stmt, skip_ptr, &mut outside_vars);
+    }
+    let mut mutated = HashSet::new();
+    for stmt in body {
+        collect_loop_mutations(stmt, &mut mutated);
+    }
+    for name in &mutated {
+        if ctx.promoted_globals.contains(name) || ctx.promoted_struct_globals.contains(name) {
+            return false;
+        }
+        if !matches!(ctx.scope.get(name), Some(ValType::Int | ValType::Flt))
+            && outside_vars.contains(name)
+        {
+            return false;
+        }
+    }
+    let mut assigned = HashSet::new();
+    if let Some(c) = cond {
+        if !expr_safe_for_loop_arena(c, &assigned, &mutated, ctx) {
+            return false;
+        }
+    }
+    body.iter()
+        .all(|stmt| stmt_safe_for_loop_arena(stmt, &mut assigned, &mutated, ctx, true))
 }
 
 struct TempFileGuard {
@@ -464,13 +1034,31 @@ fn escape_c_string(s: &str) -> Result<String, CodegenError> {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
+                let mut utf8 = [0u8; 4];
+                for byte in c.encode_utf8(&mut utf8).as_bytes() {
+                    out.push_str(&format!("\\{:03o}", byte));
+                }
             }
             c => out.push(c),
         }
     }
     out.push('"');
     Ok(out)
+}
+
+#[cfg(test)]
+mod c_string_escape_tests {
+    use super::escape_c_string;
+
+    #[test]
+    fn control_escapes_do_not_consume_following_hex_digits() {
+        assert_eq!(escape_c_string("\u{1}A").unwrap(), "\"\\001A\"");
+    }
+
+    #[test]
+    fn unicode_control_escapes_preserve_utf8_bytes() {
+        assert_eq!(escape_c_string("\u{85}").unwrap(), "\"\\302\\205\"");
+    }
 }
 
 fn validate_kv_literal(key: &str) -> Result<(), CodegenError> {
@@ -533,6 +1121,10 @@ fn merge_val_types(a: Option<ValType>, b: ValType) -> ValType {
 fn expr_to_val_code(e: &LoweredExpr) -> Result<String, CodegenError> {
     match e.ty {
         ValType::Dyn => Ok(e.code.clone()),
+        ValType::Result => Ok(e.code.clone()),
+        ValType::Struct(_) => Err(CodegenError::CompileError(
+            "Typed Struct values cannot be boxed into Dyn".to_string(),
+        )),
         ValType::Int => Ok(format!("llir_val_int((int64_t)({}))", e.code)),
         ValType::Flt => Ok(format!("llir_val_flt({})", e.code)),
         ValType::Str => Ok(format!("llir_val_str({})", e.code)),
@@ -551,10 +1143,9 @@ fn expr_to_str_code(e: &LoweredExpr) -> Result<String, CodegenError> {
         ValType::Int => Ok(format!("llir_int_to_str({})", e.code)),
         ValType::Flt => Ok(format!("llir_flt_to_str({})", e.code)),
         ValType::Dyn => Ok(format!("llir_val_to_str({})", e.code)),
-        ValType::DynVec | ValType::DynMap => Ok(format!(
-            "llir_json_encode_val({})",
-            expr_to_val_code(e)?
-        )),
+        ValType::DynVec | ValType::DynMap | ValType::Result => {
+            Ok(format!("llir_json_encode_val({})", expr_to_val_code(e)?))
+        }
         ValType::Map => Ok(format!("llir_json_encode_map({})", e.code)),
         ValType::Vec => Ok(format!("llir_json_encode_vec({})", e.code)),
         _ => Err(CodegenError::CompileError(format!(
@@ -638,12 +1229,17 @@ impl Compiler {
             | Opcode::Param
             | Opcode::ReqQuery
             | Opcode::ReqHeader
+            | Opcode::ReqId
+            | Opcode::HttpHeader
             | Opcode::Http
             | Opcode::HttpStatus
             | Opcode::WSConnect
             | Opcode::WSSend
             | Opcode::WSRecv
+            | Opcode::WSPoll
+            | Opcode::WSEof
             | Opcode::WSClose => Some("net"),
+            Opcode::RespFile => Some("fs"),
             Opcode::SQL | Opcode::SQLExec | Opcode::SQLId => Some("sqlite"),
             Opcode::GPUInfo
             | Opcode::GPUAvailable
@@ -753,10 +1349,10 @@ impl Compiler {
         false
     }
 
-    fn parse_fn_header(
-        list: &[Expr],
-    ) -> Result<(String, Vec<(String, Option<ValType>)>, Option<ValType>, &[Expr]), CodegenError>
-    {
+    fn parse_fn_header<'a>(
+        list: &'a [Expr],
+        structs: &HashMap<String, StructInfo>,
+    ) -> Result<FnHeader<'a>, CodegenError> {
         if list.len() < 4 {
             return Err(CodegenError::CompileError(
                 "Malformed Fn: expected (Fn name (params...) body...)".to_string(),
@@ -808,12 +1404,13 @@ impl Compiler {
                                     pname, fn_name
                                 )));
                             }
-                            let pty = Self::parse_type_hint(&pair[1]).ok_or_else(|| {
-                                CodegenError::CompileError(format!(
-                                    "Unknown parameter type annotation in Fn '{}'",
-                                    fn_name
-                                ))
-                            })?;
+                            let pty =
+                                Self::parse_type_hint(&pair[1], structs).ok_or_else(|| {
+                                    CodegenError::CompileError(format!(
+                                        "Unknown parameter type annotation in Fn '{}'",
+                                        fn_name
+                                    ))
+                                })?;
                             params.push((pname, Some(pty)));
                         }
                         _ => {
@@ -832,16 +1429,31 @@ impl Compiler {
                 )))
             }
         }
-        Ok((fn_name, params, None, &list[3..]))
+        let (ret_type, body_start) = if list.len() >= 5 && list[3] == Expr::Ident("->".to_string())
+        {
+            let ty = Self::parse_type_hint(&list[4], structs).ok_or_else(|| {
+                CodegenError::CompileError("Unknown function return type annotation".to_string())
+            })?;
+            (Some(ty), 5)
+        } else {
+            (None, 3)
+        };
+        Ok(FnHeader {
+            name: fn_name,
+            params,
+            return_type: ret_type,
+            body: &list[body_start..],
+        })
     }
 
-    fn parse_type_hint(e: &Expr) -> Option<ValType> {
+    fn parse_type_hint(e: &Expr, structs: &HashMap<String, StructInfo>) -> Option<ValType> {
         match e {
             Expr::Atom(Opcode::IntCast) => Some(ValType::Int),
             Expr::Atom(Opcode::FltCast) => Some(ValType::Flt),
             Expr::Atom(Opcode::Str) => Some(ValType::Str),
             Expr::Atom(Opcode::VecNew) => Some(ValType::DynVec),
             Expr::Atom(Opcode::MapNew) => Some(ValType::DynMap),
+            Expr::Atom(Opcode::Result) => Some(ValType::Result),
             Expr::Ident(s) => match s.as_str() {
                 "Int" | "int" => Some(ValType::Int),
                 "Flt" | "flt" | "Float" => Some(ValType::Flt),
@@ -849,11 +1461,119 @@ impl Compiler {
                 "Vec" | "vec" => Some(ValType::DynVec),
                 "Map" | "map" => Some(ValType::DynMap),
                 "Dyn" | "Val" | "dyn" => Some(ValType::Dyn),
+                "Result" | "result" => Some(ValType::Result),
                 "Void" | "void" => Some(ValType::Void),
-                _ => None,
+                _ => structs.get(s).map(|info| ValType::Struct(info.id)),
             },
             _ => None,
         }
+    }
+
+    fn collect_struct_declarations(
+        program: &Program,
+    ) -> Result<HashMap<String, StructInfo>, CodegenError> {
+        let mut structs = HashMap::new();
+        for expr in &program.exprs {
+            let Expr::List(list) = expr else { continue };
+            if list.first() != Some(&Expr::Atom(Opcode::Struct)) {
+                continue;
+            }
+            if list.len() != 3 {
+                return Err(CodegenError::CompileError(
+                    "Struct expects (Struct Name ((field Type) ...))".to_string(),
+                ));
+            }
+            let name = match &list[1] {
+                Expr::Ident(name) => {
+                    validate_ident(name)?;
+                    name.clone()
+                }
+                _ => {
+                    return Err(CodegenError::CompileError(
+                        "Struct name must be an identifier".to_string(),
+                    ))
+                }
+            };
+            if structs.contains_key(&name) {
+                return Err(CodegenError::CompileError(format!(
+                    "Duplicate Struct declaration '{}'",
+                    name
+                )));
+            }
+            let fields = match &list[2] {
+                Expr::List(items) if !items.is_empty() => items,
+                _ => {
+                    return Err(CodegenError::CompileError(format!(
+                        "Struct '{}' requires at least one field",
+                        name
+                    )))
+                }
+            };
+            if fields.len() > 256 {
+                return Err(CodegenError::CompileError(format!(
+                    "Struct '{}' cannot exceed 256 fields",
+                    name
+                )));
+            }
+            let mut parsed = Vec::with_capacity(fields.len());
+            let mut seen = HashSet::new();
+            for field in fields {
+                let Expr::List(pair) = field else {
+                    return Err(CodegenError::CompileError(format!(
+                        "Malformed field in Struct '{}'",
+                        name
+                    )));
+                };
+                if pair.len() != 2 {
+                    return Err(CodegenError::CompileError(format!(
+                        "Malformed field in Struct '{}'",
+                        name
+                    )));
+                }
+                let fname = match &pair[0] {
+                    Expr::Ident(fname) => {
+                        validate_ident(fname)?;
+                        fname.clone()
+                    }
+                    _ => {
+                        return Err(CodegenError::CompileError(format!(
+                            "Invalid field name in Struct '{}'",
+                            name
+                        )))
+                    }
+                };
+                if !seen.insert(fname.clone()) {
+                    return Err(CodegenError::CompileError(format!(
+                        "Duplicate field '{}' in Struct '{}'",
+                        fname, name
+                    )));
+                }
+                let fty = Self::parse_type_hint(&pair[1], &structs)
+                    .filter(|ty| matches!(ty, ValType::Int | ValType::Flt | ValType::Str))
+                    .ok_or_else(|| {
+                        CodegenError::CompileError(format!(
+                            "Struct '{}' fields must be Int, Flt, or Str",
+                            name
+                        ))
+                    })?;
+                parsed.push(StructField {
+                    name: fname,
+                    ty: fty,
+                });
+            }
+            let id = u32::try_from(structs.len() + 1).map_err(|_| {
+                CodegenError::CompileError("Too many Struct declarations".to_string())
+            })?;
+            structs.insert(
+                name.clone(),
+                StructInfo {
+                    id,
+                    name,
+                    fields: parsed,
+                },
+            );
+        }
+        Ok(structs)
     }
 
     fn hint_param_from_expr(
@@ -908,6 +1628,7 @@ impl Compiler {
                 }
                 Expr::Atom(
                     Opcode::EqS
+                    | Opcode::EqSCT
                     | Opcode::Has
                     | Opcode::Starts
                     | Opcode::Ends
@@ -919,7 +1640,8 @@ impl Compiler {
                     | Opcode::JPath,
                 ) => {
                     for (arg_i, arg) in list[1..].iter().enumerate() {
-                        if matches!(list[0], Expr::Atom(Opcode::JGet | Opcode::JPath)) && arg_i == 0 {
+                        if matches!(list[0], Expr::Atom(Opcode::JGet | Opcode::JPath)) && arg_i == 0
+                        {
                             continue;
                         }
                         Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
@@ -988,7 +1710,16 @@ impl Compiler {
                 {
                     Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
                 }
-                Expr::Atom(Opcode::SHA256 | Opcode::WSConnect | Opcode::FileExists | Opcode::Mkdir | Opcode::DirList | Opcode::CSVDec) => {
+                Expr::Atom(
+                    Opcode::SHA256
+                    | Opcode::B64Enc
+                    | Opcode::B64Dec
+                    | Opcode::WSConnect
+                    | Opcode::FileExists
+                    | Opcode::Mkdir
+                    | Opcode::DirList
+                    | Opcode::CSVDec,
+                ) => {
                     if list.len() >= 2 {
                         Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
                     }
@@ -1007,10 +1738,19 @@ impl Compiler {
                         Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
                     }
                 }
-                Expr::Atom(Opcode::WSSend | Opcode::WSRecv | Opcode::WSClose) if list.len() >= 2 => {
+                Expr::Atom(
+                    Opcode::WSSend
+                    | Opcode::WSRecv
+                    | Opcode::WSPoll
+                    | Opcode::WSEof
+                    | Opcode::WSClose,
+                ) if list.len() >= 2 => {
                     Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
                     if matches!(list[0], Expr::Atom(Opcode::WSSend)) && list.len() >= 3 {
                         Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
+                    }
+                    if matches!(list[0], Expr::Atom(Opcode::WSPoll)) && list.len() >= 3 {
+                        Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
                     }
                 }
                 Expr::Atom(Opcode::Round) if list.len() >= 2 => {
@@ -1032,9 +1772,18 @@ impl Compiler {
                     Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
                     Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
                 }
-                Expr::Atom(Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Eq | Opcode::Neq | Opcode::Lt | Opcode::Lte | Opcode::Gt | Opcode::Gte)
-                    if list.len() == 3 =>
-                {
+                Expr::Atom(
+                    Opcode::Add
+                    | Opcode::Sub
+                    | Opcode::Mul
+                    | Opcode::Div
+                    | Opcode::Eq
+                    | Opcode::Neq
+                    | Opcode::Lt
+                    | Opcode::Lte
+                    | Opcode::Gt
+                    | Opcode::Gte,
+                ) if list.len() == 3 => {
                     let is_flt = matches!(list[1], Expr::Atom(Opcode::ConstF64(_)))
                         || matches!(list[2], Expr::Atom(Opcode::ConstF64(_)));
                     let expected = if is_flt { ValType::Flt } else { ValType::Int };
@@ -1061,6 +1810,7 @@ impl Compiler {
     fn scan_call_site_arg_hints(
         expr: &Expr,
         fn_sigs: &HashMap<String, FnSig>,
+        structs: &HashMap<String, StructInfo>,
         scope: &HashMap<String, ValType>,
         call_hints: &mut HashMap<(String, usize), ValType>,
         depth: usize,
@@ -1074,7 +1824,8 @@ impl Compiler {
             }
             if list[0] == Expr::Atom(Opcode::Fn) {
                 if list.len() >= 4 {
-                    if let Ok((_, params, _, body)) = Self::parse_fn_header(list) {
+                    if let Ok(FnHeader { params, body, .. }) = Self::parse_fn_header(list, structs)
+                    {
                         let mut fscope = HashMap::new();
                         if let Expr::Ident(fn_name) = &list[1] {
                             if let Some(sig) = fn_sigs.get(fn_name) {
@@ -1091,10 +1842,24 @@ impl Compiler {
                         }
                         let mut flocals = HashMap::new();
                         for b in body {
-                            let _ = Self::collect_locals(b, fn_sigs, &mut fscope, &mut flocals, 0);
+                            let _ = Self::collect_locals(
+                                b,
+                                fn_sigs,
+                                structs,
+                                &mut fscope,
+                                &mut flocals,
+                                0,
+                            );
                         }
                         for b in body {
-                            Self::scan_call_site_arg_hints(b, fn_sigs, &fscope, call_hints, depth + 1);
+                            Self::scan_call_site_arg_hints(
+                                b,
+                                fn_sigs,
+                                structs,
+                                &fscope,
+                                call_hints,
+                                depth + 1,
+                            );
                         }
                     }
                 }
@@ -1104,30 +1869,55 @@ impl Compiler {
                 let mut rscope = scope.clone();
                 let mut rlocals = HashMap::new();
                 for item in &list[3..] {
-                    let _ = Self::collect_locals(item, fn_sigs, &mut rscope, &mut rlocals, 0);
+                    let _ =
+                        Self::collect_locals(item, fn_sigs, structs, &mut rscope, &mut rlocals, 0);
                 }
                 for item in &list[3..] {
-                    Self::scan_call_site_arg_hints(item, fn_sigs, &rscope, call_hints, depth + 1);
+                    Self::scan_call_site_arg_hints(
+                        item,
+                        fn_sigs,
+                        structs,
+                        &rscope,
+                        call_hints,
+                        depth + 1,
+                    );
                 }
                 return;
             }
             if list[0] == Expr::Atom(Opcode::Call) && list.len() >= 2 {
                 if let Expr::Ident(target) = &list[1] {
                     for (idx, arg) in list[2..].iter().enumerate() {
-                        if let Ok(ty) = Self::infer_expr_type(arg, fn_sigs, scope, depth + 1) {
-                            let merged = merge_val_types(call_hints.get(&(target.clone(), idx)).copied(), ty);
+                        if let Ok(ty) =
+                            Self::infer_expr_type(arg, fn_sigs, scope, structs, depth + 1)
+                        {
+                            let merged = merge_val_types(
+                                call_hints.get(&(target.clone(), idx)).copied(),
+                                ty,
+                            );
                             call_hints.insert((target.clone(), idx), merged);
                         }
                     }
                 }
             }
             for item in list {
-                Self::scan_call_site_arg_hints(item, fn_sigs, scope, call_hints, depth + 1);
+                Self::scan_call_site_arg_hints(
+                    item,
+                    fn_sigs,
+                    structs,
+                    scope,
+                    call_hints,
+                    depth + 1,
+                );
             }
         }
     }
 
-    fn scan_fn_used_as_value(expr: &Expr, used_as_val: &mut HashSet<String>, in_stmt: bool, depth: usize) {
+    fn scan_fn_used_as_value(
+        expr: &Expr,
+        used_as_val: &mut HashSet<String>,
+        in_stmt: bool,
+        depth: usize,
+    ) {
         if depth > MAX_CODEGEN_DEPTH {
             return;
         }
@@ -1212,12 +2002,15 @@ impl Compiler {
     fn scan_fn_ret_types(
         expr: &Expr,
         fn_sigs: &HashMap<String, FnSig>,
+        structs: &HashMap<String, StructInfo>,
         scope: &HashMap<String, ValType>,
         ret_acc: &mut Option<ValType>,
         depth: usize,
     ) -> Result<(), CodegenError> {
         if depth > MAX_CODEGEN_DEPTH {
-            return Err(CodegenError::CompileError("Maximum nesting depth exceeded".to_string()));
+            return Err(CodegenError::CompileError(
+                "Maximum nesting depth exceeded".to_string(),
+            ));
         }
         if let Expr::List(list) = expr {
             if list.is_empty() {
@@ -1225,7 +2018,8 @@ impl Compiler {
             }
             if list[0] == Expr::Atom(Opcode::Ret) {
                 let rty = if list.len() == 2 {
-                    Self::infer_expr_type(&list[1], fn_sigs, scope, depth + 1).unwrap_or(ValType::Int)
+                    Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)
+                        .unwrap_or(ValType::Int)
                 } else {
                     ValType::Void
                 };
@@ -1236,7 +2030,7 @@ impl Compiler {
                 return Ok(());
             }
             for item in list {
-                Self::scan_fn_ret_types(item, fn_sigs, scope, ret_acc, depth + 1)?;
+                Self::scan_fn_ret_types(item, fn_sigs, structs, scope, ret_acc, depth + 1)?;
             }
         }
         Ok(())
@@ -1251,7 +2045,11 @@ impl Compiler {
                 out.insert(s.clone());
             }
             Expr::List(list) if !list.is_empty() => {
-                let start = if list[0] == Expr::Atom(Opcode::Call) { 2 } else { 1 };
+                let start = if list[0] == Expr::Atom(Opcode::Call) {
+                    2
+                } else {
+                    1
+                };
                 for item in list.iter().skip(start) {
                     Self::collect_referenced_idents(item, out, depth + 1);
                 }
@@ -1283,11 +2081,15 @@ impl Compiler {
         if !caps.fs {
             out.push_str("#define LLIR_NO_FS 1\n");
         }
+        let structs = Self::collect_struct_declarations(program)?;
         if standalone {
             out.push_str("#define _POSIX_C_SOURCE 200809L\n");
             out.push_str("#define _WIN32_WINNT 0x0601\n");
             out.push_str("#define LLIR_OS_RUNTIME 1\n");
-            out.push_str(RT_PRELUDE_H);
+            out.push_str("#define LLIR_RT_EXPORT 1\n");
+            let standalone_prelude =
+                RT_PRELUDE_H.replace("#include \"../runtime_fwd.h\"", RUNTIME_FWD_H);
+            out.push_str(&standalone_prelude);
             out.push('\n');
             for mod_src in [RT_CORE_C, RT_NET_SQL_C, RT_GPU_C, RT_REGEX_CSV_C, RT_UI_C] {
                 let body = mod_src
@@ -1303,12 +2105,16 @@ impl Compiler {
             out.push_str("\n\n");
         }
 
-        let has_ui = program.exprs.iter().any(|e| Self::has_ui_widgets_expr(e, 0));
+        let has_ui = program
+            .exprs
+            .iter()
+            .any(|e| Self::has_ui_widgets_expr(e, 0));
 
         // 1. Collect all Fn definitions cleanly & run iterative type inference
         struct RawFn<'a> {
             name: String,
             params: Vec<(String, Option<ValType>)>,
+            return_type: Option<ValType>,
             body: &'a [Expr],
             span_node: Option<&'a SpanNode>,
         }
@@ -1320,7 +2126,12 @@ impl Compiler {
             let sp = sp_node.map(|n| n.span());
             if let Expr::List(list) = expr {
                 if !list.is_empty() && list[0] == Expr::Atom(Opcode::Fn) {
-                    let (fn_name, params, _, body) = Self::parse_fn_header(list).map_err(|e| {
+                    let FnHeader {
+                        name: fn_name,
+                        params,
+                        return_type,
+                        body,
+                    } = Self::parse_fn_header(list, &structs).map_err(|e| {
                         attach_error_loc(e, sp, &format!("statement #{}", stmt_idx + 1))
                     })?;
                     if !fn_names_seen.insert(fn_name.clone()) {
@@ -1336,6 +2147,7 @@ impl Compiler {
                     raw_fns.push(RawFn {
                         name: fn_name,
                         params,
+                        return_type,
                         body,
                         span_node: sp_node,
                     });
@@ -1358,13 +2170,15 @@ impl Compiler {
                         .iter()
                         .map(|(n, opt)| (n.clone(), opt.unwrap_or(ValType::Int)))
                         .collect(),
-                    ret_type: ValType::Int,
+                    ret_type: f.return_type.unwrap_or(ValType::Int),
                 },
             );
         }
 
-        // Fixed-point signature propagation (6 passes)
-        for _ in 0..6 {
+        // Allow type information to travel through forwarding chains.
+        let inference_passes = (raw_fns.len() + 6).min(256);
+        let mut inference_converged = false;
+        for _ in 0..inference_passes {
             let mut call_hints: HashMap<(String, usize), ValType> = HashMap::new();
             let mut main_probe_scope: HashMap<String, ValType> = HashMap::new();
             main_probe_scope.insert("last".to_string(), ValType::Int);
@@ -1376,10 +2190,24 @@ impl Compiler {
                         continue;
                     }
                 }
-                let _ = Self::collect_locals(expr, &fn_sigs, &mut main_probe_scope, &mut main_probe_locals, 0);
+                let _ = Self::collect_locals(
+                    expr,
+                    &fn_sigs,
+                    &structs,
+                    &mut main_probe_scope,
+                    &mut main_probe_locals,
+                    0,
+                );
             }
             for expr in &program.exprs {
-                Self::scan_call_site_arg_hints(expr, &fn_sigs, &main_probe_scope, &mut call_hints, 0);
+                Self::scan_call_site_arg_hints(
+                    expr,
+                    &fn_sigs,
+                    &structs,
+                    &main_probe_scope,
+                    &mut call_hints,
+                    0,
+                );
             }
 
             let mut changed = false;
@@ -1420,19 +2248,25 @@ impl Compiler {
                 }
                 let mut flocals = HashMap::new();
                 for b in f.body {
-                    let _ = Self::collect_locals(b, &fn_sigs, &mut fscope, &mut flocals, 0);
+                    let _ =
+                        Self::collect_locals(b, &fn_sigs, &structs, &mut fscope, &mut flocals, 0);
                 }
 
                 let mut ret_acc: Option<ValType> = None;
                 for b in f.body {
-                    let _ = Self::scan_fn_ret_types(b, &fn_sigs, &fscope, &mut ret_acc, 0);
+                    let _ =
+                        Self::scan_fn_ret_types(b, &fn_sigs, &structs, &fscope, &mut ret_acc, 0);
                 }
-                let new_ret = match ret_acc {
-                    Some(t) if t != ValType::Void => t,
-                    _ if used_as_val.contains(&f.name) => ValType::Int,
-                    Some(ValType::Void) => ValType::Void,
-                    None => ValType::Void,
-                    _ => ValType::Int,
+                let new_ret = if let Some(explicit) = f.return_type {
+                    explicit
+                } else {
+                    match ret_acc {
+                        Some(t) if t != ValType::Void => t,
+                        _ if used_as_val.contains(&f.name) => ValType::Int,
+                        Some(ValType::Void) => ValType::Void,
+                        None => ValType::Void,
+                        _ => ValType::Int,
+                    }
                 };
 
                 if let Some(prev) = next_sigs.get(&f.name) {
@@ -1450,8 +2284,15 @@ impl Compiler {
             }
             fn_sigs = next_sigs;
             if !changed {
+                inference_converged = true;
                 break;
             }
+        }
+        if !inference_converged {
+            return Err(CodegenError::CompileError(
+                "Function type inference did not converge; add explicit type annotations"
+                    .to_string(),
+            ));
         }
 
         // 2. Collect global UI state (when UI widgets are present) + Thread workers
@@ -1467,12 +2308,27 @@ impl Compiler {
                     }
                 }
                 let sp = spans.and_then(|s| s.get(stmt_idx)).map(|n| n.span());
-                Self::collect_locals(expr, &fn_sigs, &mut main_scope, &mut main_locals, 0)
-                    .map_err(|e| attach_error_loc(e, sp, &format!("statement #{}", stmt_idx + 1)))?;
+                Self::collect_locals(
+                    expr,
+                    &fn_sigs,
+                    &structs,
+                    &mut main_scope,
+                    &mut main_locals,
+                    0,
+                )
+                .map_err(|e| attach_error_loc(e, sp, &format!("statement #{}", stmt_idx + 1)))?;
             }
         }
 
         let mut thread_bodies: Vec<Vec<Expr>> = Vec::new();
+        for expr in &program.exprs {
+            Self::validate_worker_launch_context(expr, false, false, false, 0)?;
+        }
+        for function in &raw_fns {
+            for item in function.body {
+                Self::validate_worker_launch_context(item, true, false, false, 0)?;
+            }
+        }
         for expr in &program.exprs {
             Self::collect_threads(expr, &mut thread_bodies, 0)?;
         }
@@ -1509,6 +2365,24 @@ impl Compiler {
                 }
             }
         }
+        let promoted_struct_globals: HashSet<String> = promoted_globals
+            .iter()
+            .filter(|name| matches!(main_locals.get(*name), Some(ValType::Struct(_))))
+            .cloned()
+            .collect();
+        for function in &raw_fns {
+            for (param_name, _) in &function.params {
+                if promoted_struct_globals.contains(param_name) {
+                    return Err(CodegenError::CompileError(format!(
+                        "Fn parameter '{}' cannot shadow a promoted global Struct",
+                        param_name
+                    )));
+                }
+            }
+            for item in function.body {
+                Self::validate_try_struct_shadowing(item, &promoted_struct_globals, 0)?;
+            }
+        }
 
         let mut top_level = String::new();
 
@@ -1522,6 +2396,15 @@ impl Compiler {
                 }
             }
             top_level.push('\n');
+        }
+        if !promoted_struct_globals.is_empty() && (!thread_bodies.is_empty() || has_serve) {
+            let mut sorted_names: Vec<String> = promoted_struct_globals.iter().cloned().collect();
+            sorted_names.sort();
+            top_level.push_str("static void llir_freeze_promoted_structs(void) {\n");
+            for name in sorted_names {
+                top_level.push_str(&format!("    llir_struct_freeze({});\n", c_var_name(&name)));
+            }
+            top_level.push_str("}\n\n");
         }
 
         // Emit forward prototypes for all Fn definitions
@@ -1549,7 +2432,10 @@ impl Compiler {
 
         // Emit UI callback forward declarations
         for cb in &ui_cbs {
-            top_level.push_str(&format!("static void llir_ui_cb_{}(int llir_wid);\n", cb.id));
+            top_level.push_str(&format!(
+                "static void llir_ui_cb_{}(int llir_wid);\n",
+                cb.id
+            ));
         }
         if !ui_cbs.is_empty() {
             top_level.push('\n');
@@ -1558,9 +2444,15 @@ impl Compiler {
         // Emit concurrent Serve worker forward declarations
         for sw in &serve_workers {
             if sw.is_tls {
-                top_level.push_str(&format!("static void* g_llir_tls_srv_ctx_{} = NULL;\n", sw.id));
+                top_level.push_str(&format!(
+                    "static void* g_llir_tls_srv_ctx_{} = NULL;\n",
+                    sw.id
+                ));
             }
-            top_level.push_str(&format!("static void llir_serve_worker_{}(int llir_req_sock);\n", sw.id));
+            top_level.push_str(&format!(
+                "static void llir_serve_worker_{}(int llir_req_sock);\n",
+                sw.id
+            ));
         }
         if !serve_workers.is_empty() {
             top_level.push('\n');
@@ -1571,6 +2463,10 @@ impl Compiler {
         let mut global_ui_cb_idx = 0usize;
         let mut global_serve_idx = 0usize;
         let mut global_loop_idx = 0usize;
+        let empty_fast_ids: HashSet<usize> = HashSet::new();
+        let fn_bodies: HashMap<String, &[Expr]> =
+            raw_fns.iter().map(|f| (f.name.clone(), f.body)).collect();
+        let mut serve_fast_ids: HashSet<usize> = HashSet::new();
 
         for f in &raw_fns {
             let sig = fn_sigs.get(&f.name).unwrap().clone();
@@ -1600,13 +2496,19 @@ impl Compiler {
                         .span_node
                         .and_then(|n| n.child(3 + b_idx).or(Some(n)))
                         .map(|n| n.span());
-                    Self::collect_locals(item, &fn_sigs, &mut scope, &mut fn_locals, 0).map_err(
-                        |e| attach_error_loc(e, sp, &format!("Fn '{}'", f.name)),
-                    )?;
+                    Self::collect_locals(item, &fn_sigs, &structs, &mut scope, &mut fn_locals, 0)
+                        .map_err(|e| attach_error_loc(e, sp, &format!("Fn '{}'", f.name)))?;
                 }
             }
 
             let mut fn_body = String::new();
+            // Incoming strings are borrowed. A Set may give the parameter an owned replacement.
+            for (pname, pty) in &sig.params {
+                if *pty == ValType::Str {
+                    let owner = c_own_name(pname);
+                    fn_body.push_str(&format!("    char* {owner} = NULL;\n    (void){owner};\n"));
+                }
+            }
             let mut sorted_fn_locals: Vec<String> = fn_locals.keys().cloned().collect();
             sorted_fn_locals.sort();
             for vname in &sorted_fn_locals {
@@ -1617,18 +2519,27 @@ impl Compiler {
             {
                 let mut ctx = LoweringCtx {
                     fn_sigs: &fn_sigs,
+                    structs: &structs,
+                    promoted_globals: &promoted_globals,
+                    promoted_struct_globals: &promoted_struct_globals,
                     scope: &mut scope,
                     thread_idx: &mut global_thread_idx,
                     ui_cb_idx: &mut global_ui_cb_idx,
                     serve_idx: &mut global_serve_idx,
                     loop_idx: &mut global_loop_idx,
                     loop_depth: 0,
+                    loop_arena_active: false,
+                    enclosing_body: None,
                     standalone,
                     allow_scratch_reset: false,
                     in_main: false,
                     has_curr_req: false,
+                    workers_started: false,
                     serve_done_label: None,
+                    in_route: false,
                     fn_ret_type: Some(sig.ret_type),
+                    fast_path_fn_bodies: None,
+                    serve_fast_ids: &empty_fast_ids,
                 };
                 for (b_idx, item) in f.body.iter().enumerate() {
                     let sp = f
@@ -1647,9 +2558,13 @@ impl Compiler {
                 ValType::Flt => "    return 0.0;\n".to_string(),
                 ValType::Str => "    return \"\";\n".to_string(),
                 ValType::Dyn => "    return llir_val_nil();\n".to_string(),
-                ValType::Arr | ValType::Vec | ValType::DynVec | ValType::Map | ValType::DynMap => {
-                    "    return NULL;\n".to_string()
-                }
+                ValType::Result => "    return llir_val_nil();\n".to_string(),
+                ValType::Arr
+                | ValType::Vec
+                | ValType::DynVec
+                | ValType::Map
+                | ValType::DynMap
+                | ValType::Struct(_) => "    return NULL;\n".to_string(),
             };
             top_level.push_str(&format!(
                 "static {} {}({}) {{\n{}{}}}\n\n",
@@ -1671,7 +2586,14 @@ impl Compiler {
             let mut cb_locals: HashMap<String, ValType> = HashMap::new();
             for _ in 0..2 {
                 for item in &cb.body {
-                    Self::collect_locals(item, &fn_sigs, &mut cb_scope, &mut cb_locals, 0)?;
+                    Self::collect_locals(
+                        item,
+                        &fn_sigs,
+                        &structs,
+                        &mut cb_scope,
+                        &mut cb_locals,
+                        0,
+                    )?;
                 }
             }
             let mut cb_body = String::from("    (void)llir_wid;\n");
@@ -1686,18 +2608,27 @@ impl Compiler {
             let mut nested_cb_dummy = cb.id;
             let mut ctx = LoweringCtx {
                 fn_sigs: &fn_sigs,
+                structs: &structs,
+                promoted_globals: &promoted_globals,
+                promoted_struct_globals: &promoted_struct_globals,
                 scope: &mut cb_scope,
                 thread_idx: &mut global_thread_idx,
                 ui_cb_idx: &mut nested_cb_dummy,
                 serve_idx: &mut global_serve_idx,
                 loop_idx: &mut global_loop_idx,
                 loop_depth: 0,
+                loop_arena_active: false,
+                enclosing_body: None,
                 standalone,
                 allow_scratch_reset: false,
                 in_main: false,
                 has_curr_req: false,
+                workers_started: false,
                 serve_done_label: None,
+                in_route: false,
                 fn_ret_type: Some(ValType::Void),
+                fast_path_fn_bodies: None,
+                serve_fast_ids: &empty_fast_ids,
             };
             for item in &cb.body {
                 cb_body.push_str(&Self::lower_stmt(item, &mut ctx, 4, 0)?);
@@ -1718,14 +2649,15 @@ impl Compiler {
             let mut t_locals: HashMap<String, ValType> = HashMap::new();
             for _ in 0..2 {
                 for item in body {
-                    Self::collect_locals(item, &fn_sigs, &mut t_scope, &mut t_locals, 0)?;
+                    Self::collect_locals(item, &fn_sigs, &structs, &mut t_scope, &mut t_locals, 0)?;
                 }
             }
             let mut body_code = String::new();
             body_code.push_str("    int llir_v_last = -1;\n");
             body_code.push_str("    int llir_v_client = -1;\n");
             body_code.push_str("    LlirHttpRequest* llir_curr_req = NULL;\n");
-            body_code.push_str("    (void)llir_v_last; (void)llir_v_client; (void)llir_curr_req;\n");
+            body_code
+                .push_str("    (void)llir_v_last; (void)llir_v_client; (void)llir_curr_req;\n");
             let mut sorted_t_locals: Vec<String> = t_locals.keys().cloned().collect();
             sorted_t_locals.sort();
             for vname in &sorted_t_locals {
@@ -1736,36 +2668,56 @@ impl Compiler {
             let mut t_tid_cursor = 0;
             let mut ctx = LoweringCtx {
                 fn_sigs: &fn_sigs,
+                structs: &structs,
+                promoted_globals: &promoted_globals,
+                promoted_struct_globals: &promoted_struct_globals,
                 scope: &mut t_scope,
                 thread_idx: &mut t_tid_cursor,
                 ui_cb_idx: &mut global_ui_cb_idx,
                 serve_idx: &mut global_serve_idx,
                 loop_idx: &mut global_loop_idx,
                 loop_depth: 0,
+                loop_arena_active: false,
+                enclosing_body: None,
                 standalone,
                 allow_scratch_reset: false,
                 in_main: false,
                 has_curr_req: true,
+                workers_started: true,
                 serve_done_label: None,
+                in_route: false,
                 fn_ret_type: Some(ValType::Void),
+                fast_path_fn_bodies: None,
+                serve_fast_ids: &empty_fast_ids,
             };
             for item in body {
                 body_code.push_str(&Self::lower_stmt(item, &mut ctx, 4, 0)?);
             }
-            if standalone {
-                top_level.push_str(&format!(
-                    "#ifdef _WIN32\nstatic DWORD WINAPI llir_thread_{}(LPVOID lpParam) {{\n    (void)lpParam;\n{}    return 0;\n}}\n#else\nstatic void* llir_thread_{}(void* lpParam) {{\n    (void)lpParam;\n{}    return NULL;\n}}\n#endif\n\n",
-                    tid, body_code, tid, body_code
-                ));
-            } else {
-                top_level.push_str(&format!(
-                    "static void llir_thread_{}(void) {{\n{}}}\n\n",
-                    tid, body_code
-                ));
-            }
+            top_level.push_str(&format!(
+                "static void llir_thread_{}(void) {{\n{}}}\n\n",
+                tid, body_code
+            ));
         }
 
         // Emit concurrent Serve HTTP worker handlers
+        if !serve_workers.is_empty() {
+            top_level.push_str(
+                "static inline const char* llir_rt_seg_scan(const char* s, size_t* out_len) {\n\
+                 \x20   const char* p = s;\n\
+                 \x20   while (*p != '\\0' && *p != '/') p++;\n\
+                 \x20   *out_len = (size_t)(p - s);\n\
+                 \x20   return (*p == '/') ? p : NULL;\n\
+                 }\n\
+                 static inline int llir_rt_memeq(const char* a, const char* b, size_t n) {\n\
+                 \x20   for (size_t i = 0; i < n; i++) { if (a[i] != b[i]) return 0; }\n\
+                 \x20   return 1;\n\
+                 }\n\
+                 static inline int llir_rt_streq(const char* a, const char* b) {\n\
+                 \x20   while (*a && *a == *b) { a++; b++; }\n\
+                 \x20   return *a == *b;\n\
+                 }\n\n",
+            );
+        }
         for sw in &serve_workers {
             let mut srv_scope = main_scope.clone();
             let mut srv_locals: HashMap<String, ValType> = HashMap::new();
@@ -1776,9 +2728,17 @@ impl Compiler {
                             continue;
                         }
                     }
-                    Self::collect_locals(item, &fn_sigs, &mut srv_scope, &mut srv_locals, 0)?;
+                    Self::collect_locals(
+                        item,
+                        &fn_sigs,
+                        &structs,
+                        &mut srv_scope,
+                        &mut srv_locals,
+                        0,
+                    )?;
                 }
             }
+            let done_lbl = format!("llir_req_done_{}", sw.id);
             let mut srv_body = String::new();
             if sw.is_tls {
                 srv_body.push_str(&format!(
@@ -1788,17 +2748,21 @@ impl Compiler {
             }
             srv_body.push_str("    LlirConnBuf llir_cbuf = {0};\n");
             srv_body.push_str("    int llir_ev_mode = llir_tls_ev_active();\n");
-            srv_body.push_str("    for (int llir_ka_iter = 0; llir_ka_iter < 64; llir_ka_iter++) {\n");
-            srv_body.push_str("        llir_req_arena_enter();\n");
+            srv_body
+                .push_str("    for (int llir_ka_iter = 0; llir_ka_iter < 64; llir_ka_iter++) {\n");
+            // Event-mode workers run inside llir_ev_run_worker_item's request
+            // arena and scratch lifetime; only legacy workers own this scope.
+            srv_body.push_str("        if (!llir_ev_mode) llir_req_arena_enter();\n");
             srv_body.push_str("        int llir_v_last = -1;\n");
             srv_body.push_str("        int llir_v_client = llir_req_sock;\n");
             srv_body.push_str("        LlirHttpRequest* llir_curr_req = llir_ev_mode ? llir_tls_ev_get_req() : llir_sock_read_req_ka(llir_req_sock, &llir_cbuf);\n");
             srv_body.push_str("        (void)llir_v_last; (void)llir_v_client;\n");
-            srv_body.push_str("        if (!llir_curr_req) { llir_req_arena_leave(); llir_scratch_reset(); break; }\n");
+            srv_body.push_str("        if (!llir_curr_req) { if (!llir_ev_mode) { llir_req_arena_leave(); llir_scratch_reset(); } break; }\n");
             srv_body.push_str("        int llir_keep = llir_ev_mode ? llir_tls_ev_get_keep_alive() : ((llir_curr_req->valid && llir_cbuf.keep_alive && llir_ka_iter < 63) ? 1 : 0);\n");
             srv_body.push_str("        llir_tls_set_keep_alive(llir_keep);\n");
             srv_body.push_str("        llir_tls_set_req(llir_curr_req, llir_req_sock);\n");
             srv_body.push_str("        int llir_handled = 0;\n");
+            srv_body.push_str(&format!("        if (0) goto {};\n", done_lbl));
 
             let mut sorted_srv_locals: Vec<String> = srv_locals.keys().cloned().collect();
             sorted_srv_locals.sort();
@@ -1808,7 +2772,6 @@ impl Compiler {
                 }
             }
 
-            let done_lbl = format!("llir_req_done_{}", sw.id);
             srv_body.push_str("        if (llir_curr_req->valid) {\n");
             let mut srv_thread_idx = 0usize;
             let mut srv_cb_idx = 0usize;
@@ -1816,22 +2779,29 @@ impl Compiler {
             {
                 let mut ctx = LoweringCtx {
                     fn_sigs: &fn_sigs,
+                    structs: &structs,
+                    promoted_globals: &promoted_globals,
+                    promoted_struct_globals: &promoted_struct_globals,
                     scope: &mut srv_scope,
                     thread_idx: &mut srv_thread_idx,
                     ui_cb_idx: &mut srv_cb_idx,
                     serve_idx: &mut srv_nested_idx,
                     loop_idx: &mut global_loop_idx,
                     loop_depth: 0,
+                    loop_arena_active: false,
+                    enclosing_body: None,
                     standalone,
                     allow_scratch_reset: true,
                     in_main: false,
                     has_curr_req: true,
+                    workers_started: true,
                     serve_done_label: Some(done_lbl.clone()),
+                    in_route: false,
                     fn_ret_type: Some(ValType::Void),
+                    fast_path_fn_bodies: None,
+                    serve_fast_ids: &empty_fast_ids,
                 };
-                for item in &sw.body {
-                    srv_body.push_str(&Self::lower_stmt(item, &mut ctx, 12, 0)?);
-                }
+                Self::lower_serve_body_with_route_trie(&sw.body, &mut ctx, 12, &mut srv_body)?;
             }
             srv_body.push_str("        } else {\n");
             srv_body.push_str("            llir_tls_set_keep_alive(0);\n");
@@ -1843,26 +2813,125 @@ impl Compiler {
             srv_body.push_str("        if (!llir_handled && llir_tls_get_sock() >= 0) {\n");
             srv_body.push_str("            llir_sock_resp(llir_tls_get_sock(), 404, \"application/json\", \"{\\\"error\\\":\\\"not found\\\"}\");\n");
             srv_body.push_str("        }\n");
-            srv_body.push_str("        llir_req_arena_leave();\n");
-            srv_body.push_str("        llir_scratch_reset();\n");
-            srv_body.push_str("        if (llir_ev_mode) { llir_tls_set_req(NULL, -1); return; }\n");
+            srv_body.push_str(
+                "        if (!llir_ev_mode) { llir_req_arena_leave(); llir_scratch_reset(); }\n",
+            );
+            srv_body
+                .push_str("        if (llir_ev_mode) { llir_tls_set_req(NULL, -1); return; }\n");
             srv_body.push_str("        if (!llir_keep || llir_tls_get_sock() < 0) break;\n");
             srv_body.push_str("    }\n");
             srv_body.push_str("    llir_tls_set_keep_alive(0);\n");
-            srv_body.push_str("    if (llir_tls_get_sock() >= 0) llir_sock_close(llir_tls_get_sock());\n");
+            srv_body.push_str(
+                "    if (llir_tls_get_sock() >= 0) llir_sock_close(llir_tls_get_sock());\n",
+            );
             srv_body.push_str("    llir_tls_set_req(NULL, -1);\n");
 
             top_level.push_str(&format!(
                 "static void llir_serve_worker_{}(int llir_req_sock) {{\n{}}}\n\n",
                 sw.id, srv_body
             ));
+            if !sw.is_tls {
+                match classify_serve_fast_path(&sw.body, &fn_bodies) {
+                    FastPathKind::None => {}
+                    FastPathKind::AllInline => {
+                        serve_fast_ids.insert(sw.id);
+                        top_level.push_str(&format!(
+                            "static int llir_serve_fast_{}(int llir_req_sock) {{\n    llir_serve_worker_{}(llir_req_sock);\n    return 1;\n}}\n\n",
+                            sw.id, sw.id
+                        ));
+                    }
+                    FastPathKind::Selective => {
+                        serve_fast_ids.insert(sw.id);
+                        let fast_done_lbl = format!("llir_fast_done_{}", sw.id);
+                        let mut fast_scope = main_scope.clone();
+                        let mut fast_body = String::new();
+                        fast_body.push_str("    int llir_v_last = -1;\n");
+                        fast_body.push_str("    int llir_v_client = llir_req_sock;\n");
+                        fast_body.push_str(
+                            "    LlirHttpRequest* llir_curr_req = llir_tls_ev_get_req();\n",
+                        );
+                        fast_body.push_str("    (void)llir_v_last; (void)llir_v_client;\n");
+                        fast_body.push_str("    if (!llir_curr_req) return 0;\n");
+                        fast_body.push_str("    int llir_keep = llir_tls_ev_get_keep_alive();\n");
+                        fast_body.push_str("    llir_tls_set_keep_alive(llir_keep);\n");
+                        fast_body.push_str("    llir_tls_set_req(llir_curr_req, llir_req_sock);\n");
+                        fast_body.push_str("    int llir_handled = 0;\n");
+                        fast_body.push_str(&format!("    if (0) goto {};\n", fast_done_lbl));
+                        for vname in &sorted_srv_locals {
+                            if vname != "last"
+                                && vname != "client"
+                                && !main_locals.contains_key(vname)
+                            {
+                                fast_body.push_str(&Self::emit_local_decl(
+                                    vname,
+                                    srv_locals[vname],
+                                    4,
+                                ));
+                            }
+                        }
+                        fast_body.push_str("    if (llir_curr_req->valid) {\n");
+                        let mut f_thread_idx = 0usize;
+                        let mut f_cb_idx = 0usize;
+                        let mut f_nested_idx = sw.id;
+                        {
+                            let mut fctx = LoweringCtx {
+                                fn_sigs: &fn_sigs,
+                                structs: &structs,
+                                promoted_globals: &promoted_globals,
+                                promoted_struct_globals: &promoted_struct_globals,
+                                scope: &mut fast_scope,
+                                thread_idx: &mut f_thread_idx,
+                                ui_cb_idx: &mut f_cb_idx,
+                                serve_idx: &mut f_nested_idx,
+                                loop_idx: &mut global_loop_idx,
+                                loop_depth: 0,
+                                loop_arena_active: false,
+                                enclosing_body: None,
+                                standalone,
+                                allow_scratch_reset: true,
+                                in_main: false,
+                                has_curr_req: true,
+                                workers_started: true,
+                                serve_done_label: Some(fast_done_lbl.clone()),
+                                in_route: false,
+                                fn_ret_type: Some(ValType::Void),
+                                fast_path_fn_bodies: Some(&fn_bodies),
+                                serve_fast_ids: &empty_fast_ids,
+                            };
+                            Self::lower_serve_body_with_route_trie(
+                                &sw.body,
+                                &mut fctx,
+                                8,
+                                &mut fast_body,
+                            )?;
+                        }
+                        fast_body.push_str("    } else {\n");
+                        fast_body.push_str("        llir_tls_set_keep_alive(0);\n");
+                        fast_body.push_str("        llir_sock_resp(llir_req_sock, 400, \"text/plain\", \"Bad Request\");\n");
+                        fast_body.push_str("        llir_handled = 1;\n");
+                        fast_body.push_str("        llir_keep = 0;\n");
+                        fast_body.push_str("    }\n");
+                        fast_body.push_str(&format!("    {}:;\n", fast_done_lbl));
+                        fast_body
+                            .push_str("    if (!llir_handled && llir_tls_get_sock() >= 0) {\n");
+                        fast_body.push_str("        llir_sock_resp(llir_tls_get_sock(), 404, \"application/json\", \"{\\\"error\\\":\\\"not found\\\"}\");\n");
+                        fast_body.push_str("    }\n");
+                        fast_body.push_str("    llir_tls_set_req(NULL, -1);\n");
+                        fast_body.push_str("    return 1;\n");
+                        top_level.push_str(&format!(
+                            "static int llir_serve_fast_{}(int llir_req_sock) {{\n{}}}\n\n",
+                            sw.id, fast_body
+                        ));
+                    }
+                }
+            }
         }
 
         out.push_str(&top_level);
 
         // 4. Emit main()
         out.push_str("int main(int argc, char** argv) {\n");
-        out.push_str("    (void)argc; (void)argv;\n");
+        out.push_str("    llir_args_set(argc, argv);\n");
         if let Some(ref root) = caps.fs_root {
             let escaped = escape_c_string(root)?;
             out.push_str(&format!("    llir_fs_set_root({});\n", escaped));
@@ -1891,18 +2960,27 @@ impl Compiler {
         {
             let mut ctx = LoweringCtx {
                 fn_sigs: &fn_sigs,
+                structs: &structs,
+                promoted_globals: &promoted_globals,
+                promoted_struct_globals: &promoted_struct_globals,
                 scope: &mut main_scope,
                 thread_idx: &mut current_thread_idx,
                 ui_cb_idx: &mut current_ui_cb_idx,
                 serve_idx: &mut current_serve_idx,
                 loop_idx: &mut current_loop_idx,
                 loop_depth: 0,
+                loop_arena_active: false,
+                enclosing_body: Some(&program.exprs),
                 standalone,
                 allow_scratch_reset: !has_threads,
                 in_main: true,
                 has_curr_req: true,
+                workers_started: false,
                 serve_done_label: None,
+                in_route: false,
                 fn_ret_type: None,
+                fast_path_fn_bodies: None,
+                serve_fast_ids: &serve_fast_ids,
             };
             for (stmt_idx, expr) in program.exprs.iter().enumerate() {
                 if let Expr::List(list) = expr {
@@ -1911,11 +2989,9 @@ impl Compiler {
                     }
                 }
                 let sp = spans.and_then(|s| s.get(stmt_idx)).map(|n| n.span());
-                out.push_str(
-                    &Self::lower_stmt(expr, &mut ctx, 4, 0).map_err(|e| {
-                        attach_error_loc(e, sp, &format!("statement #{}", stmt_idx + 1))
-                    })?,
-                );
+                out.push_str(&Self::lower_stmt(expr, &mut ctx, 4, 0).map_err(|e| {
+                    attach_error_loc(e, sp, &format!("statement #{}", stmt_idx + 1))
+                })?);
             }
         }
 
@@ -1932,14 +3008,22 @@ impl Compiler {
             ValType::Flt => format!("{}double {} = 0.0;\n", pad, cname),
             ValType::Str => format!(
                 "{}const char* {} = \"\";\n{}char* {} = NULL;\n",
-                pad, cname, pad, c_own_name(name)
+                pad,
+                cname,
+                pad,
+                c_own_name(name)
             ),
             ValType::Arr => format!("{}LlirArr* {} = NULL;\n", pad, cname),
             ValType::Vec => format!("{}LlirVec* {} = NULL;\n", pad, cname),
             ValType::DynVec => format!("{}LlirDynVec* {} = NULL;\n", pad, cname),
             ValType::Map => format!("{}LlirMap* {} = NULL;\n", pad, cname),
             ValType::DynMap => format!("{}LlirDynMap* {} = NULL;\n", pad, cname),
+            ValType::Struct(_) => format!("{}LlirDynMap* {} = NULL;\n", pad, cname),
             ValType::Dyn => format!(
+                "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                pad, cname
+            ),
+            ValType::Result => format!(
                 "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
                 pad, cname
             ),
@@ -1954,19 +3038,144 @@ impl Compiler {
             ValType::Flt => format!("static double {} = 0.0;\n", cname),
             ValType::Str => format!(
                 "static const char* {} = \"\";\nstatic char* {} = NULL;\n",
-                cname, c_own_name(name)
+                cname,
+                c_own_name(name)
             ),
             ValType::Arr => format!("static LlirArr* {} = NULL;\n", cname),
             ValType::Vec => format!("static LlirVec* {} = NULL;\n", cname),
             ValType::DynVec => format!("static LlirDynVec* {} = NULL;\n", cname),
             ValType::Map => format!("static LlirMap* {} = NULL;\n", cname),
             ValType::DynMap => format!("static LlirDynMap* {} = NULL;\n", cname),
+            ValType::Struct(_) => format!("static LlirDynMap* {} = NULL;\n", cname),
             ValType::Dyn => format!(
+                "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                cname
+            ),
+            ValType::Result => format!(
                 "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
                 cname
             ),
             ValType::Void => String::new(),
         }
+    }
+
+    fn emit_promoted_struct_freezes(ctx: &LoweringCtx, indent: usize) -> String {
+        if ctx.promoted_struct_globals.is_empty() {
+            String::new()
+        } else {
+            format!("{}llir_freeze_promoted_structs();\n", " ".repeat(indent))
+        }
+    }
+
+    fn validate_worker_launch_context(
+        expr: &Expr,
+        in_fn: bool,
+        in_loop: bool,
+        in_worker: bool,
+        depth: usize,
+    ) -> Result<(), CodegenError> {
+        if depth > MAX_CODEGEN_DEPTH {
+            return Err(CodegenError::CompileError(
+                "Maximum nesting depth exceeded".to_string(),
+            ));
+        }
+        let Expr::List(list) = expr else {
+            return Ok(());
+        };
+        if list.is_empty() || list[0] == Expr::Atom(Opcode::Fn) {
+            return Ok(());
+        }
+        let is_thread = list[0] == Expr::Atom(Opcode::Thread);
+        let is_serve = matches!(&list[0], Expr::Atom(Opcode::Serve | Opcode::ServeTLS));
+        if is_thread || is_serve {
+            if in_fn || in_loop || in_worker {
+                return Err(CodegenError::CompileError(
+                    "Thread, Serve, and ServeTLS cannot be started inside Fn bodies, loops, or worker bodies"
+                        .to_string(),
+                ));
+            }
+            for item in &list[1..] {
+                Self::validate_worker_launch_context(item, false, false, true, depth + 1)?;
+            }
+            return Ok(());
+        }
+        let callback_body_start = match &list[0] {
+            Expr::Atom(Opcode::UIButton) if list.len() > 6 => Some(6),
+            Expr::Atom(Opcode::UICheck) if list.len() > 8 => Some(8),
+            Expr::Atom(Opcode::UIList) if list.len() > 6 => Some(6),
+            _ => None,
+        };
+        if let Some(callback_start) = callback_body_start {
+            for (index, item) in list.iter().enumerate().skip(1) {
+                Self::validate_worker_launch_context(
+                    item,
+                    in_fn || index >= callback_start,
+                    in_loop,
+                    in_worker,
+                    depth + 1,
+                )?;
+            }
+            return Ok(());
+        }
+        if list.first() == Some(&Expr::Atom(Opcode::Each)) {
+            for (index, item) in list.iter().enumerate().skip(1) {
+                Self::validate_worker_launch_context(
+                    item,
+                    in_fn,
+                    in_loop || index >= 3,
+                    in_worker,
+                    depth + 1,
+                )?;
+            }
+            return Ok(());
+        }
+        let is_loop = matches!(
+            list.first(),
+            Some(Expr::Atom(Opcode::While | Opcode::For | Opcode::Loop))
+        );
+        if is_loop {
+            for item in list.iter().skip(1) {
+                Self::validate_worker_launch_context(item, in_fn, true, in_worker, depth + 1)?;
+            }
+            return Ok(());
+        }
+        for item in list {
+            Self::validate_worker_launch_context(item, in_fn, in_loop, in_worker, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_try_struct_shadowing(
+        expr: &Expr,
+        promoted_struct_globals: &HashSet<String>,
+        depth: usize,
+    ) -> Result<(), CodegenError> {
+        if depth > MAX_CODEGEN_DEPTH {
+            return Err(CodegenError::CompileError(
+                "Maximum nesting depth exceeded".to_string(),
+            ));
+        }
+        let Expr::List(list) = expr else {
+            return Ok(());
+        };
+        if list.first() == Some(&Expr::Atom(Opcode::Try)) {
+            for arm in list.iter().skip(2) {
+                if let Expr::List(parts) = arm {
+                    if let Some(Expr::Ident(name)) = parts.get(1) {
+                        if promoted_struct_globals.contains(name) {
+                            return Err(CodegenError::CompileError(format!(
+                                "Try binding '{}' cannot shadow a promoted global Struct",
+                                name
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        for item in list {
+            Self::validate_try_struct_shadowing(item, promoted_struct_globals, depth + 1)?;
+        }
+        Ok(())
     }
 
     fn collect_threads(
@@ -2027,7 +3236,9 @@ impl Compiler {
                     Expr::Atom(Opcode::ConstStr(_)) => true,
                     Expr::List(inner) => matches!(
                         inner.first(),
-                        Some(Expr::Atom(Opcode::Cat | Opcode::Env | Opcode::Trim | Opcode::Str))
+                        Some(Expr::Atom(
+                            Opcode::Cat | Opcode::Env | Opcode::Trim | Opcode::Str
+                        ))
                     ),
                     _ => false,
                 };
@@ -2045,7 +3256,8 @@ impl Compiler {
                     (true, true) => {
                         if list.len() < 6 {
                             return Err(CodegenError::CompileError(
-                                "ServeTLS with IP expects (ServeTLS ip port cert key routes...)".to_string(),
+                                "ServeTLS with IP expects (ServeTLS ip port cert key routes...)"
+                                    .to_string(),
                             ));
                         }
                         5
@@ -2100,7 +3312,8 @@ impl Compiler {
                 Expr::Atom(Opcode::UICheck) => {
                     if list.len() < 8 {
                         return Err(CodegenError::CompileError(
-                            "UICheck expects (UICheck var label checked x y w h [on_toggle...])".to_string(),
+                            "UICheck expects (UICheck var label checked x y w h [on_toggle...])"
+                                .to_string(),
                         ));
                     }
                     if list.len() > 8 {
@@ -2143,6 +3356,7 @@ impl Compiler {
         expr: &Expr,
         fn_sigs: &HashMap<String, FnSig>,
         scope: &HashMap<String, ValType>,
+        structs: &HashMap<String, StructInfo>,
         depth: usize,
     ) -> Result<ValType, CodegenError> {
         if depth > MAX_CODEGEN_DEPTH {
@@ -2179,6 +3393,9 @@ impl Compiler {
                         | Opcode::ReqBody
                         | Opcode::ReqQuery
                         | Opcode::ReqHeader
+                        | Opcode::ReqId
+                        | Opcode::HttpHeader
+                        | Opcode::ArgGet
                         | Opcode::Param
                         | Opcode::SubStr
                         | Opcode::Trim
@@ -2188,6 +3405,9 @@ impl Compiler {
                         | Opcode::UrlEnc
                         | Opcode::Join
                         | Opcode::TFmt
+                        | Opcode::UUID
+                        | Opcode::B64Enc
+                        | Opcode::B64Dec
                         | Opcode::Env
                         | Opcode::Sh
                         | Opcode::Err
@@ -2202,7 +3422,13 @@ impl Compiler {
 
                     Expr::Atom(Opcode::MGet) => {
                         if list.len() >= 2 {
-                            let mty = Self::infer_expr_type(&list[1], fn_sigs, scope, depth + 1)?;
+                            let mty = Self::infer_expr_type(
+                                &list[1],
+                                fn_sigs,
+                                scope,
+                                structs,
+                                depth + 1,
+                            )?;
                             match mty {
                                 ValType::DynMap | ValType::Dyn => Ok(ValType::Dyn),
                                 _ => Ok(ValType::Str),
@@ -2213,6 +3439,10 @@ impl Compiler {
                     }
 
                     Expr::Atom(Opcode::JDec | Opcode::JPath) => Ok(ValType::Dyn),
+                    Expr::Atom(Opcode::Ok | Opcode::Fail) => Ok(ValType::Result),
+                    Expr::Atom(Opcode::IsOk) => Ok(ValType::Int),
+                    Expr::Atom(Opcode::ResultValue) => Ok(ValType::Dyn),
+                    Expr::Atom(Opcode::ResultError) => Ok(ValType::Str),
                     Expr::Atom(
                         Opcode::VecLit
                         | Opcode::Split
@@ -2225,14 +3455,84 @@ impl Compiler {
                         | Opcode::GPUMul
                         | Opcode::GPUMatMul
                         | Opcode::GPUKernel,
-                    ) => {
-                        Ok(ValType::DynVec)
-                    }
+                    ) => Ok(ValType::DynVec),
                     Expr::Atom(Opcode::MapLit) => Ok(ValType::DynMap),
+                    Expr::Atom(Opcode::New) => {
+                        if list.len() < 2 {
+                            return Err(CodegenError::CompileError(
+                                "New requires a Struct name".to_string(),
+                            ));
+                        }
+                        let name = match &list[1] {
+                            Expr::Ident(name) => name,
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "New requires a Struct identifier".to_string(),
+                                ))
+                            }
+                        };
+                        let info = structs.get(name).ok_or_else(|| {
+                            CodegenError::CompileError(format!("Unknown Struct '{}'", name))
+                        })?;
+                        if list.len() != info.fields.len() + 2 {
+                            return Err(CodegenError::CompileError(format!(
+                                "New {} expects {} fields",
+                                name,
+                                info.fields.len()
+                            )));
+                        }
+                        for (arg, field) in list[2..].iter().zip(&info.fields) {
+                            let got =
+                                Self::infer_expr_type(arg, fn_sigs, scope, structs, depth + 1)?;
+                            if got != field.ty && !(field.ty == ValType::Flt && got == ValType::Int)
+                            {
+                                return Err(CodegenError::CompileError(format!(
+                                    "New {} field '{}' expects {:?}, got {:?}",
+                                    name, field.name, field.ty, got
+                                )));
+                            }
+                        }
+                        Ok(ValType::Struct(info.id))
+                    }
+                    Expr::Atom(Opcode::Field) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "Field expects (Field record name)".to_string(),
+                            ));
+                        }
+                        let rty =
+                            Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)?;
+                        let (sid, field_name) = match (rty, &list[2]) {
+                            (ValType::Struct(sid), Expr::Ident(name)) => (sid, name),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "Field requires a typed Struct and field identifier"
+                                        .to_string(),
+                                ))
+                            }
+                        };
+                        structs
+                            .values()
+                            .find(|s| s.id == sid)
+                            .and_then(|s| s.fields.iter().find(|f| f.name == *field_name))
+                            .map(|f| f.ty)
+                            .ok_or_else(|| {
+                                CodegenError::CompileError(format!(
+                                    "Unknown field '{}'",
+                                    field_name
+                                ))
+                            })
+                    }
 
                     Expr::Atom(Opcode::VGet) => {
                         if list.len() >= 2 {
-                            let vty = Self::infer_expr_type(&list[1], fn_sigs, scope, depth + 1)?;
+                            let vty = Self::infer_expr_type(
+                                &list[1],
+                                fn_sigs,
+                                scope,
+                                structs,
+                                depth + 1,
+                            )?;
                             match vty {
                                 ValType::DynVec | ValType::Dyn => Ok(ValType::Dyn),
                                 _ => Ok(ValType::Int),
@@ -2253,12 +3553,12 @@ impl Compiler {
 
                     Expr::Atom(Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div) => {
                         let t1 = if list.len() > 1 {
-                            Self::infer_expr_type(&list[1], fn_sigs, scope, depth + 1)?
+                            Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)?
                         } else {
                             ValType::Int
                         };
                         let t2 = if list.len() > 2 {
-                            Self::infer_expr_type(&list[2], fn_sigs, scope, depth + 1)?
+                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?
                         } else {
                             ValType::Int
                         };
@@ -2270,8 +3570,10 @@ impl Compiler {
                     }
 
                     Expr::Atom(Opcode::If) if list.len() == 4 => {
-                        let t1 = Self::infer_expr_type(&list[2], fn_sigs, scope, depth + 1)?;
-                        let t2 = Self::infer_expr_type(&list[3], fn_sigs, scope, depth + 1)?;
+                        let t1 =
+                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
+                        let t2 =
+                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
                         Ok(merge_val_types(Some(t1), t2))
                     }
 
@@ -2312,6 +3614,7 @@ impl Compiler {
                         | Opcode::Get
                         | Opcode::Len
                         | Opcode::EqS
+                        | Opcode::EqSCT
                         | Opcode::Has
                         | Opcode::Starts
                         | Opcode::Ends
@@ -2324,13 +3627,16 @@ impl Compiler {
                         | Opcode::Mkdir
                         | Opcode::WSConnect
                         | Opcode::WSSend
+                        | Opcode::WSPoll
+                        | Opcode::WSEof
                         | Opcode::RxMatch
                         | Opcode::GPUAvailable
                         | Opcode::TParse
                         | Opcode::HttpStatus
                         | Opcode::SQLExec
                         | Opcode::SQLId
-                        | Opcode::UIChecked,
+                        | Opcode::UIChecked
+                        | Opcode::ArgCount,
                     ) => Ok(ValType::Int),
 
                     _ => Err(CodegenError::CompileError(
@@ -2385,6 +3691,7 @@ impl Compiler {
     fn collect_locals(
         expr: &Expr,
         fn_sigs: &HashMap<String, FnSig>,
+        structs: &HashMap<String, StructInfo>,
         scope: &mut HashMap<String, ValType>,
         locals: &mut HashMap<String, ValType>,
         depth: usize,
@@ -2399,6 +3706,7 @@ impl Compiler {
                 return Ok(());
             }
             match &list[0] {
+                Expr::Atom(Opcode::Try) => return Ok(()),
                 Expr::Atom(Opcode::Set) => {
                     if list.len() != 3 {
                         return Err(CodegenError::CompileError(
@@ -2416,7 +3724,8 @@ impl Compiler {
                             ))
                         }
                     };
-                    let val_ty = Self::infer_expr_type(&list[2], fn_sigs, scope, depth + 1)?;
+                    let val_ty =
+                        Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
                     Self::declare_var(var_name, val_ty, scope, locals)?;
                 }
                 Expr::Atom(Opcode::Arr) => {
@@ -2468,7 +3777,8 @@ impl Compiler {
                 Expr::Atom(Opcode::Push) if list.len() == 3 => {
                     if let Expr::Ident(vname) = &list[1] {
                         validate_ident(vname)?;
-                        let ety = Self::infer_expr_type(&list[2], fn_sigs, scope, depth + 1)?;
+                        let ety =
+                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
                         if ety != ValType::Int && scope.get(vname) == Some(&ValType::Vec) {
                             scope.insert(vname.clone(), ValType::DynVec);
                             if locals.contains_key(vname) {
@@ -2480,7 +3790,8 @@ impl Compiler {
                 Expr::Atom(Opcode::VSet) if list.len() == 4 => {
                     if let Expr::Ident(vname) = &list[1] {
                         validate_ident(vname)?;
-                        let ety = Self::infer_expr_type(&list[3], fn_sigs, scope, depth + 1)?;
+                        let ety =
+                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
                         if ety != ValType::Int && scope.get(vname) == Some(&ValType::Vec) {
                             scope.insert(vname.clone(), ValType::DynVec);
                             if locals.contains_key(vname) {
@@ -2519,7 +3830,8 @@ impl Compiler {
                 Expr::Atom(Opcode::MSet) if list.len() == 4 => {
                     if let Expr::Ident(mname) = &list[1] {
                         validate_ident(mname)?;
-                        let vty = Self::infer_expr_type(&list[3], fn_sigs, scope, depth + 1)?;
+                        let vty =
+                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
                         if vty != ValType::Str && scope.get(mname) == Some(&ValType::Map) {
                             scope.insert(mname.clone(), ValType::DynMap);
                             if locals.contains_key(mname) {
@@ -2612,7 +3924,7 @@ impl Compiler {
                             ))
                         }
                     };
-                    let cty = Self::infer_expr_type(&list[2], fn_sigs, scope, depth + 1)?;
+                    let cty = Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
                     let elem_ty = match cty {
                         ValType::Vec => ValType::Int,
                         ValType::Map | ValType::DynMap => ValType::Str,
@@ -2625,7 +3937,7 @@ impl Compiler {
                     };
                     Self::declare_var(var_name, elem_ty, scope, locals)?;
                     for item in &list[3..] {
-                        Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 Expr::Atom(Opcode::Thread | Opcode::UIButton) => {
@@ -2633,12 +3945,12 @@ impl Compiler {
                 }
                 Expr::Atom(Opcode::If) => {
                     for item in &list[2..] {
-                        Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 Expr::Atom(Opcode::While) => {
                     for item in &list[2..] {
-                        Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 Expr::Atom(Opcode::For) => {
@@ -2660,22 +3972,20 @@ impl Compiler {
                     };
                     Self::declare_var(var_name, ValType::Int, scope, locals)?;
                     for item in &list[4..] {
-                        Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 Expr::Atom(Opcode::Loop | Opcode::Do) => {
                     for item in &list[1..] {
-                        Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 Expr::Atom(Opcode::Serve | Opcode::ServeTLS | Opcode::Route) => {
                     // Concurrent Serve workers & Routes manage isolated request/route scopes
                 }
-                Expr::Atom(Opcode::Win) => {
-                    if list.len() > 4 {
-                        for item in &list[4..] {
-                            Self::collect_locals(item, fn_sigs, scope, locals, depth + 1)?;
-                        }
+                Expr::Atom(Opcode::Win) if list.len() > 4 => {
+                    for item in &list[4..] {
+                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
                     }
                 }
                 _ => {}
@@ -2738,7 +4048,8 @@ impl Compiler {
                         }
                         let lhs = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let rhs = Self::lower_expr(&list[2], ctx, depth + 1)?;
-                        if *op != Opcode::Mod && (lhs.ty == ValType::Flt || rhs.ty == ValType::Flt)
+                        if *op != Opcode::Mod
+                            && (lhs.ty == ValType::Flt || rhs.ty == ValType::Flt)
                             && (lhs.ty.is_numeric() || lhs.ty == ValType::Dyn)
                             && (rhs.ty.is_numeric() || rhs.ty == ValType::Dyn)
                         {
@@ -2758,7 +4069,9 @@ impl Compiler {
                                 Opcode::Add => format!("(({}) + ({}))", lc, rc),
                                 Opcode::Sub => format!("(({}) - ({}))", lc, rc),
                                 Opcode::Mul => format!("(({}) * ({}))", lc, rc),
-                                Opcode::Div => format!("(({}) != 0.0 ? (({}) / ({})) : 0.0)", rc, lc, rc),
+                                Opcode::Div => {
+                                    format!("(({}) != 0.0 ? (({}) / ({})) : 0.0)", rc, lc, rc)
+                                }
                                 _ => unreachable!(),
                             };
                             return Ok(LoweredExpr {
@@ -2768,7 +4081,8 @@ impl Compiler {
                         }
                         if lhs.ty != ValType::Int || rhs.ty != ValType::Int {
                             return Err(CodegenError::CompileError(
-                                "Arithmetic operators require numeric (Int/Flt) operands".to_string(),
+                                "Arithmetic operators require numeric (Int/Flt) operands"
+                                    .to_string(),
                             ));
                         }
                         let helper = match op {
@@ -2992,36 +4306,34 @@ impl Compiler {
                                 "Cat expects at least 2 operands".to_string(),
                             ));
                         }
-                        let mut acc = Self::lower_expr(&list[1], ctx, depth + 1)?;
-                        if acc.ty != ValType::Str {
-                            if acc.ty == ValType::Dyn {
-                                acc = LoweredExpr {
-                                    code: format!("llir_val_to_str({})", acc.code),
-                                    ty: ValType::Str,
-                                };
-                            } else {
-                                return Err(CodegenError::CompileError(
-                                    "Cat requires Str operands".to_string(),
-                                ));
+                        let mut parts = Vec::with_capacity(list.len() - 1);
+                        for item in &list[1..] {
+                            let part = Self::lower_expr(item, ctx, depth + 1)?;
+                            match part.ty {
+                                ValType::Str => parts.push(part.code),
+                                ValType::Dyn => {
+                                    parts.push(format!("llir_val_to_str({})", part.code))
+                                }
+                                _ => {
+                                    return Err(CodegenError::CompileError(
+                                        "Cat requires Str operands".to_string(),
+                                    ))
+                                }
                             }
                         }
-                        for item in &list[2..] {
-                            let rhs = Self::lower_expr(item, ctx, depth + 1)?;
-                            let rcode = if rhs.ty == ValType::Str {
-                                rhs.code
-                            } else if rhs.ty == ValType::Dyn {
-                                format!("llir_val_to_str({})", rhs.code)
-                            } else {
-                                return Err(CodegenError::CompileError(
-                                    "Cat requires Str operands".to_string(),
-                                ));
-                            };
-                            acc = LoweredExpr {
-                                code: format!("llir_str_concat({}, {})", acc.code, rcode),
-                                ty: ValType::Str,
-                            };
-                        }
-                        Ok(acc)
+                        let code = if parts.len() == 2 {
+                            format!("llir_str_concat({}, {})", parts[0], parts[1])
+                        } else {
+                            format!(
+                                "llir_str_concat_many({}, (const char*[]){{ {} }})",
+                                parts.len(),
+                                parts.join(", ")
+                            )
+                        };
+                        Ok(LoweredExpr {
+                            code,
+                            ty: ValType::Str,
+                        })
                     }
                     Expr::Atom(Opcode::Len) => {
                         if list.len() != 2 {
@@ -3034,17 +4346,17 @@ impl Compiler {
                             ValType::Str => format!("(int)llir_str_len({})", s.code),
                             ValType::Vec => format!("(int)llir_vec_len({})", s.code),
                             ValType::DynVec => format!("(int)llir_dynvec_len({})", s.code),
-                            ValType::Dyn => format!(
-                                "({0}.tag == LLIR_VAL_STR ? (int)llir_str_len({0}.s) : llir_val_to_int({0}))",
-                                s.code
-                            ),
+                            ValType::Dyn => format!("llir_val_len({})", s.code),
                             _ => {
                                 return Err(CodegenError::CompileError(
                                     "Len requires a Str, Vec, or Dyn operand".to_string(),
                                 ))
                             }
                         };
-                        Ok(LoweredExpr { code, ty: ValType::Int })
+                        Ok(LoweredExpr {
+                            code,
+                            ty: ValType::Int,
+                        })
                     }
                     Expr::Atom(Opcode::EqS) => {
                         if list.len() != 3 {
@@ -3074,6 +4386,24 @@ impl Compiler {
                         };
                         Ok(LoweredExpr {
                             code: format!("llir_str_eq({}, {})", ac, bc),
+                            ty: ValType::Int,
+                        })
+                    }
+                    Expr::Atom(Opcode::EqSCT) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "EqSCT expects (EqSCT str1 str2)".to_string(),
+                            ));
+                        }
+                        let a = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let b = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if a.ty != ValType::Str || b.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "EqSCT requires Str operands".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_str_eq_ct({}, {})", a.code, b.code),
                             ty: ValType::Int,
                         })
                     }
@@ -3110,12 +4440,14 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::IntCast) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("Int expects (Int expr)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Int expects (Int expr)".to_string(),
+                            ));
                         }
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let code = match v.ty {
                             ValType::Int => v.code,
-                            ValType::Flt => format!("(int)({})", v.code),
+                            ValType::Flt => format!("llir_flt_to_int({})", v.code),
                             ValType::Str => format!("llir_str_to_int({})", v.code),
                             ValType::Dyn => format!("llir_val_to_int({})", v.code),
                             _ => {
@@ -3124,11 +4456,16 @@ impl Compiler {
                                 ))
                             }
                         };
-                        Ok(LoweredExpr { code, ty: ValType::Int })
+                        Ok(LoweredExpr {
+                            code,
+                            ty: ValType::Int,
+                        })
                     }
                     Expr::Atom(Opcode::FltCast) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("Flt expects (Flt expr)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Flt expects (Flt expr)".to_string(),
+                            ));
                         }
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let code = match v.ty {
@@ -3142,7 +4479,10 @@ impl Compiler {
                                 ))
                             }
                         };
-                        Ok(LoweredExpr { code, ty: ValType::Flt })
+                        Ok(LoweredExpr {
+                            code,
+                            ty: ValType::Flt,
+                        })
                     }
                     Expr::Atom(Opcode::Round) => {
                         if list.len() != 2 && list.len() != 3 {
@@ -3193,12 +4533,16 @@ impl Compiler {
                             expr_to_str_code(&s)?
                         };
                         if st.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("Sub start must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Sub start must be Int".to_string(),
+                            ));
                         }
                         let lc = if list.len() == 4 {
                             let l = Self::lower_expr(&list[3], ctx, depth + 1)?;
                             if l.ty != ValType::Int {
-                                return Err(CodegenError::CompileError("Sub len must be Int".to_string()));
+                                return Err(CodegenError::CompileError(
+                                    "Sub len must be Int".to_string(),
+                                ));
                             }
                             l.code
                         } else {
@@ -3218,7 +4562,9 @@ impl Compiler {
                         let s = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let n = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if s.ty != ValType::Str || n.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Idx requires Str operands".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Idx requires Str operands".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_str_idx({}, {})", s.code, n.code),
@@ -3248,7 +4594,9 @@ impl Compiler {
                             ty: ValType::Int,
                         })
                     }
-                    Expr::Atom(op @ (Opcode::Trim | Opcode::Lower | Opcode::Upper | Opcode::UrlEnc)) => {
+                    Expr::Atom(
+                        op @ (Opcode::Trim | Opcode::Lower | Opcode::Upper | Opcode::UrlEnc),
+                    ) => {
                         if list.len() != 2 {
                             return Err(CodegenError::CompileError(format!(
                                 "{:?} expects 1 Str operand",
@@ -3283,7 +4631,9 @@ impl Compiler {
                         let o = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let n = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         if s.ty != ValType::Str || o.ty != ValType::Str || n.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Rep requires Str operands".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Rep requires Str operands".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_str_replace({}, {}, {})", s.code, o.code, n.code),
@@ -3299,7 +4649,9 @@ impl Compiler {
                         let s = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let sep = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if s.ty != ValType::Str || sep.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Split requires Str operands".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Split requires Str operands".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_str_split({}, {})", s.code, sep.code),
@@ -3314,7 +4666,9 @@ impl Compiler {
                         }
                         let s = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if s.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Words requires Str operand".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Words requires Str operand".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_str_words({})", s.code),
@@ -3330,7 +4684,9 @@ impl Compiler {
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let sep = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if sep.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Join separator must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Join separator must be Str".to_string(),
+                            ));
                         }
                         let vc = match v.ty {
                             ValType::DynVec => v.code,
@@ -3351,6 +4707,11 @@ impl Compiler {
                         parts.push((list.len() - 1).to_string());
                         for item in &list[1..] {
                             let e = Self::lower_expr(item, ctx, depth + 1)?;
+                            if matches!(e.ty, ValType::Struct(_)) {
+                                return Err(CodegenError::CompileError(
+                                    "Struct values cannot be nested in Vec literals".to_string(),
+                                ));
+                            }
                             parts.push(expr_to_val_code(&e)?);
                         }
                         Ok(LoweredExpr {
@@ -3367,7 +4728,7 @@ impl Compiler {
                         let pairs = (list.len() - 1) / 2;
                         let mut args = Vec::with_capacity(1 + pairs * 2);
                         args.push(pairs.to_string());
-                        for chunk in list[1..].chunks_exact(2) {
+                        for chunk in list[1..].as_chunks::<2>().0 {
                             let k = Self::lower_expr(&chunk[0], ctx, depth + 1)?;
                             if k.ty != ValType::Str {
                                 return Err(CodegenError::CompileError(
@@ -3375,6 +4736,11 @@ impl Compiler {
                                 ));
                             }
                             let v = Self::lower_expr(&chunk[1], ctx, depth + 1)?;
+                            if matches!(v.ty, ValType::Struct(_)) {
+                                return Err(CodegenError::CompileError(
+                                    "Struct values cannot be nested in Map literals".to_string(),
+                                ));
+                            }
                             args.push(k.code);
                             args.push(expr_to_val_code(&v)?);
                         }
@@ -3445,6 +4811,124 @@ impl Compiler {
                             ty: ValType::Int,
                         })
                     }
+                    Expr::Atom(Opcode::New) => {
+                        if list.len() < 2 {
+                            return Err(CodegenError::CompileError(
+                                "New requires a Struct name".to_string(),
+                            ));
+                        }
+                        let name = match &list[1] {
+                            Expr::Ident(name) => name,
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "New requires a Struct identifier".to_string(),
+                                ))
+                            }
+                        };
+                        let info = ctx.structs.get(name).ok_or_else(|| {
+                            CodegenError::CompileError(format!("Unknown Struct '{}'", name))
+                        })?;
+                        if list.len() != info.fields.len() + 2 {
+                            return Err(CodegenError::CompileError(format!(
+                                "New {} expects {} fields",
+                                name,
+                                info.fields.len()
+                            )));
+                        }
+                        let mut values = Vec::with_capacity(info.fields.len());
+                        let mut tags = Vec::with_capacity(info.fields.len());
+                        for (arg, field) in list[2..].iter().zip(&info.fields) {
+                            let value = Self::lower_expr(arg, ctx, depth + 1)?;
+                            if value.ty != field.ty
+                                && !(field.ty == ValType::Flt && value.ty == ValType::Int)
+                            {
+                                return Err(CodegenError::CompileError(format!(
+                                    "New {} field '{}' expects {:?}, got {:?}",
+                                    name, field.name, field.ty, value.ty
+                                )));
+                            }
+                            let value = if field.ty == ValType::Flt && value.ty == ValType::Int {
+                                format!("llir_val_flt((double)({}))", value.code)
+                            } else {
+                                expr_to_val_code(&value)?
+                            };
+                            values.push(value);
+                            tags.push(match field.ty {
+                                ValType::Int => "LLIR_VAL_INT",
+                                ValType::Flt => "LLIR_VAL_FLT",
+                                ValType::Str => "LLIR_VAL_STR",
+                                _ => unreachable!(),
+                            });
+                        }
+                        Ok(LoweredExpr {
+                            code: format!(
+                                "llir_struct_new({}, {}, (LlirVal[]){{ {} }}, (int[]){{ {} }})",
+                                info.id,
+                                info.fields.len(),
+                                values.join(", "),
+                                tags.join(", ")
+                            ),
+                            ty: ValType::Struct(info.id),
+                        })
+                    }
+                    Expr::Atom(Opcode::Field) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "Field expects (Field record name)".to_string(),
+                            ));
+                        }
+                        let record = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let (type_id, info) = match record.ty {
+                            ValType::Struct(id) => (
+                                id,
+                                ctx.structs.values().find(|item| item.id == id).ok_or_else(
+                                    || {
+                                        CodegenError::CompileError(
+                                            "Unknown Struct type".to_string(),
+                                        )
+                                    },
+                                )?,
+                            ),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "Field requires a typed Struct".to_string(),
+                                ))
+                            }
+                        };
+                        let field_name = match &list[2] {
+                            Expr::Ident(field) => field,
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "Field name must be an identifier".to_string(),
+                                ))
+                            }
+                        };
+                        let (index, field) = info
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, field)| field.name == *field_name)
+                            .ok_or_else(|| {
+                                CodegenError::CompileError(format!(
+                                    "Unknown field '{}' on Struct '{}'",
+                                    field_name, info.name
+                                ))
+                            })?;
+                        let raw =
+                            format!("llir_struct_get({}, {}, {})", record.code, type_id, index);
+                        let (code, ty) = match field.ty {
+                            ValType::Int => {
+                                (format!("(int)llir_val_to_int({})", raw), ValType::Int)
+                            }
+                            ValType::Flt => (format!("llir_val_to_flt({})", raw), ValType::Flt),
+                            ValType::Str => (
+                                format!("llir_scratch_strdup(llir_val_to_str({}))", raw),
+                                ValType::Str,
+                            ),
+                            _ => unreachable!(),
+                        };
+                        Ok(LoweredExpr { code, ty })
+                    }
                     Expr::Atom(Opcode::MGet) => {
                         if list.len() != 3 {
                             return Err(CodegenError::CompileError(
@@ -3485,7 +4969,9 @@ impl Compiler {
                         let m = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let k = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if k.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("MHas key must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "MHas key must be Str".to_string(),
+                            ));
                         }
                         let code = match m.ty {
                             ValType::Map => format!("llir_map_has({}, {})", m.code, k.code),
@@ -3497,7 +4983,10 @@ impl Compiler {
                                 ))
                             }
                         };
-                        Ok(LoweredExpr { code, ty: ValType::Int })
+                        Ok(LoweredExpr {
+                            code,
+                            ty: ValType::Int,
+                        })
                     }
                     Expr::Atom(Opcode::MKeys) => {
                         if list.len() != 2 {
@@ -3537,7 +5026,10 @@ impl Compiler {
                         let code = match j.ty {
                             ValType::Str => format!("llir_json_get_safe({}, {})", j.code, k.code),
                             ValType::Dyn => {
-                                format!("llir_val_to_str(llir_val_get_path({}, {}))", j.code, k.code)
+                                format!(
+                                    "llir_val_to_str(llir_val_get_path({}, {}))",
+                                    j.code, k.code
+                                )
                             }
                             ValType::DynMap => format!(
                                 "llir_val_to_str(llir_val_get_path(llir_val_map({}), {}))",
@@ -3590,7 +5082,9 @@ impl Compiler {
                         }
                         let j = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if j.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("JDec requires Str JSON".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "JDec requires Str JSON".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_json_decode({})", j.code),
@@ -3607,6 +5101,11 @@ impl Compiler {
                         let code = match v.ty {
                             ValType::Map => format!("llir_json_encode_map({})", v.code),
                             ValType::Vec => format!("llir_json_encode_vec({})", v.code),
+                            ValType::Struct(_) => {
+                                return Err(CodegenError::CompileError(
+                                    "JEnc does not support typed Struct values".to_string(),
+                                ))
+                            }
                             _ => format!("llir_json_encode_val({})", expr_to_val_code(&v)?),
                         };
                         Ok(LoweredExpr {
@@ -3614,43 +5113,10 @@ impl Compiler {
                             ty: ValType::Str,
                         })
                     }
-                    Expr::Atom(Opcode::KVGet) => {
-                        if list.len() != 2 {
-                            return Err(CodegenError::CompileError(
-                                "KVGet expects (KVGet key)".to_string(),
-                            ));
-                        }
-                        if let Expr::Atom(Opcode::ConstStr(k)) = &list[1] {
-                            validate_kv_literal(k)?;
-                        }
-                        let k = Self::lower_expr(&list[1], ctx, depth + 1)?;
-                        if k.ty != ValType::Str {
-                            return Err(CodegenError::CompileError(
-                                "KVGet requires a Str key".to_string(),
-                            ));
-                        }
-                        Ok(LoweredExpr {
-                            code: format!("llir_kv_get({})", k.code),
-                            ty: ValType::Str,
-                        })
-                    }
-                    Expr::Atom(Opcode::FileRead) => {
-                        if list.len() != 2 {
-                            return Err(CodegenError::CompileError(
-                                "FR expects (FR path)".to_string(),
-                            ));
-                        }
-                        let p = Self::lower_expr(&list[1], ctx, depth + 1)?;
-                        if p.ty != ValType::Str {
-                            return Err(CodegenError::CompileError(
-                                "FR requires a Str path".to_string(),
-                            ));
-                        }
-                        Ok(LoweredExpr {
-                            code: format!("llir_read_file_str({})", p.code),
-                            ty: ValType::Str,
-                        })
-                    }
+                    Expr::Atom(Opcode::KVGet | Opcode::FileRead) => Ok(LoweredExpr {
+                        code: Self::lower_file_read(list, ctx, depth, false)?,
+                        ty: ValType::Str,
+                    }),
                     Expr::Atom(Opcode::Http) => {
                         if list.len() < 3 || list.len() > 5 {
                             return Err(CodegenError::CompileError(
@@ -3720,6 +5186,67 @@ impl Compiler {
                             ty: ValType::Int,
                         })
                     }
+                    Expr::Atom(Opcode::ArgCount) => {
+                        if list.len() != 1 {
+                            return Err(CodegenError::CompileError(
+                                "ArgCount takes no arguments".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: "llir_arg_count()".to_string(),
+                            ty: ValType::Int,
+                        })
+                    }
+                    Expr::Atom(Opcode::ArgGet) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "ArgGet expects (ArgGet index)".to_string(),
+                            ));
+                        }
+                        let idx = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if idx.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "ArgGet index must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_arg_get({})", idx.code),
+                            ty: ValType::Str,
+                        })
+                    }
+                    Expr::Atom(Opcode::ReqId) => {
+                        if list.len() != 1 {
+                            return Err(CodegenError::CompileError(
+                                "ReqId takes no arguments".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: "llir_tls_get_req_id()".to_string(),
+                            ty: ValType::Str,
+                        })
+                    }
+                    Expr::Atom(Opcode::HttpHeader) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "HttpHeader expects (HttpHeader name)".to_string(),
+                            ));
+                        }
+                        let name = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if name.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "HttpHeader name must be Str".to_string(),
+                            ));
+                        }
+                        let req_arg = if ctx.has_curr_req {
+                            "llir_curr_req"
+                        } else {
+                            "NULL"
+                        };
+                        Ok(LoweredExpr {
+                            code: format!("llir_req_header({}, {})", req_arg, name.code),
+                            ty: ValType::Str,
+                        })
+                    }
                     Expr::Atom(Opcode::SQL) => {
                         if list.len() < 3 {
                             return Err(CodegenError::CompileError(
@@ -3771,7 +5298,10 @@ impl Compiler {
                         }
                         if list.len() == 3 {
                             Ok(LoweredExpr {
-                                code: format!("llir_sql_stmt_params({}, {}, 0, NULL)", db.code, q.code),
+                                code: format!(
+                                    "llir_sql_stmt_params({}, {}, 0, NULL)",
+                                    db.code, q.code
+                                ),
                                 ty: ValType::Int,
                             })
                         } else {
@@ -3859,7 +5389,9 @@ impl Compiler {
                         }
                         let k = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if k.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("ReqQuery key must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "ReqQuery key must be Str".to_string(),
+                            ));
                         }
                         let req_arg = if ctx.has_curr_req {
                             "llir_curr_req"
@@ -3879,7 +5411,9 @@ impl Compiler {
                         }
                         let k = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if k.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("ReqHeader name must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "ReqHeader name must be Str".to_string(),
+                            ));
                         }
                         let req_arg = if ctx.has_curr_req {
                             "llir_curr_req"
@@ -3899,7 +5433,9 @@ impl Compiler {
                         }
                         let k = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if k.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Param name must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Param name must be Str".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_route_param({})", k.code),
@@ -3914,7 +5450,9 @@ impl Compiler {
                         }
                         let n = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if n.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Env name must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Env name must be Str".to_string(),
+                            ));
                         }
                         let d = if list.len() == 3 {
                             let def = Self::lower_expr(&list[2], ctx, depth + 1)?;
@@ -3941,7 +5479,9 @@ impl Compiler {
                         if list.len() == 2 {
                             let c = Self::lower_expr(&list[1], ctx, depth + 1)?;
                             if c.ty != ValType::Str {
-                                return Err(CodegenError::CompileError("Sh cmd must be Str".to_string()));
+                                return Err(CodegenError::CompileError(
+                                    "Sh cmd must be Str".to_string(),
+                                ));
                             }
                             Ok(LoweredExpr {
                                 code: format!("llir_sh_exec_line({})", c.code),
@@ -3984,12 +5524,16 @@ impl Compiler {
                         }
                         let s = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if s.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("TParse input must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "TParse input must be Str".to_string(),
+                            ));
                         }
                         let f = if list.len() == 3 {
                             let fe = Self::lower_expr(&list[2], ctx, depth + 1)?;
                             if fe.ty != ValType::Str {
-                                return Err(CodegenError::CompileError("TParse fmt must be Str".to_string()));
+                                return Err(CodegenError::CompileError(
+                                    "TParse fmt must be Str".to_string(),
+                                ));
                             }
                             fe.code
                         } else {
@@ -4008,12 +5552,16 @@ impl Compiler {
                         }
                         let ep = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if ep.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("TFmt epoch must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "TFmt epoch must be Int".to_string(),
+                            ));
                         }
                         let f = if list.len() >= 3 {
                             let fe = Self::lower_expr(&list[2], ctx, depth + 1)?;
                             if fe.ty != ValType::Str {
-                                return Err(CodegenError::CompileError("TFmt fmt must be Str".to_string()));
+                                return Err(CodegenError::CompileError(
+                                    "TFmt fmt must be Str".to_string(),
+                                ));
                             }
                             fe.code
                         } else {
@@ -4038,12 +5586,97 @@ impl Compiler {
                             ty: ValType::Str,
                         })
                     }
+                    Expr::Atom(Opcode::Ok) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Ok expects one value".to_string(),
+                            ));
+                        }
+                        let value = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if value.ty == ValType::Void || matches!(value.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "Ok cannot wrap Void or typed Struct values".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_result_ok({})", expr_to_val_code(&value)?),
+                            ty: ValType::Result,
+                        })
+                    }
+                    Expr::Atom(Opcode::Fail) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Fail expects one message".to_string(),
+                            ));
+                        }
+                        let message = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        Ok(LoweredExpr {
+                            code: format!("llir_result_fail({})", expr_to_str_code(&message)?),
+                            ty: ValType::Result,
+                        })
+                    }
+                    Expr::Atom(Opcode::IsOk | Opcode::ResultValue | Opcode::ResultError) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Result inspection expects one Result".to_string(),
+                            ));
+                        }
+                        let result = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if !matches!(result.ty, ValType::Result | ValType::Dyn) {
+                            return Err(CodegenError::CompileError(
+                                "Result inspection requires Result or Dyn".to_string(),
+                            ));
+                        }
+                        let (code, ty) = match &list[0] {
+                            Expr::Atom(Opcode::IsOk) => {
+                                (format!("llir_result_is_ok({})", result.code), ValType::Int)
+                            }
+                            Expr::Atom(Opcode::ResultValue) => {
+                                (format!("llir_result_value({})", result.code), ValType::Dyn)
+                            }
+                            _ => (format!("llir_result_error({})", result.code), ValType::Str),
+                        };
+                        Ok(LoweredExpr { code, ty })
+                    }
+                    Expr::Atom(Opcode::Result) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Result expects one expression".to_string(),
+                            ));
+                        }
+                        let value = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if value.ty == ValType::Void {
+                            return Err(CodegenError::CompileError(
+                                "Result cannot capture a Void expression".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!(
+                                "(llir_err_clr(), llir_result_capture({}))",
+                                expr_to_val_code(&value)?
+                            ),
+                            ty: ValType::Result,
+                        })
+                    }
                     Expr::Atom(Opcode::Err) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("Err takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Err takes no arguments".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: "llir_err_get()".to_string(),
+                            ty: ValType::Str,
+                        })
+                    }
+                    Expr::Atom(Opcode::UUID) => {
+                        if list.len() != 1 {
+                            return Err(CodegenError::CompileError(
+                                "UUID takes no arguments".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: "llir_uuid_v4()".to_string(),
                             ty: ValType::Str,
                         })
                     }
@@ -4055,7 +5688,9 @@ impl Compiler {
                         }
                         let w = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if w.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIGet requires Int widget handle".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "UIGet requires Int widget handle".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_ui_get_text({})", w.code),
@@ -4081,11 +5716,15 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::FileExists) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("FE expects (FE path)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "FE expects (FE path)".to_string(),
+                            ));
                         }
                         let p = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if p.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("FE path must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "FE path must be Str".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_file_exists({})", p.code),
@@ -4094,11 +5733,15 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::Mkdir) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("Mkdir expects (Mkdir path)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Mkdir expects (Mkdir path)".to_string(),
+                            ));
                         }
                         let p = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if p.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Mkdir path must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Mkdir path must be Str".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_mkdir({})", p.code),
@@ -4107,20 +5750,52 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::DirList) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("Dir expects (Dir path)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Dir expects (Dir path)".to_string(),
+                            ));
                         }
                         let p = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if p.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("Dir path must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Dir path must be Str".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_dir_list({})", p.code),
                             ty: ValType::DynVec,
                         })
                     }
+                    Expr::Atom(Opcode::B64Enc) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "B64Enc expects (B64Enc text)".to_string(),
+                            ));
+                        }
+                        let text = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let text_code = expr_to_str_code(&text)?;
+                        Ok(LoweredExpr {
+                            code: format!("llir_base64_encode({})", text_code),
+                            ty: ValType::Str,
+                        })
+                    }
+                    Expr::Atom(Opcode::B64Dec) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "B64Dec expects (B64Dec base64)".to_string(),
+                            ));
+                        }
+                        let encoded = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let encoded_code = expr_to_str_code(&encoded)?;
+                        Ok(LoweredExpr {
+                            code: format!("llir_base64_decode({})", encoded_code),
+                            ty: ValType::Str,
+                        })
+                    }
                     Expr::Atom(Opcode::SHA256) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("SHA256 expects (SHA256 data)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "SHA256 expects (SHA256 data)".to_string(),
+                            ));
                         }
                         let d = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let dc = expr_to_str_code(&d)?;
@@ -4131,7 +5806,9 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::HMAC) => {
                         if list.len() != 3 {
-                            return Err(CodegenError::CompileError("HMAC expects (HMAC key data)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "HMAC expects (HMAC key data)".to_string(),
+                            ));
                         }
                         let k = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let d = Self::lower_expr(&list[2], ctx, depth + 1)?;
@@ -4144,11 +5821,15 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::WSConnect) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("WSConnect expects (WSConnect url)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSConnect expects (WSConnect url)".to_string(),
+                            ));
                         }
                         let u = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if u.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("WSConnect url must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSConnect url must be Str".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_ws_connect({})", u.code),
@@ -4157,12 +5838,16 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::WSSend) => {
                         if list.len() != 3 {
-                            return Err(CodegenError::CompileError("WSSend expects (WSSend ws msg)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSSend expects (WSSend ws msg)".to_string(),
+                            ));
                         }
                         let ws = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let msg = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if ws.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("WSSend handle must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSSend handle must be Int".to_string(),
+                            ));
                         }
                         let mc = expr_to_str_code(&msg)?;
                         Ok(LoweredExpr {
@@ -4172,25 +5857,68 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::WSRecv) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("WSRecv expects (WSRecv ws)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSRecv expects (WSRecv ws)".to_string(),
+                            ));
                         }
                         let ws = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if ws.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("WSRecv handle must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSRecv handle must be Int".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_ws_recv({})", ws.code),
                             ty: ValType::Str,
                         })
                     }
+                    Expr::Atom(Opcode::WSPoll) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "WSPoll expects (WSPoll ws timeout_ms)".to_string(),
+                            ));
+                        }
+                        let ws = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let timeout = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if ws.ty != ValType::Int || timeout.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "WSPoll handle and timeout_ms must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_ws_poll({}, {})", ws.code, timeout.code),
+                            ty: ValType::Int,
+                        })
+                    }
+                    Expr::Atom(Opcode::WSEof) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "WSEof expects (WSEof ws)".to_string(),
+                            ));
+                        }
+                        let ws = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if ws.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "WSEof handle must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_ws_eof({})", ws.code),
+                            ty: ValType::Int,
+                        })
+                    }
                     Expr::Atom(Opcode::RxMatch) => {
                         if list.len() != 3 {
-                            return Err(CodegenError::CompileError("RxMatch expects (RxMatch pat str)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxMatch expects (RxMatch pat str)".to_string(),
+                            ));
                         }
                         let pat = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let s = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if pat.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("RxMatch pattern must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxMatch pattern must be Str".to_string(),
+                            ));
                         }
                         let sc = expr_to_str_code(&s)?;
                         Ok(LoweredExpr {
@@ -4200,12 +5928,16 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::RxFind) => {
                         if list.len() != 3 {
-                            return Err(CodegenError::CompileError("RxFind expects (RxFind pat str)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxFind expects (RxFind pat str)".to_string(),
+                            ));
                         }
                         let pat = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let s = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if pat.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("RxFind pattern must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxFind pattern must be Str".to_string(),
+                            ));
                         }
                         let sc = expr_to_str_code(&s)?;
                         Ok(LoweredExpr {
@@ -4215,13 +5947,17 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::RxRep) => {
                         if list.len() != 4 {
-                            return Err(CodegenError::CompileError("RxRep expects (RxRep pat str repl)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxRep expects (RxRep pat str repl)".to_string(),
+                            ));
                         }
                         let pat = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let s = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let rep = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         if pat.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("RxRep pattern must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "RxRep pattern must be Str".to_string(),
+                            ));
                         }
                         let sc = expr_to_str_code(&s)?;
                         let rc = expr_to_str_code(&rep)?;
@@ -4232,7 +5968,9 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::CSVDec) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("CSVDec expects (CSVDec csv_str)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "CSVDec expects (CSVDec csv_str)".to_string(),
+                            ));
                         }
                         let s = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let sc = expr_to_str_code(&s)?;
@@ -4243,13 +5981,19 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::CSVEnc) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("CSVEnc expects (CSVEnc rows)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "CSVEnc expects (CSVEnc rows)".to_string(),
+                            ));
                         }
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let vc = match v.ty {
                             ValType::DynVec => v.code,
                             ValType::Dyn => format!("(({}).v)", v.code),
-                            _ => return Err(CodegenError::CompileError("CSVEnc requires Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "CSVEnc requires Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         Ok(LoweredExpr {
                             code: format!("llir_csv_encode({})", vc),
@@ -4258,7 +6002,9 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::GPUAvailable) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("GPUAvailable takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "GPUAvailable takes no arguments".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: "llir_gpu_available()".to_string(),
@@ -4267,7 +6013,9 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::GPUInfo) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("GPUInfo takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "GPUInfo takes no arguments".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
                             code: "llir_gpu_info()".to_string(),
@@ -4285,12 +6033,20 @@ impl Compiler {
                         let ac = match a.ty {
                             ValType::DynVec => a.code,
                             ValType::Dyn => format!("(({}).v)", a.code),
-                            _ => return Err(CodegenError::CompileError("GPU operand must be Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "GPU operand must be Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         let bc = match b.ty {
                             ValType::DynVec => b.code,
                             ValType::Dyn => format!("(({}).v)", b.code),
-                            _ => return Err(CodegenError::CompileError("GPU operand must be Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "GPU operand must be Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         match &list[0] {
                             Expr::Atom(Opcode::GPUAdd) => Ok(LoweredExpr {
@@ -4321,50 +6077,77 @@ impl Compiler {
                         let ac = match a.ty {
                             ValType::DynVec => a.code,
                             ValType::Dyn => format!("(({}).v)", a.code),
-                            _ => return Err(CodegenError::CompileError("GPUMatMul operand must be Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "GPUMatMul operand must be Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         let bc = match b.ty {
                             ValType::DynVec => b.code,
                             ValType::Dyn => format!("(({}).v)", b.code),
-                            _ => return Err(CodegenError::CompileError("GPUMatMul operand must be Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "GPUMatMul operand must be Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         if m.ty != ValType::Int || k.ty != ValType::Int || n.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("GPUMatMul dims must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "GPUMatMul dims must be Int".to_string(),
+                            ));
                         }
                         Ok(LoweredExpr {
-                            code: format!("llir_gpu_matmul({}, {}, {}, {}, {})", ac, bc, m.code, k.code, n.code),
+                            code: format!(
+                                "llir_gpu_matmul({}, {}, {}, {}, {})",
+                                ac, bc, m.code, k.code, n.code
+                            ),
                             ty: ValType::DynVec,
                         })
                     }
                     Expr::Atom(Opcode::GPUKernel) => {
                         if list.len() != 4 && list.len() != 5 {
                             return Err(CodegenError::CompileError(
-                                "GPUKernel expects (GPUKernel cl_src fn_name vec_a [vec_b])".to_string(),
+                                "GPUKernel expects (GPUKernel cl_src fn_name vec_a [vec_b])"
+                                    .to_string(),
                             ));
                         }
                         let src = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let fnm = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let a = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         if src.ty != ValType::Str || fnm.ty != ValType::Str {
-                            return Err(CodegenError::CompileError("GPUKernel source & name must be Str".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "GPUKernel source & name must be Str".to_string(),
+                            ));
                         }
                         let ac = match a.ty {
                             ValType::DynVec => a.code,
                             ValType::Dyn => format!("(({}).v)", a.code),
-                            _ => return Err(CodegenError::CompileError("GPUKernel operand must be Vec/Dyn".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "GPUKernel operand must be Vec/Dyn".to_string(),
+                                ))
+                            }
                         };
                         let bc = if list.len() == 5 {
                             let b = Self::lower_expr(&list[4], ctx, depth + 1)?;
                             match b.ty {
                                 ValType::DynVec => b.code,
                                 ValType::Dyn => format!("(({}).v)", b.code),
-                                _ => return Err(CodegenError::CompileError("GPUKernel second vec must be Vec/Dyn".to_string())),
+                                _ => {
+                                    return Err(CodegenError::CompileError(
+                                        "GPUKernel second vec must be Vec/Dyn".to_string(),
+                                    ))
+                                }
                             }
                         } else {
                             "NULL".to_string()
                         };
                         Ok(LoweredExpr {
-                            code: format!("llir_gpu_kernel({}, {}, {}, {})", src.code, fnm.code, ac, bc),
+                            code: format!(
+                                "llir_gpu_kernel({}, {}, {}, {})",
+                                src.code, fnm.code, ac, bc
+                            ),
                             ty: ValType::DynVec,
                         })
                     }
@@ -4380,6 +6163,38 @@ impl Compiler {
         }
     }
 
+    fn lower_file_read(
+        list: &[Expr],
+        ctx: &LoweringCtx,
+        depth: usize,
+        owned: bool,
+    ) -> Result<String, CodegenError> {
+        let kv = matches!(list.first(), Some(Expr::Atom(Opcode::KVGet)));
+        let (opcode, operand, runtime) = match (kv, owned) {
+            (true, true) => ("KVGet", "key", "llir_kv_get_owned"),
+            (true, false) => ("KVGet", "key", "llir_kv_get"),
+            (false, true) => ("FR", "path", "llir_read_file_owned"),
+            (false, false) => ("FR", "path", "llir_read_file_str"),
+        };
+        if list.len() != 2 {
+            return Err(CodegenError::CompileError(format!(
+                "{opcode} expects ({opcode} {operand})"
+            )));
+        }
+        if kv {
+            if let Expr::Atom(Opcode::ConstStr(key)) = &list[1] {
+                validate_kv_literal(key)?;
+            }
+        }
+        let arg = Self::lower_expr(&list[1], ctx, depth + 1)?;
+        if arg.ty != ValType::Str {
+            return Err(CodegenError::CompileError(format!(
+                "{opcode} requires a Str {operand}"
+            )));
+        }
+        Ok(format!("{runtime}({})", arg.code))
+    }
+
     fn sql_bind_expr(p: &LoweredExpr) -> Result<String, CodegenError> {
         match p.ty {
             ValType::Int => Ok(format!("llir_sql_bind_int((int64_t)({}))", p.code)),
@@ -4390,6 +6205,434 @@ impl Compiler {
                 "SQL bind param must be Int, Flt, Str, or Dyn (got {:?})",
                 p.ty
             ))),
+        }
+    }
+
+    fn lower_route_body_block(
+        header: &str,
+        body: &[Expr],
+        ctx: &mut LoweringCtx,
+        indent: usize,
+        depth: usize,
+        param_sync: Option<(&str, &str)>,
+    ) -> Result<String, CodegenError> {
+        let pad = " ".repeat(indent);
+        if let Some(fn_bodies) = ctx.fast_path_fn_bodies {
+            if !stmts_are_fast_path_safe(body, fn_bodies) {
+                return Ok(format!(
+                    "{}{} {{ llir_tls_set_req(NULL, -1); return 0; }}\n",
+                    pad, header
+                ));
+            }
+        }
+        let outer_keys: HashSet<String> = ctx.scope.keys().cloned().collect();
+        let mut route_scope = ctx.scope.clone();
+        let mut route_locals: HashMap<String, ValType> = HashMap::new();
+        for _ in 0..2 {
+            for item in body {
+                Self::collect_locals(
+                    item,
+                    ctx.fn_sigs,
+                    ctx.structs,
+                    &mut route_scope,
+                    &mut route_locals,
+                    depth + 1,
+                )?;
+            }
+        }
+        let mut s = format!("{}{} {{\n", pad, header);
+        if let Some((m_esc, p_esc)) = param_sync {
+            s.push_str(&format!(
+                "{}    (void)llir_route_match(llir_curr_req, {}, {});\n",
+                pad, m_esc, p_esc
+            ));
+        }
+        s.push_str(&format!("{}    llir_handled = 1;\n", pad));
+        let mut sorted_rl: Vec<String> = route_locals.keys().cloned().collect();
+        sorted_rl.sort();
+        for vname in &sorted_rl {
+            if !outer_keys.contains(vname) {
+                s.push_str(&Self::emit_local_decl(
+                    vname,
+                    route_locals[vname],
+                    indent + 4,
+                ));
+            }
+        }
+        let mut rctx = LoweringCtx {
+            fn_sigs: ctx.fn_sigs,
+            structs: ctx.structs,
+            promoted_globals: ctx.promoted_globals,
+            promoted_struct_globals: ctx.promoted_struct_globals,
+            scope: &mut route_scope,
+            thread_idx: ctx.thread_idx,
+            ui_cb_idx: ctx.ui_cb_idx,
+            serve_idx: ctx.serve_idx,
+            loop_idx: ctx.loop_idx,
+            loop_depth: 0,
+            loop_arena_active: false,
+            enclosing_body: None,
+            standalone: ctx.standalone,
+            allow_scratch_reset: ctx.allow_scratch_reset,
+            in_main: ctx.in_main,
+            has_curr_req: ctx.has_curr_req,
+            workers_started: ctx.workers_started,
+            serve_done_label: ctx.serve_done_label.clone(),
+            in_route: true,
+            fn_ret_type: ctx.fn_ret_type,
+            fast_path_fn_bodies: ctx.fast_path_fn_bodies,
+            serve_fast_ids: ctx.serve_fast_ids,
+        };
+        for item in body {
+            s.push_str(&Self::lower_stmt(item, &mut rctx, indent + 4, depth + 1)?);
+        }
+        if header.starts_with("case ") {
+            s.push_str(&format!("{}    break;\n", pad));
+        }
+        s.push_str(&format!("{}}}\n", pad));
+        Ok(s)
+    }
+
+    fn emit_route_method_checks(
+        out: &mut String,
+        route_indices: &[usize],
+        routes: &[RouteEntry],
+        pad: &str,
+    ) -> Result<(), CodegenError> {
+        for &idx in route_indices {
+            let m = &routes[idx].method;
+            if m == "*" {
+                out.push_str(&format!(
+                    "{}if (_best > {}) {{ _best = {}; }}\n",
+                    pad, idx, idx
+                ));
+            } else {
+                let m_esc = escape_c_string(m)?;
+                out.push_str(&format!(
+                    "{}if (_best > {} && llir_rt_streq(_rm, {})) {{ _best = {}; }}\n",
+                    pad, idx, m_esc, idx
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_route_trie_node(
+        emit: &mut RouteTrieEmitCtx<'_, '_>,
+        node: &RouteTrieNode,
+        rp_var: &str,
+        can_terminate: bool,
+        can_wildcard: bool,
+        depth: usize,
+        indent: usize,
+    ) -> Result<(), CodegenError> {
+        let pad = " ".repeat(indent);
+        if can_wildcard && !node.wildcard_routes.is_empty() {
+            Self::emit_route_method_checks(emit.out, &node.wildcard_routes, emit.routes, &pad)?;
+        }
+        if can_terminate && !node.terminal_routes.is_empty() {
+            if depth == 0 {
+                emit.out
+                    .push_str(&format!("{}if (*{} == '\\0') {{\n", pad, rp_var));
+                Self::emit_route_method_checks(
+                    emit.out,
+                    &node.terminal_routes,
+                    emit.routes,
+                    &format!("{}    ", pad),
+                )?;
+                emit.out.push_str(&format!("{}}}\n", pad));
+            } else {
+                Self::emit_route_method_checks(emit.out, &node.terminal_routes, emit.routes, &pad)?;
+            }
+        }
+        if node.exact_children.is_empty() && node.param_child.is_none() {
+            return Ok(());
+        }
+        let guard_start = if depth == 0 {
+            format!(
+                "{}if (*{} != '\\0' && _best > {}) {{\n",
+                pad, rp_var, node.min_idx
+            )
+        } else {
+            format!("{}if (_best > {}) {{\n", pad, node.min_idx)
+        };
+        emit.out.push_str(&guard_start);
+        let ipad = format!("{}    ", pad);
+        let sl_var = format!("_sl_{}", depth);
+        let slen_var = format!("_slen_{}", depth);
+        let next_rp_var = format!("_nrp_{}", depth);
+        emit.out
+            .push_str(&format!("{}size_t {} = 0;\n", ipad, slen_var));
+        emit.out.push_str(&format!(
+            "{}const char* {} = llir_rt_seg_scan({}, &{});\n",
+            ipad, sl_var, rp_var, slen_var
+        ));
+        emit.out.push_str(&format!(
+            "{}const char* {} = {} ? ({} + 1) : \"\";\n{} (void){};\n",
+            ipad, next_rp_var, sl_var, sl_var, ipad, next_rp_var
+        ));
+
+        if !node.exact_children.is_empty() {
+            let mut by_len: std::collections::BTreeMap<usize, Vec<(&str, &RouteTrieNode)>> =
+                std::collections::BTreeMap::new();
+            for (seg, child) in &node.exact_children {
+                by_len
+                    .entry(seg.len())
+                    .or_default()
+                    .push((seg.as_str(), child));
+            }
+            emit.out
+                .push_str(&format!("{}switch ({}) {{\n", ipad, slen_var));
+            for (slen, entries) in by_len {
+                emit.out
+                    .push_str(&format!("{}    case {}: {{\n", ipad, slen));
+                for (i, (seg, child)) in entries.iter().enumerate() {
+                    let kw = if i == 0 { "if" } else { "else if" };
+                    let cond = if slen == 0 {
+                        format!("_best > {}", child.min_idx)
+                    } else {
+                        let seg_esc = escape_c_string(seg)?;
+                        format!(
+                            "_best > {} && llir_rt_memeq({}, {}, {})",
+                            child.min_idx, rp_var, seg_esc, slen
+                        )
+                    };
+                    emit.out
+                        .push_str(&format!("{}        {} ({}) {{\n", ipad, kw, cond));
+                    if !child.terminal_routes.is_empty() {
+                        emit.out
+                            .push_str(&format!("{}            if (!{}) {{\n", ipad, sl_var));
+                        Self::emit_route_method_checks(
+                            emit.out,
+                            &child.terminal_routes,
+                            emit.routes,
+                            &format!("{}                ", ipad),
+                        )?;
+                        emit.out.push_str(&format!("{}            }}\n", ipad));
+                    }
+                    if !child.wildcard_routes.is_empty()
+                        || !child.exact_children.is_empty()
+                        || child.param_child.is_some()
+                    {
+                        emit.out
+                            .push_str(&format!("{}            if ({}) {{\n", ipad, sl_var));
+                        Self::emit_route_trie_node(
+                            emit,
+                            child,
+                            &next_rp_var,
+                            false,
+                            true,
+                            depth + 1,
+                            indent + 16,
+                        )?;
+                        emit.out.push_str(&format!("{}            }}\n", ipad));
+                    }
+                    emit.out.push_str(&format!("{}        }}\n", ipad));
+                }
+                emit.out.push_str(&format!("{}        break;\n", ipad));
+                emit.out.push_str(&format!("{}    }}\n", ipad));
+            }
+            emit.out.push_str(&format!("{}    default: break;\n", ipad));
+            emit.out.push_str(&format!("{}}}\n", ipad));
+        }
+
+        if let Some(ref pchild) = node.param_child {
+            emit.out.push_str(&format!(
+                "{}if ({} > 0 && _best > {}) {{\n",
+                ipad, slen_var, pchild.min_idx
+            ));
+            if !pchild.terminal_routes.is_empty() {
+                emit.out
+                    .push_str(&format!("{}    if (!{}) {{\n", ipad, sl_var));
+                Self::emit_route_method_checks(
+                    emit.out,
+                    &pchild.terminal_routes,
+                    emit.routes,
+                    &format!("{}        ", ipad),
+                )?;
+                emit.out.push_str(&format!("{}    }}\n", ipad));
+            }
+            if !pchild.wildcard_routes.is_empty()
+                || !pchild.exact_children.is_empty()
+                || pchild.param_child.is_some()
+            {
+                emit.out
+                    .push_str(&format!("{}    if ({}) {{\n", ipad, sl_var));
+                Self::emit_route_trie_node(
+                    emit,
+                    pchild,
+                    &next_rp_var,
+                    false,
+                    true,
+                    depth + 1,
+                    indent + 12,
+                )?;
+                emit.out.push_str(&format!("{}    }}\n", ipad));
+            }
+            emit.out.push_str(&format!("{}}}\n", ipad));
+        }
+
+        emit.out.push_str(&format!("{}}}\n", pad));
+        Ok(())
+    }
+
+    fn lower_serve_body_with_route_trie(
+        items: &[Expr],
+        ctx: &mut LoweringCtx,
+        indent: usize,
+        out: &mut String,
+    ) -> Result<(), CodegenError> {
+        let pad = " ".repeat(indent);
+        let mut i = 0;
+        while i < items.len() {
+            let mut run: Vec<RouteEntry> = Vec::new();
+            let mut j = i;
+            while j < items.len() {
+                if let Expr::List(list) = &items[j] {
+                    if list.len() >= 4 && list[0] == Expr::Atom(Opcode::Route) {
+                        if let (Expr::Atom(Opcode::ConstStr(m)), Expr::Atom(Opcode::ConstStr(p))) =
+                            (&list[1], &list[2])
+                        {
+                            let stripped = p.strip_prefix('/').unwrap_or(p.as_str());
+                            let has_params = stripped.split('/').any(|seg| {
+                                seg.len() >= 3 && seg.starts_with('{') && seg.ends_with('}')
+                            });
+                            run.push(RouteEntry {
+                                idx: run.len(),
+                                method: m.clone(),
+                                pattern: p.clone(),
+                                has_params,
+                                body: &list[3..],
+                            });
+                            j += 1;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            if run.len() >= 2 {
+                let mut trie = RouteTrieNode::new();
+                for r in &run {
+                    let p = r.pattern.strip_prefix('/').unwrap_or(r.pattern.as_str());
+                    if p.is_empty() {
+                        trie.insert(&[], r.idx);
+                    } else {
+                        let segs: Vec<&str> = p.split('/').collect();
+                        trie.insert(&segs, r.idx);
+                    }
+                }
+                out.push_str(&format!("{}if (!llir_handled) {{\n", pad));
+                out.push_str(&format!("{}    int _best = {};\n", pad, run.len()));
+                out.push_str(&format!(
+                    "{}    const char* _rp = (llir_curr_req && llir_curr_req->path) ? llir_curr_req->path : \"\";\n",
+                    pad
+                ));
+                out.push_str(&format!("{}    if (*_rp == '/') _rp++;\n", pad));
+                out.push_str(&format!(
+                    "{}    const char* _rm = (llir_curr_req && llir_curr_req->method) ? llir_curr_req->method : \"\";\n",
+                    pad
+                ));
+                out.push_str(&format!("{}    (void)_rm; (void)_rp;\n", pad));
+                let mut emit = RouteTrieEmitCtx { out, routes: &run };
+                Self::emit_route_trie_node(&mut emit, &trie, "_rp", true, true, 0, indent + 4)?;
+                out.push_str(&format!("{}    switch (_best) {{\n", pad));
+                for r in &run {
+                    let sync = if r.has_params {
+                        Some((escape_c_string(&r.method)?, escape_c_string(&r.pattern)?))
+                    } else {
+                        None
+                    };
+                    let sync_ref = sync.as_ref().map(|(m, p)| (m.as_str(), p.as_str()));
+                    out.push_str(&Self::lower_route_body_block(
+                        &format!("case {}:", r.idx),
+                        r.body,
+                        ctx,
+                        indent + 8,
+                        0,
+                        sync_ref,
+                    )?);
+                }
+                out.push_str(&format!("{}        default: break;\n", pad));
+                out.push_str(&format!("{}    }}\n", pad));
+                out.push_str(&format!("{}}}\n", pad));
+                i = j;
+            } else {
+                out.push_str(&Self::lower_stmt(&items[i], ctx, indent, 0)?);
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_try_arm(
+        name: &str,
+        ty: ValType,
+        init_code: &str,
+        body: &[Expr],
+        ctx: &mut LoweringCtx,
+        indent: usize,
+        depth: usize,
+    ) -> Result<String, CodegenError> {
+        validate_ident(name)?;
+        let parent_scope = (*ctx.scope).clone();
+        let mut branch_scope = parent_scope.clone();
+        let mut branch_locals = HashMap::new();
+        branch_scope.insert(name.to_string(), ty);
+        branch_locals.insert(name.to_string(), ty);
+        for item in body {
+            Self::collect_locals(
+                item,
+                ctx.fn_sigs,
+                ctx.structs,
+                &mut branch_scope,
+                &mut branch_locals,
+                depth + 1,
+            )?;
+        }
+        let previous_scope = std::mem::replace(ctx.scope, branch_scope);
+        let mut lowered = String::new();
+        for (local, local_ty) in &branch_locals {
+            lowered.push_str(&Self::emit_local_decl(local, *local_ty, indent + 4));
+        }
+        let cname = c_var_name(name);
+        lowered.push_str(&format!(
+            "{}{} = {};\n",
+            " ".repeat(indent + 4),
+            cname,
+            init_code
+        ));
+        let body_result = (|| {
+            let mut code = String::new();
+            for item in body {
+                code.push_str(&Self::lower_stmt(item, ctx, indent + 4, depth + 1)?);
+            }
+            Ok::<String, CodegenError>(code)
+        })();
+        *ctx.scope = previous_scope;
+        lowered.push_str(&body_result?);
+        Ok(lowered)
+    }
+
+    fn try_arm_parts<'a>(
+        arm: &'a Expr,
+        expected: &Opcode,
+    ) -> Result<(&'a str, &'a [Expr]), CodegenError> {
+        match arm {
+            Expr::List(parts) if parts.len() >= 2 && parts[0] == Expr::Atom(expected.clone()) => {
+                let name = match &parts[1] {
+                    Expr::Ident(name) => name.as_str(),
+                    _ => {
+                        return Err(CodegenError::CompileError(
+                            "Try arm binding must be an identifier".to_string(),
+                        ))
+                    }
+                };
+                Ok((name, &parts[2..]))
+            }
+            _ => Err(CodegenError::CompileError(
+                "Try requires an (Ok name ...) arm and an (Err name ...) arm".to_string(),
+            )),
         }
     }
 
@@ -4416,6 +6659,8 @@ impl Compiler {
                     ))
                 } else if ctx.fn_ret_type == Some(ValType::Void) {
                     Ok(format!("{}return;\n", pad))
+                } else if ctx.fn_ret_type == Some(ValType::Result) {
+                    Ok(format!("{}return llir_val_nil();\n", pad))
                 } else {
                     Ok(format!("{}return 0;\n", pad))
                 }
@@ -4427,6 +6672,91 @@ impl Compiler {
                     ));
                 }
                 match &list[0] {
+                    Expr::Atom(Opcode::Struct) => Ok(String::new()),
+                    Expr::Atom(Opcode::FieldSet) => {
+                        if list.len() != 4 {
+                            return Err(CodegenError::CompileError(
+                                "FieldSet expects (FieldSet record field value)".to_string(),
+                            ));
+                        }
+                        let record = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if (!ctx.in_main || ctx.workers_started)
+                            && matches!(&list[1], Expr::Ident(name) if ctx.promoted_globals.contains(name))
+                        {
+                            return Err(CodegenError::CompileError(
+                                "FieldSet cannot mutate a promoted global Struct after concurrent workers start"
+                                    .to_string(),
+                            ));
+                        }
+                        let (type_id, info) = match record.ty {
+                            ValType::Struct(id) => (
+                                id,
+                                ctx.structs.values().find(|item| item.id == id).ok_or_else(
+                                    || {
+                                        CodegenError::CompileError(
+                                            "Unknown Struct type".to_string(),
+                                        )
+                                    },
+                                )?,
+                            ),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "FieldSet requires a typed Struct".to_string(),
+                                ))
+                            }
+                        };
+                        let field_name = match &list[2] {
+                            Expr::Ident(field) => field,
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "FieldSet name must be an identifier".to_string(),
+                                ))
+                            }
+                        };
+                        let (index, field) = info
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, field)| field.name == *field_name)
+                            .ok_or_else(|| {
+                                CodegenError::CompileError(format!(
+                                    "Unknown field '{}' on Struct '{}'",
+                                    field_name, info.name
+                                ))
+                            })?;
+                        let same_field_self_assignment = field.ty == ValType::Str
+                            && matches!(&list[1], Expr::Ident(_))
+                            && matches!(
+                                &list[3],
+                                Expr::List(parts)
+                                    if parts.len() == 3
+                                        && parts[0] == Expr::Atom(Opcode::Field)
+                                        && parts[1] == list[1]
+                                        && parts[2] == list[2]
+                            );
+                        let value = if same_field_self_assignment {
+                            format!("llir_struct_get({}, {}, {})", record.code, type_id, index)
+                        } else {
+                            let value = Self::lower_expr(&list[3], ctx, depth + 1)?;
+                            if value.ty != field.ty
+                                && !(field.ty == ValType::Flt && value.ty == ValType::Int)
+                            {
+                                return Err(CodegenError::CompileError(format!(
+                                    "FieldSet {}.{} expects {:?}, got {:?}",
+                                    info.name, field.name, field.ty, value.ty
+                                )));
+                            }
+                            if field.ty == ValType::Flt && value.ty == ValType::Int {
+                                format!("llir_val_flt((double)({}))", value.code)
+                            } else {
+                                expr_to_val_code(&value)?
+                            }
+                        };
+                        Ok(format!(
+                            "{}(void)llir_struct_set({}, {}, {}, {});\n",
+                            pad, record.code, type_id, index, value
+                        ))
+                    }
                     Expr::Atom(Opcode::Ret) => {
                         if list.len() > 2 {
                             return Err(CodegenError::CompileError(
@@ -4445,14 +6775,24 @@ impl Compiler {
                                     ));
                                 }
                                 if matches!(&list[1], Expr::Atom(Opcode::ConstI32(_))) {
+                                    let leave = if ctx.loop_arena_active {
+                                        "llir_req_arena_leave(); "
+                                    } else {
+                                        ""
+                                    };
                                     Ok(format!(
-                                        "{}{{ llir_exit_cleanup(llir_v_last, llir_v_client); return {}; }}\n",
-                                        pad, val.code
+                                        "{}{{ {}llir_exit_cleanup(llir_v_last, llir_v_client); return {}; }}\n",
+                                        pad, leave, val.code
                                     ))
                                 } else {
+                                    let leave = if ctx.loop_arena_active {
+                                        "llir_req_arena_leave(); "
+                                    } else {
+                                        ""
+                                    };
                                     Ok(format!(
-                                        "{}{{ int _rv = {}; llir_exit_cleanup(llir_v_last, llir_v_client); return _rv; }}\n",
-                                        pad, val.code
+                                        "{}{{ int _rv = {}; {}llir_exit_cleanup(llir_v_last, llir_v_client); return _rv; }}\n",
+                                        pad, val.code, leave
                                     ))
                                 }
                             } else {
@@ -4468,7 +6808,10 @@ impl Compiler {
                                 } else if expected == ValType::Int && val.ty == ValType::Dyn {
                                     format!("llir_val_to_int({})", val.code)
                                 } else if expected == ValType::Void {
-                                    return Ok(format!("{}(void)({});\n{}return;\n", pad, val.code, pad));
+                                    return Ok(format!(
+                                        "{}(void)({});\n{}return;\n",
+                                        pad, val.code, pad
+                                    ));
                                 } else {
                                     return Err(CodegenError::CompileError(format!(
                                         "Ret type mismatch: expected {:?}, got {:?}",
@@ -4484,6 +6827,8 @@ impl Compiler {
                             ))
                         } else if ctx.fn_ret_type == Some(ValType::Void) {
                             Ok(format!("{}return;\n", pad))
+                        } else if ctx.fn_ret_type == Some(ValType::Result) {
+                            Ok(format!("{}return llir_val_nil();\n", pad))
                         } else {
                             Ok(format!("{}return 0;\n", pad))
                         }
@@ -4494,6 +6839,63 @@ impl Compiler {
                             s.push_str(&Self::lower_stmt(item, ctx, indent, depth + 1)?);
                         }
                         Ok(s)
+                    }
+                    Expr::Atom(Opcode::Try) => {
+                        if list.len() != 4 {
+                            return Err(CodegenError::CompileError(
+                                "Try expects (Try expr (Ok name body...) (Err name body...))"
+                                    .to_string(),
+                            ));
+                        }
+                        if ctx.fn_ret_type != Some(ValType::Result) {
+                            return Err(CodegenError::CompileError(
+                                "Try is only allowed in a Fn declared with -> Result".to_string(),
+                            ));
+                        }
+                        let value = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if value.ty == ValType::Void {
+                            return Err(CodegenError::CompileError(
+                                "Try cannot evaluate a Void expression".to_string(),
+                            ));
+                        }
+                        let (ok_name, ok_body) = Self::try_arm_parts(&list[2], &Opcode::Ok)?;
+                        let (err_name, err_body) = Self::try_arm_parts(&list[3], &Opcode::Err)?;
+                        validate_ident(ok_name)?;
+                        validate_ident(err_name)?;
+                        let id = *ctx.loop_idx;
+                        *ctx.loop_idx += 1;
+                        let temp = format!("_llir_try_value_{}", id);
+                        let err_src = format!("_llir_try_error_src_{}", id);
+                        let err_copy = format!("_llir_try_error_{}", id);
+                        let mut code = format!(
+                            "{}{{\n{}    llir_err_clr();\n{}    {} {} = {};\n{}    const char* {} = llir_err_get();\n{}    if (!{} || {}[0] == '\\0') {{\n",
+                            pad, pad, pad, value.ty.c_type(), temp, value.code, pad, err_src, pad, err_src, err_src
+                        );
+                        let ok_init = temp.clone();
+                        code.push_str(&Self::lower_try_arm(
+                            ok_name,
+                            value.ty,
+                            &ok_init,
+                            ok_body,
+                            ctx,
+                            indent + 4,
+                            depth + 1,
+                        )?);
+                        code.push_str(&format!(
+                            "{}    }} else {{\n{}        const char* {} = llir_scratch_strndup({}, llir_str_len({}));\n{}        llir_err_clr();\n",
+                            pad, pad, err_copy, err_src, err_src, pad
+                        ));
+                        code.push_str(&Self::lower_try_arm(
+                            err_name,
+                            ValType::Str,
+                            &err_copy,
+                            err_body,
+                            ctx,
+                            indent + 4,
+                            depth + 1,
+                        )?);
+                        code.push_str(&format!("{}    }}\n{}}}\n", pad, pad));
+                        Ok(code)
                     }
                     Expr::Atom(Opcode::Set) => {
                         if list.len() != 3 {
@@ -4512,8 +6914,43 @@ impl Compiler {
                                 ))
                             }
                         };
+                        if matches!(ctx.scope.get(&var_name), None | Some(ValType::Str)) {
+                            if let Expr::List(read) = &list[2] {
+                                if matches!(
+                                    read.first(),
+                                    Some(Expr::Atom(Opcode::FileRead | Opcode::KVGet))
+                                ) {
+                                    let code = Self::lower_file_read(read, ctx, depth + 1, true)?;
+                                    return Ok(format!(
+                                        "{}llir_str_take_read(&{}, &{}, {});\n",
+                                        pad,
+                                        c_var_name(&var_name),
+                                        c_own_name(&var_name),
+                                        code
+                                    ));
+                                }
+                            }
+                        }
                         let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let target_ty = ctx.scope.get(&var_name).copied().unwrap_or(val.ty);
+                        if matches!(target_ty, ValType::Struct(_))
+                            && ctx.promoted_globals.contains(&var_name)
+                            && !ctx.in_main
+                        {
+                            return Err(CodegenError::CompileError(format!(
+                                "Cannot assign request-lifetime Struct '{}' to a global; initialize it before serving",
+                                var_name
+                            )));
+                        }
+                        if matches!(target_ty, ValType::Struct(_))
+                            && ctx.promoted_globals.contains(&var_name)
+                            && ctx.workers_started
+                        {
+                            return Err(CodegenError::CompileError(format!(
+                                "Cannot replace promoted Struct '{}' after concurrent workers start",
+                                var_name
+                            )));
+                        }
                         if target_ty == ValType::Str {
                             let cv = c_var_name(&var_name);
                             let co = c_own_name(&var_name);
@@ -4528,11 +6965,23 @@ impl Compiler {
                                     pad, co, co, co, cv, code
                                 ))
                             } else {
-                                Ok(format!("{}llir_str_assign(&{}, &{}, {});\n", pad, cv, co, code))
+                                Ok(format!(
+                                    "{}llir_str_assign(&{}, &{}, {});\n",
+                                    pad, cv, co, code
+                                ))
                             }
                         } else if target_ty == ValType::Dyn {
                             let vc = expr_to_val_code(&val)?;
                             Ok(format!("{}{} = {};\n", pad, c_var_name(&var_name), vc))
+                        } else if matches!(target_ty, ValType::Struct(_))
+                            && ctx.promoted_globals.contains(&var_name)
+                        {
+                            Ok(format!(
+                                "{}(void)llir_struct_global_assign(&{}, {});\n",
+                                pad,
+                                c_var_name(&var_name),
+                                val.code
+                            ))
                         } else if target_ty == ValType::Flt && val.ty == ValType::Int {
                             Ok(format!(
                                 "{}{} = (double)({});\n",
@@ -4541,7 +6990,12 @@ impl Compiler {
                                 val.code
                             ))
                         } else {
-                            Ok(format!("{}{} = {};\n", pad, c_var_name(&var_name), val.code))
+                            Ok(format!(
+                                "{}{} = {};\n",
+                                pad,
+                                c_var_name(&var_name),
+                                val.code
+                            ))
                         }
                     }
                     Expr::Atom(Opcode::Arr) => {
@@ -4591,7 +7045,9 @@ impl Compiler {
                         let arr = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let idx = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let val = Self::lower_expr(&list[3], ctx, depth + 1)?;
-                        if arr.ty != ValType::Arr || idx.ty != ValType::Int || val.ty != ValType::Int
+                        if arr.ty != ValType::Arr
+                            || idx.ty != ValType::Int
+                            || val.ty != ValType::Int
                         {
                             return Err(CodegenError::CompileError(
                                 "Put requires Arr, Int index, and Int value".to_string(),
@@ -4634,6 +7090,11 @@ impl Compiler {
                         }
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if matches!(val.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "Struct values cannot be nested in vectors".to_string(),
+                            ));
+                        }
                         match v.ty {
                             ValType::Vec => {
                                 if val.ty != ValType::Int {
@@ -4652,7 +7113,10 @@ impl Compiler {
                             }
                             ValType::Dyn => {
                                 let vc = expr_to_val_code(&val)?;
-                                Ok(format!("{}llir_dynvec_push(({}).v, {});\n", pad, v.code, vc))
+                                Ok(format!(
+                                    "{}llir_dynvec_push(({}).v, {});\n",
+                                    pad, v.code, vc
+                                ))
                             }
                             _ => Err(CodegenError::CompileError(
                                 "Push requires Vec or DynVec".to_string(),
@@ -4668,6 +7132,11 @@ impl Compiler {
                         let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let idx = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let val = Self::lower_expr(&list[3], ctx, depth + 1)?;
+                        if matches!(val.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "Struct values cannot be nested in vectors".to_string(),
+                            ));
+                        }
                         if idx.ty != ValType::Int {
                             return Err(CodegenError::CompileError(
                                 "VSet index must be Int".to_string(),
@@ -4735,6 +7204,11 @@ impl Compiler {
                                 "MSet key must be Str".to_string(),
                             ));
                         }
+                        if matches!(v.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "Struct values cannot be nested in Maps".to_string(),
+                            ));
+                        }
                         match m.ty {
                             ValType::Map => {
                                 if v.ty != ValType::Str {
@@ -4749,7 +7223,10 @@ impl Compiler {
                             }
                             ValType::DynMap => {
                                 let vc = expr_to_val_code(&v)?;
-                                Ok(format!("{}llir_dynmap_set({}, {}, {});\n", pad, m.code, k.code, vc))
+                                Ok(format!(
+                                    "{}llir_dynmap_set({}, {}, {});\n",
+                                    pad, m.code, k.code, vc
+                                ))
                             }
                             ValType::Dyn => {
                                 let vc = expr_to_val_code(&v)?;
@@ -4777,9 +7254,16 @@ impl Compiler {
                             ));
                         }
                         match m.ty {
-                            ValType::Map => Ok(format!("{}llir_map_del({}, {});\n", pad, m.code, k.code)),
-                            ValType::DynMap => Ok(format!("{}llir_dynmap_del({}, {});\n", pad, m.code, k.code)),
-                            ValType::Dyn => Ok(format!("{}llir_dynmap_del(({}).m, {});\n", pad, m.code, k.code)),
+                            ValType::Map => {
+                                Ok(format!("{}llir_map_del({}, {});\n", pad, m.code, k.code))
+                            }
+                            ValType::DynMap => {
+                                Ok(format!("{}llir_dynmap_del({}, {});\n", pad, m.code, k.code))
+                            }
+                            ValType::Dyn => Ok(format!(
+                                "{}llir_dynmap_del(({}).m, {});\n",
+                                pad, m.code, k.code
+                            )),
                             _ => Err(CodegenError::CompileError(
                                 "MDel requires Map or DynMap".to_string(),
                             )),
@@ -4851,44 +7335,74 @@ impl Compiler {
                         s.push_str(&format!("{}    }}\n{}}}\n", pad, pad));
                         Ok(s)
                     }
-                    Expr::Atom(Opcode::Http | Opcode::SQLExec | Opcode::Sh | Opcode::Mkdir | Opcode::WSSend) => {
+                    Expr::Atom(
+                        Opcode::Http
+                        | Opcode::SQLExec
+                        | Opcode::Sh
+                        | Opcode::Mkdir
+                        | Opcode::WSSend,
+                    ) => {
                         let e = Self::lower_expr(expr, ctx, depth + 1)?;
                         Ok(format!("{}(void){};\n", pad, e.code))
                     }
                     Expr::Atom(Opcode::WSClose) => {
                         if list.len() != 2 {
-                            return Err(CodegenError::CompileError("WSClose expects (WSClose ws)".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSClose expects (WSClose ws)".to_string(),
+                            ));
                         }
                         let ws = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if ws.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("WSClose handle must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "WSClose handle must be Int".to_string(),
+                            ));
                         }
                         Ok(format!("{}llir_ws_close({});\n", pad, ws.code))
                     }
                     Expr::Atom(Opcode::Break) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("Break takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Break takes no arguments".to_string(),
+                            ));
                         }
                         if ctx.loop_depth == 0 {
-                            return Err(CodegenError::CompileError("Break used outside loop".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Break used outside loop".to_string(),
+                            ));
                         }
                         let mut s = String::new();
+                        if ctx.loop_arena_active {
+                            s.push_str(&format!("{}llir_req_arena_leave();\n", pad));
+                        }
                         if ctx.allow_scratch_reset {
-                            s.push_str(&format!("{}llir_curr_req = NULL;\n{}llir_scratch_reset();\n", pad, pad));
+                            s.push_str(&format!(
+                                "{}llir_curr_req = NULL;\n{}llir_scratch_reset();\n",
+                                pad, pad
+                            ));
                         }
                         s.push_str(&format!("{}break;\n", pad));
                         Ok(s)
                     }
                     Expr::Atom(Opcode::Continue) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("Continue takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Continue takes no arguments".to_string(),
+                            ));
                         }
                         if ctx.loop_depth == 0 {
-                            return Err(CodegenError::CompileError("Continue used outside loop".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Continue used outside loop".to_string(),
+                            ));
                         }
                         let mut s = String::new();
+                        if ctx.loop_arena_active {
+                            s.push_str(&format!("{}llir_req_arena_reset();\n", pad));
+                        }
                         if ctx.allow_scratch_reset {
-                            s.push_str(&format!("{}llir_curr_req = NULL;\n{}llir_scratch_reset();\n", pad, pad));
+                            s.push_str(&format!(
+                                "{}llir_curr_req = NULL;\n{}llir_scratch_reset();\n",
+                                pad, pad
+                            ));
                         }
                         s.push_str(&format!("{}continue;\n", pad));
                         Ok(s)
@@ -4896,7 +7410,10 @@ impl Compiler {
                     Expr::Atom(Opcode::SQL) => {
                         let e = Self::lower_expr(expr, ctx, depth + 1)?;
                         if ctx.standalone {
-                            Ok(format!("{}printf(\"%s\", {}); fflush(stdout);\n", pad, e.code))
+                            Ok(format!(
+                                "{}printf(\"%s\", {}); fflush(stdout);\n",
+                                pad, e.code
+                            ))
                         } else {
                             Ok(format!("{}llir_print_str({});\n", pad, e.code))
                         }
@@ -4911,7 +7428,9 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::ErrClr) => {
                         if list.len() != 1 {
-                            return Err(CodegenError::CompileError("ErrClr takes no arguments".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "ErrClr takes no arguments".to_string(),
+                            ));
                         }
                         Ok(format!("{}llir_err_clr();\n", pad))
                     }
@@ -4936,7 +7455,10 @@ impl Compiler {
                     Expr::Atom(Opcode::KVGet) => {
                         let e = Self::lower_expr(expr, ctx, depth + 1)?;
                         if ctx.standalone {
-                            Ok(format!("{}printf(\"%s\", {}); fflush(stdout);\n", pad, e.code))
+                            Ok(format!(
+                                "{}printf(\"%s\", {}); fflush(stdout);\n",
+                                pad, e.code
+                            ))
                         } else {
                             Ok(format!("{}llir_print_str({});\n", pad, e.code))
                         }
@@ -4965,30 +7487,45 @@ impl Compiler {
                         match val.ty {
                             ValType::Str => {
                                 if ctx.standalone {
-                                    Ok(format!("{}printf(\"%s\", {}); fflush(stdout);\n", pad, val.code))
+                                    Ok(format!(
+                                        "{}printf(\"%s\", {}); fflush(stdout);\n",
+                                        pad, val.code
+                                    ))
                                 } else {
                                     Ok(format!("{}llir_print_str({});\n", pad, val.code))
                                 }
                             }
                             ValType::Int => {
                                 if ctx.standalone {
-                                    Ok(format!("{}printf(\"%d\\n\", {}); fflush(stdout);\n", pad, val.code))
+                                    Ok(format!(
+                                        "{}printf(\"%d\\n\", {}); fflush(stdout);\n",
+                                        pad, val.code
+                                    ))
                                 } else {
                                     Ok(format!("{}llir_print_int({});\n", pad, val.code))
                                 }
                             }
                             ValType::Flt => {
                                 if ctx.standalone {
-                                    Ok(format!("{}printf(\"%.15g\\n\", {}); fflush(stdout);\n", pad, val.code))
+                                    Ok(format!(
+                                        "{}printf(\"%.15g\\n\", {}); fflush(stdout);\n",
+                                        pad, val.code
+                                    ))
                                 } else {
                                     Ok(format!("{}llir_print_flt({});\n", pad, val.code))
                                 }
                             }
                             ValType::Dyn => {
                                 if ctx.standalone {
-                                    Ok(format!("{}printf(\"%s\", llir_val_to_str({})); fflush(stdout);\n", pad, val.code))
+                                    Ok(format!(
+                                        "{}printf(\"%s\", llir_val_to_str({})); fflush(stdout);\n",
+                                        pad, val.code
+                                    ))
                                 } else {
-                                    Ok(format!("{}llir_print_str(llir_val_to_str({}));\n", pad, val.code))
+                                    Ok(format!(
+                                        "{}llir_print_str(llir_val_to_str({}));\n",
+                                        pad, val.code
+                                    ))
                                 }
                             }
                             _ => Err(CodegenError::CompileError(
@@ -5035,7 +7572,10 @@ impl Compiler {
                     Expr::Atom(Opcode::FileRead) => {
                         let e = Self::lower_expr(expr, ctx, depth + 1)?;
                         if ctx.standalone {
-                            Ok(format!("{}printf(\"%s\", {}); fflush(stdout);\n", pad, e.code))
+                            Ok(format!(
+                                "{}printf(\"%s\", {}); fflush(stdout);\n",
+                                pad, e.code
+                            ))
                         } else {
                             Ok(format!("{}llir_print_str({});\n", pad, e.code))
                         }
@@ -5059,7 +7599,10 @@ impl Compiler {
                                 pad, pad, body.code, title.code, pad, pad, title.code, body.code, pad
                             ))
                         } else {
-                            Ok(format!("{}llir_win_msg({}, {});\n", pad, title.code, body.code))
+                            Ok(format!(
+                                "{}llir_win_msg({}, {});\n",
+                                pad, title.code, body.code
+                            ))
                         }
                     }
                     Expr::Atom(Opcode::Win) => {
@@ -5089,27 +7632,6 @@ impl Compiler {
                             }
                             s.push_str(&format!("{}    llir_ui_run();\n{}}}\n", pad, pad));
                             Ok(s)
-                        } else if ctx.standalone {
-                            let mut s = format!("{}#ifdef _WIN32\n{}{{\n", pad, pad);
-                            s.push_str(&format!("{}    WNDCLASSA _wc = {{0}};\n", pad));
-                            s.push_str(&format!("{}    _wc.lpfnWndProc = DefWindowProcA;\n", pad));
-                            s.push_str(&format!("{}    _wc.hInstance = GetModuleHandle(NULL);\n", pad));
-                            s.push_str(&format!("{}    _wc.lpszClassName = \"LLIR_WinClass\";\n", pad));
-                            s.push_str(&format!("{}    _wc.hCursor = LoadCursor(NULL, IDC_ARROW);\n", pad));
-                            s.push_str(&format!("{}    RegisterClassA(&_wc);\n", pad));
-                            s.push_str(&format!(
-                                "{}    HWND _hwnd = CreateWindowExA(0, \"LLIR_WinClass\", {}, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, {}, {}, NULL, NULL, _wc.hInstance, NULL);\n",
-                                pad, title.code, width.code, height.code
-                            ));
-                            s.push_str(&format!("{}    if (_hwnd != NULL) {{\n", pad));
-                            s.push_str(&format!("{}        MSG _msg;\n", pad));
-                            s.push_str(&format!("{}        while (GetMessageA(&_msg, NULL, 0, 0) > 0) {{\n", pad));
-                            s.push_str(&format!("{}            TranslateMessage(&_msg);\n", pad));
-                            s.push_str(&format!("{}            DispatchMessageA(&_msg);\n", pad));
-                            s.push_str(&format!("{}        }}\n", pad));
-                            s.push_str(&format!("{}    }}\n", pad));
-                            s.push_str(&format!("{}}}\n{}#endif\n", pad, pad));
-                            Ok(s)
                         } else {
                             Ok(format!(
                                 "{}llir_win_create({}, {}, {});\n",
@@ -5124,8 +7646,15 @@ impl Compiler {
                             let y = Self::lower_expr(&list[3], ctx, depth + 1)?;
                             let w = Self::lower_expr(&list[4], ctx, depth + 1)?;
                             let h = Self::lower_expr(&list[5], ctx, depth + 1)?;
-                            if txt.ty != ValType::Str || x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                                return Err(CodegenError::CompileError("UILabel expects (UILabel text x y w h)".to_string()));
+                            if txt.ty != ValType::Str
+                                || x.ty != ValType::Int
+                                || y.ty != ValType::Int
+                                || w.ty != ValType::Int
+                                || h.ty != ValType::Int
+                            {
+                                return Err(CodegenError::CompileError(
+                                    "UILabel expects (UILabel text x y w h)".to_string(),
+                                ));
                             }
                             Ok(format!(
                                 "{}(void)llir_ui_ctrl(LLIR_UI_LABEL, {}, {}, {}, {}, {}, NULL);\n",
@@ -5137,19 +7666,36 @@ impl Compiler {
                                     validate_ident(s)?;
                                     s
                                 }
-                                _ => return Err(CodegenError::CompileError("UILabel target must be identifier".to_string())),
+                                _ => {
+                                    return Err(CodegenError::CompileError(
+                                        "UILabel target must be identifier".to_string(),
+                                    ))
+                                }
                             };
                             let txt = Self::lower_expr(&list[2], ctx, depth + 1)?;
                             let x = Self::lower_expr(&list[3], ctx, depth + 1)?;
                             let y = Self::lower_expr(&list[4], ctx, depth + 1)?;
                             let w = Self::lower_expr(&list[5], ctx, depth + 1)?;
                             let h = Self::lower_expr(&list[6], ctx, depth + 1)?;
-                            if txt.ty != ValType::Str || x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                                return Err(CodegenError::CompileError("UILabel expects (UILabel var text x y w h)".to_string()));
+                            if txt.ty != ValType::Str
+                                || x.ty != ValType::Int
+                                || y.ty != ValType::Int
+                                || w.ty != ValType::Int
+                                || h.ty != ValType::Int
+                            {
+                                return Err(CodegenError::CompileError(
+                                    "UILabel expects (UILabel var text x y w h)".to_string(),
+                                ));
                             }
                             Ok(format!(
                                 "{}{} = llir_ui_ctrl(LLIR_UI_LABEL, {}, {}, {}, {}, {}, NULL);\n",
-                                pad, c_var_name(vname), txt.code, x.code, y.code, w.code, h.code
+                                pad,
+                                c_var_name(vname),
+                                txt.code,
+                                x.code,
+                                y.code,
+                                w.code,
+                                h.code
                             ))
                         } else {
                             Err(CodegenError::CompileError(
@@ -5168,20 +7714,42 @@ impl Compiler {
                                 validate_ident(s)?;
                                 s
                             }
-                            _ => return Err(CodegenError::CompileError("UIInput/UIText target must be identifier".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "UIInput/UIText target must be identifier".to_string(),
+                                ))
+                            }
                         };
                         let txt = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let x = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         let y = Self::lower_expr(&list[4], ctx, depth + 1)?;
                         let w = Self::lower_expr(&list[5], ctx, depth + 1)?;
                         let h = Self::lower_expr(&list[6], ctx, depth + 1)?;
-                        if txt.ty != ValType::Str || x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIInput/UIText expect Str text and Int coords".to_string()));
+                        if txt.ty != ValType::Str
+                            || x.ty != ValType::Int
+                            || y.ty != ValType::Int
+                            || w.ty != ValType::Int
+                            || h.ty != ValType::Int
+                        {
+                            return Err(CodegenError::CompileError(
+                                "UIInput/UIText expect Str text and Int coords".to_string(),
+                            ));
                         }
-                        let kind = if *op == Opcode::UIInput { "LLIR_UI_INPUT" } else { "LLIR_UI_TEXT" };
+                        let kind = if *op == Opcode::UIInput {
+                            "LLIR_UI_INPUT"
+                        } else {
+                            "LLIR_UI_TEXT"
+                        };
                         Ok(format!(
                             "{}{} = llir_ui_ctrl({}, {}, {}, {}, {}, {}, NULL);\n",
-                            pad, c_var_name(vname), kind, txt.code, x.code, y.code, w.code, h.code
+                            pad,
+                            c_var_name(vname),
+                            kind,
+                            txt.code,
+                            x.code,
+                            y.code,
+                            w.code,
+                            h.code
                         ))
                     }
                     Expr::Atom(Opcode::UIButton) => {
@@ -5195,8 +7763,15 @@ impl Compiler {
                         let y = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         let w = Self::lower_expr(&list[4], ctx, depth + 1)?;
                         let h = Self::lower_expr(&list[5], ctx, depth + 1)?;
-                        if lbl.ty != ValType::Str || x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIButton expects Str label and Int coords".to_string()));
+                        if lbl.ty != ValType::Str
+                            || x.ty != ValType::Int
+                            || y.ty != ValType::Int
+                            || w.ty != ValType::Int
+                            || h.ty != ValType::Int
+                        {
+                            return Err(CodegenError::CompileError(
+                                "UIButton expects Str label and Int coords".to_string(),
+                            ));
                         }
                         let cb_ref = if list.len() > 6 {
                             *ctx.ui_cb_idx += 1;
@@ -5220,7 +7795,11 @@ impl Compiler {
                                 validate_ident(s)?;
                                 s
                             }
-                            _ => return Err(CodegenError::CompileError("UICheck target must be identifier".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "UICheck target must be identifier".to_string(),
+                                ))
+                            }
                         };
                         let lbl = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let chk = Self::lower_expr(&list[3], ctx, depth + 1)?;
@@ -5228,8 +7807,16 @@ impl Compiler {
                         let y = Self::lower_expr(&list[5], ctx, depth + 1)?;
                         let w = Self::lower_expr(&list[6], ctx, depth + 1)?;
                         let h = Self::lower_expr(&list[7], ctx, depth + 1)?;
-                        if lbl.ty != ValType::Str || chk.ty != ValType::Int || x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UICheck expects Str label and Int checked/coords".to_string()));
+                        if lbl.ty != ValType::Str
+                            || chk.ty != ValType::Int
+                            || x.ty != ValType::Int
+                            || y.ty != ValType::Int
+                            || w.ty != ValType::Int
+                            || h.ty != ValType::Int
+                        {
+                            return Err(CodegenError::CompileError(
+                                "UICheck expects Str label and Int checked/coords".to_string(),
+                            ));
                         }
                         let cb_ref = if list.len() > 8 {
                             *ctx.ui_cb_idx += 1;
@@ -5254,14 +7841,24 @@ impl Compiler {
                                 validate_ident(s)?;
                                 s
                             }
-                            _ => return Err(CodegenError::CompileError("UIList target must be identifier".to_string())),
+                            _ => {
+                                return Err(CodegenError::CompileError(
+                                    "UIList target must be identifier".to_string(),
+                                ))
+                            }
                         };
                         let x = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         let y = Self::lower_expr(&list[3], ctx, depth + 1)?;
                         let w = Self::lower_expr(&list[4], ctx, depth + 1)?;
                         let h = Self::lower_expr(&list[5], ctx, depth + 1)?;
-                        if x.ty != ValType::Int || y.ty != ValType::Int || w.ty != ValType::Int || h.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIList expects Int coords".to_string()));
+                        if x.ty != ValType::Int
+                            || y.ty != ValType::Int
+                            || w.ty != ValType::Int
+                            || h.ty != ValType::Int
+                        {
+                            return Err(CodegenError::CompileError(
+                                "UIList expects Int coords".to_string(),
+                            ));
                         }
                         let cb_ref = if list.len() > 6 {
                             *ctx.ui_cb_idx += 1;
@@ -5271,7 +7868,13 @@ impl Compiler {
                         };
                         Ok(format!(
                             "{}{} = llir_ui_ctrl(LLIR_UI_LIST, \"\", {}, {}, {}, {}, {});\n",
-                            pad, c_var_name(vname), x.code, y.code, w.code, h.code, cb_ref
+                            pad,
+                            c_var_name(vname),
+                            x.code,
+                            y.code,
+                            w.code,
+                            h.code,
+                            cb_ref
                         ))
                     }
                     Expr::Atom(Opcode::UISet) => {
@@ -5283,7 +7886,9 @@ impl Compiler {
                         let w = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if w.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UISet widget must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "UISet widget must be Int".to_string(),
+                            ));
                         }
                         let vc = expr_to_str_code(&val)?;
                         Ok(format!("{}llir_ui_set_text({}, {});\n", pad, w.code, vc))
@@ -5297,7 +7902,9 @@ impl Compiler {
                         let w = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
                         if w.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIAdd widget must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "UIAdd widget must be Int".to_string(),
+                            ));
                         }
                         let vc = expr_to_str_code(&val)?;
                         Ok(format!("{}llir_ui_list_add({}, {});\n", pad, w.code, vc))
@@ -5310,7 +7917,9 @@ impl Compiler {
                         }
                         let w = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         if w.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("UIClear widget must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "UIClear widget must be Int".to_string(),
+                            ));
                         }
                         Ok(format!("{}llir_ui_clear({});\n", pad, w.code))
                     }
@@ -5337,14 +7946,10 @@ impl Compiler {
                         }
                         *ctx.thread_idx += 1;
                         let tid = *ctx.thread_idx;
-                        if ctx.standalone {
-                            Ok(format!(
-                                "{}#ifdef _WIN32\n{}{{\n{}    HANDLE _ht = CreateThread(NULL, 0, llir_thread_{}, NULL, 0, NULL);\n{}    if (_ht != NULL) {{\n{}        if (g_llir_thread_count < LLIR_MAX_THREADS) {{ g_llir_threads[g_llir_thread_count++] = _ht; }}\n{}        else {{ CloseHandle(_ht); }}\n{}    }}\n{}}}\n{}#else\n{}{{\n{}    pthread_t _pt;\n{}    if (pthread_create(&_pt, NULL, llir_thread_{}, NULL) == 0) {{\n{}        if (g_llir_thread_count < LLIR_MAX_THREADS) {{ g_llir_threads[g_llir_thread_count++] = _pt; }}\n{}        else {{ pthread_detach(_pt); }}\n{}    }}\n{}}}\n{}#endif\n",
-                                pad, pad, pad, tid, pad, pad, pad, pad, pad, pad, pad, pad, pad, tid, pad, pad, pad, pad, pad
-                            ))
-                        } else {
-                            Ok(format!("{}llir_thread_spawn(llir_thread_{});\n", pad, tid))
-                        }
+                        let freezes = Self::emit_promoted_struct_freezes(ctx, indent);
+                        let spawn = format!("{}llir_thread_spawn(llir_thread_{});\n", pad, tid);
+                        ctx.workers_started = true;
+                        Ok(format!("{}{}", freezes, spawn))
                     }
                     Expr::Atom(Opcode::If) => {
                         if list.len() != 3 && list.len() != 4 {
@@ -5371,17 +7976,33 @@ impl Compiler {
                         }
                         let cond = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let ccode = expr_to_int_cond(&cond)?;
-                        let mut s = format!("{}while ({}) {{\n", pad, ccode);
+                        let use_arena = loop_can_use_arena(expr, Some(&list[1]), &list[2..], ctx);
+                        let mut s = String::new();
+                        if use_arena {
+                            s.push_str(&format!("{}llir_req_arena_enter();\n", pad));
+                        }
+                        s.push_str(&format!("{}while ({}) {{\n", pad, ccode));
                         ctx.loop_depth += 1;
+                        let prev_arena = ctx.loop_arena_active;
+                        if use_arena {
+                            ctx.loop_arena_active = true;
+                        }
                         for item in &list[2..] {
                             s.push_str(&Self::lower_stmt(item, ctx, indent + 4, depth + 1)?);
                         }
+                        ctx.loop_arena_active = prev_arena;
                         ctx.loop_depth -= 1;
+                        if use_arena {
+                            s.push_str(&format!("{}    llir_req_arena_reset();\n", pad));
+                        }
                         if ctx.allow_scratch_reset {
                             s.push_str(&format!("{}    llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}    llir_scratch_reset();\n", pad));
                         }
                         s.push_str(&format!("{}}}\n", pad));
+                        if use_arena {
+                            s.push_str(&format!("{}llir_req_arena_leave();\n", pad));
+                        }
                         Ok(s)
                     }
                     Expr::Atom(Opcode::For) => {
@@ -5411,20 +8032,40 @@ impl Compiler {
                         *ctx.loop_idx += 1;
                         let lid = *ctx.loop_idx;
                         let cv = c_var_name(&var_name);
+                        let use_arena = loop_can_use_arena(expr, None, &list[4..], ctx);
                         let mut s = format!(
-                            "{}{{\n{}    int _fe_{} = {};\n{}    for ({} = {}; {} < _fe_{}; {}++) {{\n",
-                            pad, pad, lid, end_expr.code, pad, cv, start_expr.code, cv, lid, cv
+                            "{}{{\n{}    int _fe_{} = {};\n",
+                            pad, pad, lid, end_expr.code
                         );
+                        if use_arena {
+                            s.push_str(&format!("{}    llir_req_arena_enter();\n", pad));
+                        }
+                        s.push_str(&format!(
+                            "{}    for ({} = {}; {} < _fe_{}; {}++) {{\n",
+                            pad, cv, start_expr.code, cv, lid, cv
+                        ));
                         ctx.loop_depth += 1;
+                        let prev_arena = ctx.loop_arena_active;
+                        if use_arena {
+                            ctx.loop_arena_active = true;
+                        }
                         for item in &list[4..] {
                             s.push_str(&Self::lower_stmt(item, ctx, indent + 8, depth + 1)?);
                         }
+                        ctx.loop_arena_active = prev_arena;
                         ctx.loop_depth -= 1;
+                        if use_arena {
+                            s.push_str(&format!("{}        llir_req_arena_reset();\n", pad));
+                        }
                         if ctx.allow_scratch_reset {
                             s.push_str(&format!("{}        llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}        llir_scratch_reset();\n", pad));
                         }
-                        s.push_str(&format!("{}    }}\n{}}}\n", pad, pad));
+                        s.push_str(&format!("{}    }}\n", pad));
+                        if use_arena {
+                            s.push_str(&format!("{}    llir_req_arena_leave();\n", pad));
+                        }
+                        s.push_str(&format!("{}}}\n", pad));
                         Ok(s)
                     }
                     Expr::Atom(Opcode::Loop) => {
@@ -5433,17 +8074,33 @@ impl Compiler {
                                 "Loop expects (Loop body...)".to_string(),
                             ));
                         }
-                        let mut s = format!("{}while (1) {{\n", pad);
+                        let use_arena = loop_can_use_arena(expr, None, &list[1..], ctx);
+                        let mut s = String::new();
+                        if use_arena {
+                            s.push_str(&format!("{}llir_req_arena_enter();\n", pad));
+                        }
+                        s.push_str(&format!("{}while (1) {{\n", pad));
                         ctx.loop_depth += 1;
+                        let prev_arena = ctx.loop_arena_active;
+                        if use_arena {
+                            ctx.loop_arena_active = true;
+                        }
                         for item in &list[1..] {
                             s.push_str(&Self::lower_stmt(item, ctx, indent + 4, depth + 1)?);
                         }
+                        ctx.loop_arena_active = prev_arena;
                         ctx.loop_depth -= 1;
+                        if use_arena {
+                            s.push_str(&format!("{}    llir_req_arena_reset();\n", pad));
+                        }
                         if ctx.allow_scratch_reset {
                             s.push_str(&format!("{}    llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}    llir_scratch_reset();\n", pad));
                         }
                         s.push_str(&format!("{}}}\n", pad));
+                        if use_arena {
+                            s.push_str(&format!("{}llir_req_arena_leave();\n", pad));
+                        }
                         Ok(s)
                     }
                     Expr::Atom(Opcode::Serve | Opcode::ServeTLS) => {
@@ -5451,7 +8108,8 @@ impl Compiler {
                         let min_len = if is_tls { 5 } else { 3 };
                         if list.len() < min_len {
                             return Err(CodegenError::CompileError(if is_tls {
-                                "ServeTLS expects (ServeTLS [ip] port cert key routes...)".to_string()
+                                "ServeTLS expects (ServeTLS [ip] port cert key routes...)"
+                                    .to_string()
                             } else {
                                 "Serve expects (Serve [ip] port routes...)".to_string()
                             }));
@@ -5461,7 +8119,8 @@ impl Compiler {
                             let need = if is_tls { 6 } else { 4 };
                             if list.len() < need {
                                 return Err(CodegenError::CompileError(if is_tls {
-                                    "ServeTLS with IP expects (ServeTLS ip port cert key routes...)".to_string()
+                                    "ServeTLS with IP expects (ServeTLS ip port cert key routes...)"
+                                        .to_string()
                                 } else {
                                     "Serve with IP expects (Serve ip port routes...)".to_string()
                                 }));
@@ -5488,16 +8147,21 @@ impl Compiler {
                         }
                         let port = Self::lower_expr(port_expr, ctx, depth + 1)?;
                         if port.ty != ValType::Int {
-                            return Err(CodegenError::CompileError("Serve port must be Int".to_string()));
+                            return Err(CodegenError::CompileError(
+                                "Serve port must be Int".to_string(),
+                            ));
                         }
                         *ctx.serve_idx += 1;
                         let sid = *ctx.serve_idx;
                         let mut s = format!("{}{{\n", pad);
+                        s.push_str(&Self::emit_promoted_struct_freezes(ctx, indent + 4));
                         if is_tls {
                             let cert = Self::lower_expr(&list[cert_idx], ctx, depth + 1)?;
                             let key = Self::lower_expr(&list[cert_idx + 1], ctx, depth + 1)?;
                             if cert.ty != ValType::Str || key.ty != ValType::Str {
-                                return Err(CodegenError::CompileError("ServeTLS cert and key paths must be Str".to_string()));
+                                return Err(CodegenError::CompileError(
+                                    "ServeTLS cert and key paths must be Str".to_string(),
+                                ));
                             }
                             s.push_str(&format!(
                                 "{}    g_llir_tls_srv_ctx_{} = llir_tls_srv_bind({}, {});\n",
@@ -5520,11 +8184,19 @@ impl Compiler {
                                 "{}    int _srv_{} = llir_sock_serve_bind({}, {});\n",
                                 pad, sid, ip_code, port.code
                             ));
-                            s.push_str(&format!(
-                                "{}    if (_srv_{} >= 0) llir_sock_serve_run(_srv_{}, llir_serve_worker_{});\n",
-                                pad, sid, sid, sid
-                            ));
+                            if ctx.serve_fast_ids.contains(&sid) {
+                                s.push_str(&format!(
+                                    "{}    if (_srv_{} >= 0) {{ llir_sock_serve_set_fast_handler(llir_serve_fast_{}); llir_sock_serve_run(_srv_{}, llir_serve_worker_{}); llir_sock_serve_set_fast_handler(NULL); }}\n",
+                                    pad, sid, sid, sid, sid
+                                ));
+                            } else {
+                                s.push_str(&format!(
+                                    "{}    if (_srv_{} >= 0) llir_sock_serve_run(_srv_{}, llir_serve_worker_{});\n",
+                                    pad, sid, sid, sid
+                                ));
+                            }
                         }
+                        ctx.workers_started = true;
                         s.push_str(&format!("{}}}\n", pad));
                         Ok(s)
                     }
@@ -5541,46 +8213,17 @@ impl Compiler {
                                 "Route method and pattern must be Str".to_string(),
                             ));
                         }
-                        let outer_keys: HashSet<String> = ctx.scope.keys().cloned().collect();
-                        let mut route_scope = ctx.scope.clone();
-                        let mut route_locals: HashMap<String, ValType> = HashMap::new();
-                        for _ in 0..2 {
-                            for item in &list[3..] {
-                                Self::collect_locals(item, ctx.fn_sigs, &mut route_scope, &mut route_locals, depth + 1)?;
-                            }
-                        }
-                        let mut s = format!(
-                            "{}if (!llir_handled && llir_route_match(llir_curr_req, {}, {})) {{\n",
-                            pad, method.code, pat.code
-                        );
-                        s.push_str(&format!("{}    llir_handled = 1;\n", pad));
-                        let mut sorted_rl: Vec<String> = route_locals.keys().cloned().collect();
-                        sorted_rl.sort();
-                        for vname in &sorted_rl {
-                            if !outer_keys.contains(vname) {
-                                s.push_str(&Self::emit_local_decl(vname, route_locals[vname], indent + 4));
-                            }
-                        }
-                        let mut rctx = LoweringCtx {
-                            fn_sigs: ctx.fn_sigs,
-                            scope: &mut route_scope,
-                            thread_idx: ctx.thread_idx,
-                            ui_cb_idx: ctx.ui_cb_idx,
-                            serve_idx: ctx.serve_idx,
-                            loop_idx: ctx.loop_idx,
-                            loop_depth: 0,
-                            standalone: ctx.standalone,
-                            allow_scratch_reset: ctx.allow_scratch_reset,
-                            in_main: ctx.in_main,
-                            has_curr_req: ctx.has_curr_req,
-                            serve_done_label: ctx.serve_done_label.clone(),
-                            fn_ret_type: ctx.fn_ret_type,
-                        };
-                        for item in &list[3..] {
-                            s.push_str(&Self::lower_stmt(item, &mut rctx, indent + 4, depth + 1)?);
-                        }
-                        s.push_str(&format!("{}}}\n", pad));
-                        Ok(s)
+                        Self::lower_route_body_block(
+                            &format!(
+                                "if (!llir_handled && llir_route_match(llir_curr_req, {}, {}))",
+                                method.code, pat.code
+                            ),
+                            &list[3..],
+                            ctx,
+                            indent,
+                            depth,
+                            None,
+                        )
                     }
                     Expr::Atom(Opcode::Sleep) => {
                         if list.len() != 2 {
@@ -5661,7 +8304,10 @@ impl Compiler {
                                 "{}    if (_bsock >= 0 && _bport >= 0 && _bport <= 65535) {{\n",
                                 pad
                             ));
-                            s.push_str(&format!("{}        struct sockaddr_in addr = {{0}};\n", pad));
+                            s.push_str(&format!(
+                                "{}        struct sockaddr_in addr = {{0}};\n",
+                                pad
+                            ));
                             s.push_str(&format!("{}        addr.sin_family = AF_INET;\n", pad));
                             s.push_str(&format!(
                                 "{}        addr.sin_port = htons((uint16_t)_bport);\n",
@@ -5812,6 +8458,28 @@ impl Compiler {
                             ))
                         }
                     }
+                    Expr::Atom(Opcode::RespFile) => {
+                        if !ctx.in_route {
+                            return Err(CodegenError::CompileError(
+                                "RespFile is only valid inside a Serve route".to_string(),
+                            ));
+                        }
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "RespFile expects (RespFile path)".to_string(),
+                            ));
+                        }
+                        let path = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if path.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "RespFile path must be Str".to_string(),
+                            ));
+                        }
+                        Ok(format!(
+                            "{}llir_sock_resp_file(llir_tls_get_sock(), {});\n",
+                            pad, path.code
+                        ))
+                    }
                     Expr::Atom(Opcode::Close) => {
                         if list.len() != 2 {
                             return Err(CodegenError::CompileError(
@@ -5841,14 +8509,23 @@ impl Compiler {
     fn ensure_cached_runtime_libs(compiler_cmd: &str) -> Result<Vec<PathBuf>, CodegenError> {
         let cache_dir = std::env::temp_dir().join("llir_rt_cache");
         let _ = fs::create_dir_all(&cache_dir);
-        let fwd_path = cache_dir.join("runtime_fwd.h");
-        let prelude_path = cache_dir.join("rt_prelude.h");
-        let inc_hash = fnv1a_64(format!("{}{}", RUNTIME_FWD_H, RT_PRELUDE_H).as_bytes());
-        let stamp_path = cache_dir.join(format!("hdr_{:016x}.stamp", inc_hash));
-        if !stamp_path.exists() || !fwd_path.exists() || !prelude_path.exists() {
-            fs::write(&fwd_path, RUNTIME_FWD_H)?;
-            fs::write(&prelude_path, RT_PRELUDE_H)?;
-            let _ = fs::write(&stamp_path, b"1");
+        let inc_hash = fnv1a_64_update(fnv1a_64(RUNTIME_FWD_H.as_bytes()), RT_PRELUDE_H.as_bytes());
+        let include_dir = cache_dir.join(format!("include_v2_{inc_hash:016x}"));
+        fs::create_dir_all(&include_dir)?;
+        for (name, content) in [
+            ("runtime_fwd.h", RUNTIME_FWD_H),
+            ("rt_prelude.h", RT_PRELUDE_H),
+        ] {
+            let path = include_dir.join(name);
+            if !path.exists() {
+                let (tmp, _guard) = create_unique_temp_file("h")?;
+                fs::write(&tmp, content)?;
+                if let Err(err) = fs::rename(&tmp, &path) {
+                    if !path.exists() {
+                        return Err(CodegenError::IoError(err));
+                    }
+                }
+            }
         }
 
         let modules: [(&str, &str); 5] = [
@@ -5860,19 +8537,26 @@ impl Compiler {
         ];
 
         let mut obj_paths = Vec::with_capacity(modules.len());
-        let mut archive_key = format!("{}:{}:{:016x}", compiler_cmd, cfg!(windows), inc_hash);
+        let platform_key: &[u8] = if cfg!(windows) { b"true" } else { b"false" };
+        let inc_hash_hex = format!("{:016x}", inc_hash);
+        let mut archive_hash = fnv1a_64(compiler_cmd.as_bytes());
+        archive_hash = fnv1a_64_update(archive_hash, b":");
+        archive_hash = fnv1a_64_update(archive_hash, platform_key);
+        archive_hash = fnv1a_64_update(archive_hash, b":");
+        archive_hash = fnv1a_64_update(archive_hash, inc_hash_hex.as_bytes());
 
         for (mod_name, mod_src) in &modules {
-            let key = format!(
-                "{}:{}:{:016x}:{}",
-                compiler_cmd,
-                cfg!(windows),
-                inc_hash,
-                mod_src
-            );
-            let hash = fnv1a_64(key.as_bytes());
-            archive_key.push_str(&format!(":{:016x}", hash));
-            let obj_path = cache_dir.join(format!("llir_mod_{}_{:016x}.o", mod_name, hash));
+            let mut hash = fnv1a_64(compiler_cmd.as_bytes());
+            hash = fnv1a_64_update(hash, b":");
+            hash = fnv1a_64_update(hash, platform_key);
+            hash = fnv1a_64_update(hash, b":");
+            hash = fnv1a_64_update(hash, inc_hash_hex.as_bytes());
+            hash = fnv1a_64_update(hash, b":");
+            hash = fnv1a_64_update(hash, mod_src.as_bytes());
+            archive_hash = fnv1a_64_update(archive_hash, b":");
+            let module_hash_hex = format!("{:016x}", hash);
+            archive_hash = fnv1a_64_update(archive_hash, module_hash_hex.as_bytes());
+            let obj_path = cache_dir.join(format!("llir_mod_v2_{}_{:016x}.o", mod_name, hash));
 
             if !obj_path.exists() {
                 let (temp_c, _c_guard) = create_unique_temp_file("c")?;
@@ -5889,7 +8573,7 @@ impl Compiler {
                         "-DLLIR_RT_EXPORT=1",
                         "-DLLIR_RT_FLAT_INC=1",
                         "-I",
-                        cache_dir.to_str().unwrap(),
+                        include_dir.to_str().unwrap(),
                         "-c",
                         temp_c.to_str().unwrap(),
                         "-o",
@@ -5915,8 +8599,7 @@ impl Compiler {
         }
 
         if let Some(ar_cmd) = find_archiver() {
-            let arch_hash = fnv1a_64(archive_key.as_bytes());
-            let lib_path = cache_dir.join(format!("libllir_rt_{:016x}.a", arch_hash));
+            let lib_path = cache_dir.join(format!("libllir_rt_v2_{:016x}.a", archive_hash));
             if !lib_path.exists() {
                 let (temp_a, _a_guard) = create_unique_temp_file("a")?;
                 let _ = fs::remove_file(&temp_a);
@@ -5926,10 +8609,11 @@ impl Compiler {
                     ar.arg(op);
                 }
                 let out = ar.output()?;
-                if out.status.success() {
-                    if fs::rename(&temp_a, &lib_path).is_err() && !lib_path.exists() {
-                        let _ = fs::copy(&temp_a, &lib_path);
-                    }
+                if out.status.success()
+                    && fs::rename(&temp_a, &lib_path).is_err()
+                    && !lib_path.exists()
+                {
+                    let _ = fs::copy(&temp_a, &lib_path);
                 }
             }
             if lib_path.exists() {
@@ -6003,7 +8687,8 @@ impl Compiler {
         } else {
             "gcc"
         };
-        let rt_libs = Self::ensure_cached_runtime_libs(if cfg!(windows) { "clang" } else { "gcc" })?;
+        let rt_libs =
+            Self::ensure_cached_runtime_libs(if cfg!(windows) { "clang" } else { "gcc" })?;
 
         let mut cmd = Command::new(compiler_cmd);
         if !use_tcc {

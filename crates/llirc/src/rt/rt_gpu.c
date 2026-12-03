@@ -64,8 +64,7 @@ typedef struct LlirGpuApi {
 
 LLIR_GLOBAL LlirGpuApi g_llir_gpu = {0};
 
-LLIR_FN int llir_gpu_ensure(void) {
-    if (g_llir_gpu.loaded) return g_llir_gpu.ok;
+static void llir_gpu_init(void) {
     g_llir_gpu.loaded = 1;
 #ifdef _WIN32
     llir_s3_lib_t lib = LoadLibraryA("OpenCL.dll");
@@ -73,7 +72,7 @@ LLIR_FN int llir_gpu_ensure(void) {
     llir_s3_lib_t lib = dlopen("libOpenCL.so.1", RTLD_LAZY);
     if (!lib) lib = dlopen("libOpenCL.so", RTLD_LAZY);
 #endif
-    if (!lib) return 0;
+    if (!lib) return;
     llir_s3_load_sym(lib, "clGetPlatformIDs", &g_llir_gpu.get_platforms, sizeof(void*));
     llir_s3_load_sym(lib, "clGetPlatformInfo", &g_llir_gpu.get_platform_info, sizeof(void*));
     llir_s3_load_sym(lib, "clGetDeviceIDs", &g_llir_gpu.get_devices, sizeof(void*));
@@ -96,14 +95,14 @@ LLIR_FN int llir_gpu_ensure(void) {
         !g_llir_gpu.create_queue || !g_llir_gpu.create_buf || !g_llir_gpu.create_prog ||
         !g_llir_gpu.build_prog || !g_llir_gpu.create_kernel || !g_llir_gpu.set_arg ||
         !g_llir_gpu.enqueue_nd || !g_llir_gpu.enqueue_read || !g_llir_gpu.finish) {
-        return 0;
+        return;
     }
 
     llir_cl_uint np = 0;
-    if (g_llir_gpu.get_platforms(0, NULL, &np) != 0 || np == 0) return 0;
+    if (g_llir_gpu.get_platforms(0, NULL, &np) != 0 || np == 0) return;
     if (np > 16) np = 16;
     llir_cl_platform plats[16];
-    if (g_llir_gpu.get_platforms(np, plats, NULL) != 0) return 0;
+    if (g_llir_gpu.get_platforms(np, plats, NULL) != 0) return;
 
     llir_cl_platform chosen_p = NULL;
     llir_cl_device chosen_d = NULL;
@@ -121,13 +120,13 @@ LLIR_FN int llir_gpu_ensure(void) {
             }
         }
     }
-    if (!chosen_d) return 0;
+    if (!chosen_d) return;
 
     llir_cl_int err = 0;
     g_llir_gpu.ctx = g_llir_gpu.create_ctx(NULL, 1, &chosen_d, NULL, NULL, &err);
-    if (!g_llir_gpu.ctx || err != 0) return 0;
+    if (!g_llir_gpu.ctx || err != 0) return;
     g_llir_gpu.queue = g_llir_gpu.create_queue(g_llir_gpu.ctx, chosen_d, 0, &err);
-    if (!g_llir_gpu.queue || err != 0) return 0;
+    if (!g_llir_gpu.queue || err != 0) return;
     g_llir_gpu.dev = chosen_d;
     snprintf(g_llir_gpu.platform_name, sizeof(g_llir_gpu.platform_name), "OpenCL");
     snprintf(g_llir_gpu.device_name, sizeof(g_llir_gpu.device_name), "GPU");
@@ -139,23 +138,30 @@ LLIR_FN int llir_gpu_ensure(void) {
         g_llir_gpu.get_device_info(chosen_d, 0x1002u, sizeof(g_llir_gpu.compute_units), &g_llir_gpu.compute_units, NULL);
     }
     g_llir_gpu.ok = 1;
-    return 1;
 }
+
+LLIR_ONCE_DEFINE(g_llir_gpu_once, llir_gpu_init)
+
+LLIR_FN int llir_gpu_ensure(void) {
+    if (!g_llir_gpu_once_run()) return 0;
+    return g_llir_gpu.ok;
+}
+
 
 LLIR_FN int llir_gpu_available(void) {
     return llir_gpu_ensure();
 }
 
-LLIR_FN int llir_vk_device_count(void) {
-    static int cached = -1;
-    if (cached >= 0) return cached;
-    cached = 0;
+static int g_llir_vk_device_count;
+
+static void llir_vk_device_count_init(void) {
+    /* The value starts at zero, so missing Vulkan support is cached as zero. */
 #ifdef _WIN32
     llir_s3_lib_t lib = LoadLibraryA("vulkan-1.dll");
 #else
     llir_s3_lib_t lib = dlopen("libvulkan.so.1", RTLD_LAZY);
 #endif
-    if (!lib) return 0;
+    if (!lib) return;
     typedef struct LlirVkInstInfo {
         int sType; const void* pNext; uint32_t flags; const void* pApp;
         uint32_t enabledLayers; const char* const* ppLayers;
@@ -175,11 +181,17 @@ LLIR_FN int llir_vk_device_count(void) {
         void* inst = NULL;
         if (vkCreate(&ii, NULL, &inst) == 0 && inst) {
             uint32_t cnt = 0;
-            if (vkEnum(inst, &cnt, NULL) == 0) cached = (int)cnt;
+            if (vkEnum(inst, &cnt, NULL) == 0) g_llir_vk_device_count = (int)cnt;
             if (vkDestroy) vkDestroy(inst, NULL);
         }
     }
-    return cached;
+}
+
+LLIR_ONCE_DEFINE(g_llir_vk_once, llir_vk_device_count_init)
+
+LLIR_FN int llir_vk_device_count(void) {
+    if (!g_llir_vk_once_run()) return 0;
+    return g_llir_vk_device_count;
 }
 
 LLIR_FN const char* llir_gpu_info(void) {

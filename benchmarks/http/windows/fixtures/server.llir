@@ -1,0 +1,19 @@
+(Set db (ArgGet 1))
+(Set port (Int (ArgGet 2)))
+(Serve "127.0.0.1" port
+    (Route "GET" "/bench" (Resp 200 "text/plain" "ok"))
+    (Route "GET" "/slow"
+        (Sleep 20)
+        (Resp 200 "text/plain" "slow"))
+    (Route "GET" "/json"
+        (Set items (V "alpha" "beta" "gamma"))
+        (Set obj (M "ok" 1 "n" 42 "items" items))
+        (Resp 200 "application/json" (JEnc obj)))
+    (Route "POST" "/echo"
+        (Resp 200 "text/plain" (ReqBody)))
+    (Route "GET" "/notes"
+        (Set rows (SQL db "SELECT id, title, body FROM notes WHERE tag = ? ORDER BY id" "bench"))
+        (Resp 200 "application/json" rows))
+    (Route "POST" "/notes"
+        (SQLExec db "UPDATE notes SET body = ? WHERE id = 1" (ReqBody))
+        (Resp 200 "text/plain" "ok")))

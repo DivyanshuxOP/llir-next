@@ -7,16 +7,24 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
+env:
+  # The C harnesses check child exit status. Make UBSan findings fail the job.
+  UBSAN_OPTIONS: halt_on_error=1
+
 jobs:
   test-ubuntu:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install system deps
-        run: sudo apt-get update && sudo apt-get install -y gcc libsqlite3-dev libcurl4 libssl-dev libncursesw6
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Install native test dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc libsqlite3-dev libcurl4 libssl-dev libncursesw6 openssl python3
+      # Cap concurrency for socket-heavy native integration tests.
+      - name: Run workspace tests and native sanitizer harnesses
+        run: cargo test --workspace --locked -- --test-threads=4
       - name: Verify install.sh & strict C11 build
         run: |
           bash ./install.sh
@@ -34,15 +42,19 @@ jobs:
         run: |
           $rel = Invoke-RestMethod "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest"
           $asset = $rel.assets | Where-Object { $_.name -like '*ucrt-x86_64.zip' } | Select-Object -First 1
+          if (-not $asset) { throw "No x86_64 UCRT llvm-mingw archive in release $($rel.tag_name)" }
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\llvm-mingw" | Out-Null
           tar -xf "$env:RUNNER_TEMP\llvm-mingw.zip" -C "$env:RUNNER_TEMP\llvm-mingw"
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract llvm-mingw" }
           $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
+          if (-not (Test-Path "$bin\clang.exe" -PathType Leaf)) { throw "llvm-mingw clang.exe is missing" }
           "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Check clang availability
         run: clang --version
-      - name: Run workspace tests
-        run: cargo test --workspace
+      # Use the same cap as Linux; uncapped runs can leave several server tests hanging.
+      - name: Run workspace tests and native sanitizer harnesses
+        run: cargo test --workspace --locked -- --test-threads=4
       - name: Build release binary
         run: powershell -ExecutionPolicy Bypass -File .\install.ps1
 
@@ -62,22 +74,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install native release dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y gcc libsqlite3-dev libcurl4-openssl-dev libssl-dev libncurses-dev
       - name: Build & Package Linux
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo build --release --bin llirc
-          mkdir -p dist && cp target/release/llirc README.md install.sh dist/
+          cargo build --release --locked --bin llirc
+          mkdir -p dist/docs/releases && cp target/release/llirc README.md ABOUT.md LICENSE install.sh dist/
+          cp docs/releases/v1.0.0-release-notes.md dist/docs/releases/
+          ./target/release/llirc --version
           tar -czf ${{ matrix.artifact }}.tar.gz -C dist .
+      - name: Install llvm-mingw (UCRT x86_64)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like '*ucrt-x86_64.zip' } | Select-Object -First 1
+          if (-not $asset) { throw "No x86_64 UCRT llvm-mingw archive in release $($rel.tag_name)" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\llvm-mingw" | Out-Null
+          tar -xf "$env:RUNNER_TEMP\llvm-mingw.zip" -C "$env:RUNNER_TEMP\llvm-mingw"
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract llvm-mingw" }
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
+          if (-not (Test-Path "$bin\clang.exe" -PathType Leaf)) { throw "llvm-mingw clang.exe is missing" }
+          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build & Package Windows
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          cargo build --release --bin llirc
+          cargo build --release --locked --bin llirc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target\release\llirc.exe, README.md, install.ps1 dist\
+          New-Item -ItemType Directory -Force -Path dist\docs\releases | Out-Null
+          Copy-Item target\release\llirc.exe, README.md, ABOUT.md, LICENSE, install.ps1 dist\
+          Copy-Item docs\releases\v1.0.0-release-notes.md dist\docs\releases\
+          target\release\llirc.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist\* -DestinationPath ${{ matrix.artifact }}.zip
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
           files: |
             ${{ matrix.artifact }}.*
+          body_path: docs/releases/v1.0.0-release-notes.md

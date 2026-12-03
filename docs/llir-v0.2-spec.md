@@ -8,7 +8,7 @@
 
 ## 1. Overview & Motivation
 
-LLIR v0.1 proved sub-15 KB native binary compilation and ultra-dense raw TCP socket loops via S-expression opcodes. However, real-world backend services and automation bots (such as `personal-api` on `dzai` and `show_tracker.py`) require:
+LLIR v0.1 proved sub-15 KB native binary compilation and ultra-dense raw TCP socket loops via S-expression opcodes. However, real-world backend services and automation jobs require:
 
 1. **Dynamic UTF-8 Strings** (concatenation, slicing, splitting, URL-encoding, int/float conversion) without manual fixed-byte buffers.
 2. **Growable Collections** (`Vec` and `Map`) with bounds-checked access and compact literal forms.
@@ -17,7 +17,7 @@ LLIR v0.1 proved sub-15 KB native binary compilation and ultra-dense raw TCP soc
 5. **Declarative HTTP Server & Routing** (`Serve`, `Route`, `ReqMethod`, `ReqPath`, `ReqQuery`, `ReqBody`, `ReqHeader`, `Resp`) alongside header-aware HTTP/HTTPS client requests.
 6. **Deterministic Memory Safety** via explicit linear bump arenas, scoped arenas, per-request automatic arena reset, and panic-free bounds semantics.
 
-LLIR v0.2 preserves all v0.1 opcodes (`Fn`, `Call`, `While`, `Loop`, `If`, `Sleep`, `Ret`, `Arr`, `Put`, `Get`, `Exec`, `Msg`, `Win`, `FW`, `FR`, `S`, `B`, `L`, `A`, `W`, `R`, `C`, `T`, `Http`, `KVSet`, `KVGet`, `Set`, `+`, `-`, `*`, `/`, `==`, `<`, `>`, `P`) while extending the language for full parity with Python/FastAPI and C++ (`cpp-httplib` + `nlohmann/json` + `sqlite3`) backends.
+LLIR v0.2 preserves all v0.1 opcodes (`Fn`, `Call`, `While`, `Loop`, `If`, `Sleep`, `Ret`, `Arr`, `Put`, `Get`, `Exec`, `Msg`, `Win`, `FW`, `FR`, `S`, `B`, `L`, `A`, `W`, `R`, `C`, `T`, `Http`, `KVSet`, `KVGet`, `Set`, `+`, `-`, `*`, `/`, `==`, `<`, `>`, `P`) while extending the language for feature coverage for common native and web-service workloads.
 
 ---
 
@@ -52,6 +52,7 @@ All string results are allocated in the currently active arena. Strings are immu
 | `Cat` | `(Cat a b ...)` | Concatenates 2 or more `Str` values (auto-coercing `Nil` to `""`). Returns new `Str`. | Variadic avoids nested `(Cat ... (Cat ...))` |
 | `Len` | `(Len s)` | Returns UTF-8 byte length (`Int`) of `s` (or `0` if `Nil`). | 4 tokens for `(Len s)` |
 | `EqS` | `(EqS a b)` | Returns `1` if `a` and `b` are byte-identical strings, else `0`. | Safe against `Nil` |
+| `EqSCT` | `(EqSCT a b)` | Constant-time content comparison for equal-length `Str` values; length is public and a mismatch returns `0`. Use fixed-length values for digest/MAC checks. | Requires `Str` operands |
 | `Has` | `(Has s sub)` | Returns `1` if `sub` is a substring of `s`, else `0`. | Returns `1` when `sub` is `""` |
 | `Str` | `(Str n)` | Formats `Int`, `Flt`, or `Str` into a decimal `Str` (`Nil` -> `""`). | 3 tokens for `(Str n)` |
 | `Int` | `(Int s)` | Parses decimal `Str` (or truncates `Flt`) to `i64`. Returns `0` and sets `(Err)` on invalid input. | Clamps/errors cleanly |
@@ -62,6 +63,8 @@ All string results are allocated in the currently active arena. Strings are immu
 | `Starts` | `(Starts s prefix)` | Returns `1` if `s` starts with `prefix`, else `0`. | Replaces regex prefix matching |
 | `Trim` | `(Trim s)` | Strips leading and trailing ASCII whitespace, returning new `Str`. | Zero-copy slice when possible |
 | `UrlEnc` | `(UrlEnc s)` | RFC 3986 percent-encodes `s` for URL query parameters. | Safe for spaces/unicode |
+| `B64Enc` | `(B64Enc text)` | Encodes the UTF-8 bytes of `text` using padded RFC 4648 Base64 with the standard alphabet. Returns `Str`. |
+| `B64Dec` | `(B64Dec base64)` | Strictly decodes canonical padded RFC 4648 Base64 as NUL-free UTF-8 text. Returns `""` and sets `(Err)` for malformed Base64, embedded NUL, or invalid UTF-8; success clears `(Err)`. |
 
 ### 3.2 Vectors & Maps
 Collections allocate their backing storage inside the active arena and preserve insertion order.
@@ -178,127 +181,6 @@ All dynamic strings, `Vec`s, `Map`s, JSON trees, and SQLite result sets allocate
 
 ---
 
-## 5. Complete Reference Programs
+## 5. Archived Reference Status
 
-### 5.1 Full `personal-api` (Auth, Telemetry, SQLite Notes CRUD + KV Store)
-Matches `personal-api/main.py` and `personal-api/cpp/main.cpp` endpoint-for-endpoint (`GET /`, `GET /health`, `GET /system`, `GET/POST /notes`, `GET/DELETE /notes/:id`, `GET /kv`, `GET/POST/DELETE /kv/:key`, `X-API-Key` auth):
-
-```scheme
-(Set db (Env "DB_PATH" "/home/ubuntu/personal-api/data.db"))
-(Set key (Env "PERSONAL_API_KEY" "baba-saheb-secret-api-key-2026"))
-(Set port (Int (Env "PORT" "8088")))
-(SQL db "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL, category TEXT DEFAULT 'general', created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);")
-(Fn j (s c o) (Resp s c "application/json" (JEnc o)))
-(Fn jm (s c k v) (Call j s c (M k v)))
-(Fn auth (s) (If (And (Not (EqS key "")) (Not (EqS (ReqHeader "X-API-Key") key))) (Do (Call jm s 401 "detail" "Invalid or missing X-API-Key header") (Ret 0)) (Ret 1)))
-(Fn sys_info (s)
-  (Set tot 0) (Set av 0)
-  (Each (Split (FR "/proc/meminfo") "\n") ln (Set w (Words ln)) (If (>= (VLen w) 2) (Do (If (EqS (VGet w 0) "MemTotal:") (Set tot (/ (Int (VGet w 1)) 1024))) (If (EqS (VGet w 0) "MemAvailable:") (Set av (/ (Int (VGet w 1)) 1024))))))
-  (Set used (- tot av)) (Set upct (If (> tot 0) (Round (/ (* (Flt used) 100) (Flt tot)) 0) 0))
-  (Set dw (Words (Sh "df -B1 / | tail -n 1"))) (Set dtot (Flt (VGet dw 1))) (Set dfree (Flt (VGet dw 3))) (Set dused (Flt (VGet dw 2)))
-  (Vec dc) (Each (Split (Sh "docker ps --format '{{.Names}} ({{.Status}})' 2>/dev/null") "\n") ln (Set t (Trim ln)) (If (> (Len t) 0) (Push dc t)))
-  (Vec pm) (Set pj (JDec (Sh "pm2 jlist 2>/dev/null")))
-  (If pj (Each pj p (Push pm (M "name" (Or (JGet p "name") "unknown") "status" (Or (JGet p "pm2_env.status") "unknown") "memory_mb" (Round (/ (Flt (Or (JGet p "monit.memory") 0)) 1048576) 1) "cpu_pct" (Or (JGet p "monit.cpu") 0)))))
-  (Set lw (Words (FR "/proc/loadavg")))
-  (Call j s 200 (M
-    "memory" (M "total_mb" tot "used_mb" used "available_mb" av "used_pct" upct)
-    "disk" (M "total_gb" (Round (/ dtot 1073741824) 1) "free_gb" (Round (/ dfree 1073741824) 1) "used_pct" (If (> dtot 0) (Round (/ (* dused 100) dtot) 0) 0))
-    "docker_containers" dc "pm2_processes" pm "load_average" (V (Flt (VGet lw 0)) (Flt (VGet lw 1)) (Flt (VGet lw 2))))))
-(Serve port
-  (Route "GET" "/" (Call j req 200 (M "service" "Personal Data API" "status" "online" "docs" "/docs" "timestamp" (Now))))
-  (Route "GET" "/health" (Call jm req 200 "status" "ok"))
-  (If (Not (Call auth req)) (Ret 0))
-  (Route "GET" "/system" (Call sys_info req))
-  (Route "GET" "/notes"
-    (Set cat (ReqQuery "category")) (Set srch (ReqQuery "search"))
-    (Set q "SELECT id,title,content,category,created_at,updated_at FROM notes WHERE 1=1") (Vec args)
-    (If (> (Len cat) 0) (Do (Set q (Cat q " AND category = ?")) (Push args cat)))
-    (If (> (Len srch) 0) (Do (Set q (Cat q " AND (title LIKE ? OR content LIKE ?)")) (Set pat (Cat "%" srch "%")) (Push args pat pat)))
-    (Call j req 200 (SQLExec db (Cat q " ORDER BY id DESC") args)))
-  (Route "POST" "/notes"
-    (Set b (JDec (ReqBody))) (If (Not b) (Ret (Call jm req 400 "detail" "Invalid JSON payload")))
-    (Set now (Now))
-    (SQLExec db "INSERT INTO notes (title,content,category,created_at,updated_at) VALUES (?,?,?,?,?)" (Or (JGet b "title") "") (Or (JGet b "content") "") (Or (JGet b "category") "general") now now)
-    (Call j req 200 (M "id" (SQLId db) "message" "Note created successfully")))
-  (Route "GET" "/notes/:id"
-    (Set rows (SQLExec db "SELECT * FROM notes WHERE id = ?" (Int (Param "id"))))
-    (If (== (VLen rows) 0) (Call jm req 404 "detail" "Note not found") (Call j req 200 (VGet rows 0))))
-  (Route "DELETE" "/notes/:id"
-    (If (== (SQLExec db "DELETE FROM notes WHERE id = ?" (Int (Param "id"))) 0) (Call jm req 404 "detail" "Note not found") (Call jm req 200 "message" "Note deleted successfully")))
-  (Route "GET" "/kv" (Call j req 200 (SQLExec db "SELECT key, updated_at FROM kv_store ORDER BY updated_at DESC")))
-  (Route "GET" "/kv/:key"
-    (Set k (Param "key")) (Set rows (SQLExec db "SELECT value, updated_at FROM kv_store WHERE key = ?" k))
-    (If (== (VLen rows) 0) (Ret (Call jm req 404 "detail" (Cat "Key '" k "' not found"))))
-    (Set row (VGet rows 0)) (Set raw (MGet row "value")) (Set pv (JDec raw))
-    (Call j req 200 (M "key" k "data" (If (Err) raw pv) "updated_at" (MGet row "updated_at"))))
-  (Route "POST" "/kv/:key"
-    (Set k (Param "key")) (Set b (JDec (ReqBody))) (If (Not b) (Ret (Call jm req 400 "detail" "Invalid JSON payload")))
-    (Set now (Now))
-    (SQLExec db "INSERT INTO kv_store (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at" k (JEnc (MGet b "data")) now)
-    (Call j req 200 (M "message" (Cat "Key '" k "' saved successfully") "updated_at" now)))
-  (Route "DELETE" "/kv/:key"
-    (Set k (Param "key"))
-    (If (== (SQLExec db "DELETE FROM kv_store WHERE key = ?" k) 0) (Call jm req 404 "detail" (Cat "Key '" k "' not found")) (Call jm req 200 "message" (Cat "Key '" k "' deleted successfully"))))
-  (Call jm req 404 "detail" "Not found"))
-```
-
-### 5.2 Full `show_tracker` (TVMaze + AniList GraphQL + IST Formatting + Discord Webhook)
-Matches `show_tracker.py` with bounded per-iteration `(Scope ...)` arena cleanup:
-
-```scheme
-(Set wh (Env "DISCORD_WEBHOOK" "https://discord.com/api/webhooks/1553313795709997066/cFdYq-FJdVkqUbVV-84tNcRzdSS-rtL0F5D3-qJqlMscOfApEl_fq5HeczVhH2Fse4P_"))
-(Set shows_f "/home/ubuntu/personal-bot/tracked_shows.json")
-(Set state_f "/home/ubuntu/personal-bot/show_tracker_state.json")
-(Set def_shows "[{\"name\":\"Lanterns\",\"query\":\"Lanterns\"},{\"name\":\"Mushoku Tensei: Jobless Reincarnation\",\"query\":\"Mushoku Tensei\"}]")
-(Fn pad2 (n) (Ret (If (< n 10) (Cat "0" (Str n)) (Str n))))
-(Fn tvmaze (q)
-  (Set r (Http "GET" (Cat "https://api.tvmaze.com/singlesearch/shows?q=" (UrlEnc q) "&embed=nextepisode") ""))
-  (If (!= (HttpStatus) 200) (Ret 0))
-  (Set as (JGet r "_embedded.nextepisode.airstamp")) (If (EqS as "") (Ret 0))
-  (Set ep (TParse as))
-  (Ret (M "show_name" (Or (JGet r "name") q) "season" (Or (JGet r "_embedded.nextepisode.season") 1) "episode" (Or (JGet r "_embedded.nextepisode.number") 1) "ep_name" (Or (JGet r "_embedded.nextepisode.name") "TBA") "air_ist" (TFmt ep 19800 "%A, %d %B %Y at %I:%M %p IST") "air_epoch" ep "image" (JGet r "image.medium"))))
-(Fn anilist (q)
-  (Set req (M "query" "query ($search: String) { Media (search: $search, type: ANIME) { id title { romaji english } coverImage { medium } nextAiringEpisode { airingAt episode } } }" "variables" (M "search" q)))
-  (Set r (Http "POST" "https://graphql.anilist.co" (JEnc req) "Content-Type: application/json"))
-  (If (!= (HttpStatus) 200) (Ret 0))
-  (Set ep (JGet r "data.Media.nextAiringEpisode.airingAt")) (If (== ep 0) (Ret 0))
-  (Set n (Or (JGet r "data.Media.nextAiringEpisode.episode") 1))
-  (Ret (M "show_name" (Or (JGet r "data.Media.title.english") (JGet r "data.Media.title.romaji") q) "season" 1 "episode" n "ep_name" (Cat "Episode " (Str n)) "air_ist" (TFmt ep 19800 "%A, %d %B %Y at %I:%M %p IST") "air_epoch" ep "image" (JGet r "data.Media.coverImage.medium"))))
-(Fn alert (info)
-  (Set s (MGet info "season")) (Set e (MGet info "episode")) (Set ep (MGet info "air_epoch"))
-  (Set emb (M "title" (Cat "🚨 NOW AIRING: " (MGet info "show_name")) "color" 15548997 "fields" (V (M "name" "Episode" "value" (Cat "**S" (Call pad2 s) "E" (Call pad2 e) "** - *" (MGet info "ep_name") "*") "inline" 0) (M "name" "🇮🇳 Indian Standard Time (IST)" "value" (Cat "**" (MGet info "air_ist") "**\n(<t:" (Str ep) ":R> • <t:" (Str ep) ":F>)") "inline" 0)) "footer" (M "text" "Wonder of U • Live Airing Tracker") "timestamp" (Now)))
-  (Set img (MGet info "image")) (If (> (Len img) 0) (MSet emb "thumbnail" (M "url" img)))
-  (Http "POST" wh (JEnc (M "content" "🚨 **AIRING NOW!** Grab your popcorn bro! 📺🍿" "embeds" (V emb))) "Content-Type: application/json"))
-(Set shows (Or (JDec (FR shows_f)) (JDec def_shows)))
-(Set state (Or (JDec (FR state_f)) (M)))
-(Set now (Epoch))
-(Each shows sc
-  (Scope
-    (Set q (Or (MGet sc "query") (MGet sc "name")))
-    (Set info (Or (Call tvmaze q) (Call anilist q)))
-    (If info (Do
-      (Set ae (MGet info "air_epoch")) (Set sn (MGet info "show_name"))
-      (If (And (>= now (- ae 900)) (<= now (+ ae 2700))) (Do
-        (Set prev (JGet state (Cat sn ".airing_notified_epoch")))
-        (If (!= prev ae) (Do
-          (P (Cat "Airing now: " sn " S" (Str (MGet info "season")) "E" (Str (MGet info "episode")) "\n"))
-          (Call alert info)
-          (Set entry (Or (MGet state sn) (M)))
-          (MSet entry "airing_notified_epoch" ae) (MSet state sn entry)
-          (FW state_f (JEnc state))))))))))
-(Ret 0)
-```
-
----
-
-## 6. Measured BPE Token Density (`o200k_base`)
-
-Measured directly with `scripts/benchmark_v02_tokens.py` using `tiktoken.get_encoding("o200k_base")`:
-
-| Workload | Language | Tokens (`o200k_base`) | Chars | LLIR v0.2 Size vs Language |
-| :--- | :--- | ---: | ---: | :--- |
-| Full `personal-api` | C++ (`cpp-httplib` + `nlohmann/json` + `sqlite3`) | 5,062 | 20,399 | **34.8%** (**65.2% savings**) |
-| Full `personal-api` | Python (`FastAPI` + `pydantic` + `sqlite3`) | 1,957 | 7,808 | **90.0%** (**10.0% savings**) |
-| Full `personal-api` | **LLIR v0.2** | **1,761** | **4,967** | Baseline (`1.0x`) |
-| Full `show_tracker` | Python (`requests` + `json` + `datetime`) | 1,526 | 5,982 | **82.7%** (**17.3% savings**) |
-| Full `show_tracker` | **LLIR v0.2** | **1,262** | **3,439** | Baseline (`1.0x`) |
+This document records the v0.2 design draft. Its deployment-specific sample applications and token-count table were removed from the public release tree. The draft predates the current compiler and is not the normative language reference; consult the parser, code generator, tests, and current examples for implemented behavior.

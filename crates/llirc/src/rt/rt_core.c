@@ -51,6 +51,10 @@ typedef struct LlirScratch {
 } LlirScratch;
 
 LLIR_GLOBAL LlirArena g_llir_arena = {NULL, NULL, 0, 0};
+static atomic_int g_llir_atexit_ready = ATOMIC_VAR_INIT(0);
+LLIR_GLOBAL int g_llir_argc = 0;
+LLIR_GLOBAL char** g_llir_argv = NULL;
+LLIR_GLOBAL atomic_int g_llir_struct_workers_started = ATOMIC_VAR_INIT(0);
 #ifdef _WIN32
 LLIR_GLOBAL CRITICAL_SECTION g_llir_arena_cs;
 LLIR_GLOBAL INIT_ONCE g_llir_arena_once = INIT_ONCE_STATIC_INIT;
@@ -66,6 +70,10 @@ LLIR_GLOBAL _Thread_local LlirArena g_llir_scratch_overflow = {NULL, NULL, 0, 0}
 LLIR_GLOBAL _Thread_local LlirReqArena g_llir_req_arena_storage = {NULL, NULL, NULL, 0, 0, 0, 0};
 LLIR_GLOBAL _Thread_local LlirReqArena* g_llir_req_arena = NULL;
 LLIR_GLOBAL _Thread_local LlirScratch g_llir_scratch = {NULL, 0, 0};
+LLIR_GLOBAL _Thread_local int g_llir_json_encode_failed = 0;
+
+static LlirVal llir_dynmap_get_raw(const LlirDynMap* dm, const char* key);
+static int llir_struct_key(size_t field_idx, char* out, size_t out_cap);
 
 LLIR_FN void llir_lock_arena(void) {
 #ifdef _WIN32
@@ -159,6 +167,26 @@ LLIR_FN void llir_req_arena_enter(void) {
     }
     g_llir_req_arena_storage.limit = llir_req_memory_limit();
     g_llir_req_arena = &g_llir_req_arena_storage;
+}
+
+LLIR_FN void llir_req_arena_reset(void) {
+    LlirReqArena* ra = &g_llir_req_arena_storage;
+    LlirReqSlab* first = ra->head;
+    if (!first) return;
+    LlirReqSlab* s = first->next;
+    while (s != NULL) {
+        LlirReqSlab* nxt = s->next;
+        free(s);
+        s = nxt;
+    }
+    first->next = NULL;
+    first->used = 0;
+    ra->current = first;
+    ra->last_hdr = NULL;
+    ra->total_used = 0;
+    ra->total_capacity = first->capacity;
+    ra->allocation_count = 0;
+    g_llir_req_arena = ra;
 }
 
 LLIR_FN void llir_req_arena_leave(void) {
@@ -256,6 +284,7 @@ LLIR_FN void* llir_req_arena_realloc(LlirReqArena* ra, void* ptr, size_t new_siz
 }
 
 LLIR_FN void llir_scratch_thread_cleanup(void) {
+    llir_http_thread_cleanup();
     llir_req_arena_leave();
     llir_scratch_reset();
     if (g_llir_scratch.buf != NULL) {
@@ -272,10 +301,25 @@ LLIR_FN void llir_cleanup(void) {
     llir_unlock_arena();
 }
 
+LLIR_FN void llir_args_set(int argc, char** argv) {
+    g_llir_argc = (argc > 0 && argv) ? argc : 0;
+    g_llir_argv = g_llir_argc ? argv : NULL;
+}
+
+LLIR_FN int llir_arg_count(void) {
+    return g_llir_argc;
+}
+
+LLIR_FN const char* llir_arg_get(int idx) {
+    if (idx < 0 || idx >= g_llir_argc || !g_llir_argv || !g_llir_argv[idx]) return "";
+    return g_llir_argv[idx];
+}
+
 LLIR_FN void llir_ensure_atexit(LlirArena* arena) {
     if (arena == &g_llir_arena && !arena->atexit_registered) {
         arena->atexit_registered = 1;
         atexit(llir_cleanup);
+        atomic_store_explicit(&g_llir_atexit_ready, 1, memory_order_release);
     }
 }
 
@@ -434,9 +478,11 @@ LLIR_FN void llir_free(void* ptr) {
 }
 
 LLIR_FN void* llir_scratch_alloc(size_t size) {
-    llir_lock_arena();
-    llir_ensure_atexit(&g_llir_arena);
-    llir_unlock_arena();
+    if (!atomic_load_explicit(&g_llir_atexit_ready, memory_order_acquire)) {
+        llir_lock_arena();
+        llir_ensure_atexit(&g_llir_arena);
+        llir_unlock_arena();
+    }
     size_t actual_size = (size == 0) ? 1 : size;
     if (g_llir_scratch.buf == NULL) {
         g_llir_scratch.buf = (unsigned char*)malloc(LLIR_SCRATCH_CAP);
@@ -521,8 +567,15 @@ LLIR_FN void llir_str_assign(const char** var, char** owned_slot, const char* va
     if (*owned_slot != NULL) {
         llir_free(*owned_slot);
     }
-    *owned_slot = copy;
+    *owned_slot = g_llir_req_arena ? NULL : copy;
     *var = copy;
+}
+
+/* Only accepts the fresh buffer from an owned file or KV read. */
+LLIR_FN void llir_str_take_read(const char** var, char** owned_slot, char* read) {
+    if (*owned_slot) llir_free(*owned_slot);
+    *owned_slot = read;
+    *var = read ? read : "";
 }
 
 /* =========================================================================
@@ -536,7 +589,7 @@ LLIR_FN size_t llir_str_len(const char* s) {
 LLIR_FN char* llir_str_concat(const char* a, const char* b) {
     size_t la = a ? strlen(a) : 0;
     size_t lb = b ? strlen(b) : 0;
-    if (la > SIZE_MAX - lb - 1) {
+    if (la == SIZE_MAX || lb > SIZE_MAX - la - 1) {
         return NULL;
     }
     char* out = (char*)llir_scratch_alloc(la + lb + 1);
@@ -553,6 +606,25 @@ LLIR_FN char* llir_str_concat(const char* a, const char* b) {
     return out;
 }
 
+LLIR_FN char* llir_str_concat_many(size_t count, const char* const* parts) {
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++) {
+        size_t len = llir_str_len(parts[i]);
+        if (len > SIZE_MAX - total - 1) return NULL;
+        total += len;
+    }
+    char* out = (char*)llir_scratch_alloc(total + 1);
+    if (!out) return NULL;
+    size_t offset = 0;
+    for (size_t i = 0; i < count; i++) {
+        size_t len = llir_str_len(parts[i]);
+        if (len) memcpy(out + offset, parts[i], len);
+        offset += len;
+    }
+    out[offset] = 0;
+    return out;
+}
+
 LLIR_FN int llir_str_eq(const char* a, const char* b) {
     if (a == b) {
         return 1;
@@ -561,6 +633,25 @@ LLIR_FN int llir_str_eq(const char* a, const char* b) {
         return 0;
     }
     return strcmp(a, b) == 0 ? 1 : 0;
+}
+
+/*
+ * Constant-time with respect to equal-length contents. Length is public and
+ * mismatched lengths return early; for MAC/digest checks, compare fixed-size
+ * values of the same length. NULL is treated as an empty string.
+ */
+LLIR_FN int llir_str_eq_ct(const char* a, const char* b) {
+    const unsigned char* ua = (const unsigned char*)(a ? a : "");
+    const unsigned char* ub = (const unsigned char*)(b ? b : "");
+    size_t len_a = strlen((const char*)ua);
+    size_t len_b = strlen((const char*)ub);
+    if (len_a != len_b) return 0;
+
+    volatile unsigned int diff = 0;
+    for (size_t i = 0; i < len_a; i++) {
+        diff |= (unsigned int)(ua[i] ^ ub[i]);
+    }
+    return diff == 0 ? 1 : 0;
 }
 
 LLIR_FN int llir_str_contains(const char* haystack, const char* needle) {
@@ -1186,16 +1277,24 @@ LLIR_FN const char* llir_json_get(const char* json, const char* key) {
  * 7. Safe Arithmetic, Bounds-Checked Arrays, KV/File I/O
  * ========================================================================= */
 
+/* Map modulo-2^32 results without an out-of-range unsigned-to-signed cast. */
+static int32_t llir_i32_from_u32(uint32_t value) {
+    if (value <= (uint32_t)INT32_MAX) {
+        return (int32_t)value;
+    }
+    return INT32_MIN + (int32_t)(value - UINT32_C(0x80000000));
+}
+
 LLIR_FN int llir_add(int a, int b) {
-    return (int)((uint32_t)a + (uint32_t)b);
+    return (int)llir_i32_from_u32((uint32_t)a + (uint32_t)b);
 }
 
 LLIR_FN int llir_sub(int a, int b) {
-    return (int)((uint32_t)a - (uint32_t)b);
+    return (int)llir_i32_from_u32((uint32_t)a - (uint32_t)b);
 }
 
 LLIR_FN int llir_mul(int a, int b) {
-    return (int)((uint32_t)a * (uint32_t)b);
+    return (int)llir_i32_from_u32((uint32_t)a * (uint32_t)b);
 }
 
 LLIR_FN int llir_div(int a, int b) {
@@ -1223,23 +1322,30 @@ typedef struct LlirArr {
 
 LLIR_FN LlirArr* llir_arr_new(int size) {
     if (size <= 0 || size > 10000000) {
-        fprintf(stderr, "LLIR array error: invalid size %d\n", size);
-        abort();
+        llir_set_err("invalid array size");
+        return NULL;
     }
     LlirArr* arr = (LlirArr*)llir_alloc(sizeof(LlirArr));
     if (!arr) {
-        abort();
+        llir_set_err("array allocation failed");
+        return NULL;
     }
     arr->len = (size_t)size;
     arr->data = (int*)llir_alloc((size_t)size * sizeof(int));
     if (!arr->data) {
-        abort();
+        llir_free(arr);
+        llir_set_err("array allocation failed");
+        return NULL;
     }
     return arr;
 }
 
 LLIR_FN void llir_arr_put(LlirArr* arr, int idx, int val) {
-    if (!arr || idx < 0 || (size_t)idx >= arr->len) {
+    if (!arr) {
+        if (!llir_err_get()[0]) llir_set_err("array allocation failed");
+        return;
+    }
+    if (idx < 0 || (size_t)idx >= arr->len) {
         fprintf(stderr, "LLIR array out-of-bounds write: idx=%d\n", idx);
         abort();
     }
@@ -1247,7 +1353,11 @@ LLIR_FN void llir_arr_put(LlirArr* arr, int idx, int val) {
 }
 
 LLIR_FN int llir_arr_get(const LlirArr* arr, int idx) {
-    if (!arr || idx < 0 || (size_t)idx >= arr->len) {
+    if (!arr) {
+        if (!llir_err_get()[0]) llir_set_err("array allocation failed");
+        return 0;
+    }
+    if (idx < 0 || (size_t)idx >= arr->len) {
         fprintf(stderr, "LLIR array out-of-bounds read: idx=%d\n", idx);
         abort();
     }
@@ -1273,17 +1383,26 @@ LLIR_FN int llir_kv_valid_key(const char* key) {
 }
 
 static char g_llir_fs_root[1024] = "";
+static int g_llir_fs_root_invalid = 0;
 
 LLIR_FN void llir_fs_set_root(const char* root) {
     if (!root || root[0] == '\0') {
         g_llir_fs_root[0] = '\0';
+        g_llir_fs_root_invalid = 0;
         return;
     }
-    snprintf(g_llir_fs_root, sizeof(g_llir_fs_root), "%s", root);
+    size_t root_len = strlen(root);
+    if (root_len >= sizeof(g_llir_fs_root)) {
+        g_llir_fs_root[0] = '\0';
+        g_llir_fs_root_invalid = 1;
+        return;
+    }
+    memcpy(g_llir_fs_root, root, root_len + 1);
+    g_llir_fs_root_invalid = 0;
 }
 
 LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
-    if (!path || !out || out_cap < 4 || path[0] == '\0') return 0;
+    if (g_llir_fs_root_invalid || !path || !out || out_cap < 4 || path[0] == '\0') return 0;
     const char* root = NULL;
     if (g_llir_fs_root[0] != '\0') {
         root = g_llir_fs_root;
@@ -1326,7 +1445,8 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
     if (snprintf(joined, sizeof(joined), "%s\\%s", canon_root, path) >= (int)sizeof(joined)) return 0;
     if (!_fullpath(out, joined, out_cap)) return 0;
     if (strncmp(out, canon_root, rlen) != 0) return 0;
-    if (out[rlen] != '\0' && out[rlen] != '\\' && out[rlen] != '/') return 0;
+    int root_has_sep = canon_root[rlen - 1] == '\\' || canon_root[rlen - 1] == '/';
+    if (!root_has_sep && out[rlen] != '\0' && out[rlen] != '\\' && out[rlen] != '/') return 0;
     /* Reject reparse points on any existing component under canon_root */
     char probe[1024];
     snprintf(probe, sizeof(probe), "%s", out);
@@ -1387,6 +1507,528 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
     return 1;
 }
 
+static const char* llir_fs_get_configured_root(int* out_invalid) {
+    if (g_llir_fs_root_invalid) {
+        if (out_invalid) *out_invalid = 1;
+        return NULL;
+    }
+    if (out_invalid) *out_invalid = 0;
+    if (g_llir_fs_root[0] != '\0') return g_llir_fs_root;
+#ifdef LLIR_FS_ROOT
+    return LLIR_FS_ROOT;
+#else
+    return getenv("LLIR_FS_ROOT");
+#endif
+}
+
+static int llir_fs_validate_rel_path(const char* path) {
+    if (!path || path[0] == '\0') return 0;
+    if (path[0] == '/' || path[0] == '\\' || strchr(path, ':') != NULL) {
+        return 0;
+    }
+    const char* p = path;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' &&
+            (p == path || p[-1] == '/' || p[-1] == '\\') &&
+            (p[2] == '\0' || p[2] == '/' || p[2] == '\\')) {
+            return 0;
+        }
+        p++;
+    }
+    return 1;
+}
+
+#ifdef LLIR_FS_TEST_HOOK
+extern void llir_fs_test_before_leaf_open(void);
+#endif
+
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+#include <fcntl.h>
+#include <io.h>
+
+static int llir_win_verify_handle_under_root(
+    HANDLE h, const WCHAR* root_final, size_t root_len,
+    int expect_dir, WCHAR* out_final, size_t out_cap
+) {
+    if (h == INVALID_HANDLE_VALUE || !root_final || root_len == 0) return 0;
+    FILE_ATTRIBUTE_TAG_INFO tag_info;
+    memset(&tag_info, 0, sizeof(tag_info));
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+        return 0;
+    }
+    if ((tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return 0;
+    }
+    if (expect_dir > 0 && (tag_info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return 0;
+    }
+    if (expect_dir == 0 && (tag_info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return 0;
+    }
+    WCHAR tmp_final[1024];
+    WCHAR* dst = out_final ? out_final : tmp_final;
+    DWORD cap = out_final ? (DWORD)out_cap : (DWORD)(sizeof(tmp_final) / sizeof(tmp_final[0]));
+    DWORD flen = GetFinalPathNameByHandleW(h, dst, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (flen == 0 || flen >= cap) return 0;
+    if (_wcsnicmp(dst, root_final, root_len) != 0) return 0;
+    int root_has_sep = root_final[root_len - 1] == L'\\';
+    if (!root_has_sep && dst[root_len] != L'\0' && dst[root_len] != L'\\') return 0;
+    return 1;
+}
+
+static void llir_win_close_dir_handles(HANDLE* handles, size_t count) {
+    while (count > 0) {
+        CloseHandle(handles[--count]);
+    }
+}
+
+static int llir_win_join_path(WCHAR* out, size_t out_cap, const WCHAR* base, const WCHAR* leaf) {
+    size_t base_len = wcslen(base);
+    const WCHAR* sep = (base_len > 0 && base[base_len - 1] == L'\\') ? L"" : L"\\";
+    int n = _snwprintf(out, out_cap, L"%ls%ls%ls", base, sep, leaf);
+    return n > 0 && (size_t)n < out_cap;
+}
+
+typedef struct LlirWinWalkState {
+    HANDLE dir_handles[512];
+    size_t dir_count;
+    WCHAR root_final[1024];
+    DWORD root_len;
+    WCHAR cur_dir[1024];
+    WCHAR leaf_name[1024];
+} LlirWinWalkState;
+
+static int llir_win_walk_parent_beneath(
+    const char* root, const char* rel_path, int allow_dot, LlirWinWalkState* st
+) {
+    if (!root || !rel_path || !st || !llir_fs_validate_rel_path(rel_path)) return 0;
+    WCHAR w_root[1024];
+    WCHAR w_rel[1024];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, root, -1, w_root, 1024) <= 0) return 0;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rel_path, -1, w_rel, 1024) <= 0) return 0;
+
+    st->dir_count = 0;
+    HANDLE hRoot = CreateFileW(
+        w_root,
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    if (hRoot == INVALID_HANDLE_VALUE) return 0;
+
+    FILE_ATTRIBUTE_TAG_INFO root_tag;
+    memset(&root_tag, 0, sizeof(root_tag));
+    if (!GetFileInformationByHandleEx(hRoot, FileAttributeTagInfo, &root_tag, sizeof(root_tag)) ||
+        (root_tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (root_tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        CloseHandle(hRoot);
+        return 0;
+    }
+
+    DWORD rlen = GetFinalPathNameByHandleW(hRoot, st->root_final, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (rlen == 0 || rlen >= 1024) {
+        CloseHandle(hRoot);
+        return 0;
+    }
+    while (rlen > 7 && st->root_final[rlen - 1] == L'\\') {
+        st->root_final[--rlen] = L'\0';
+    }
+    st->root_len = rlen;
+    st->dir_handles[st->dir_count++] = hRoot;
+
+    for (size_t i = 0; w_rel[i] != L'\0'; i++) {
+        if (w_rel[i] == L'/') w_rel[i] = L'\\';
+    }
+    if (allow_dot) {
+        size_t wlen = wcslen(w_rel);
+        while (wlen > 0 && w_rel[wlen - 1] == L'\\') {
+            w_rel[--wlen] = L'\0';
+        }
+        if (wlen == 0) {
+            llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+            st->dir_count = 0;
+            return 0;
+        }
+    }
+
+    wcsncpy(st->cur_dir, st->root_final, 1023);
+    st->cur_dir[1023] = L'\0';
+
+    WCHAR* comp = w_rel;
+    for (;;) {
+        WCHAR* sep = wcschr(comp, L'\\');
+        if (sep) *sep = L'\0';
+        if (wcscmp(comp, L"..") == 0 || wcschr(comp, L':') != NULL) {
+            llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+            st->dir_count = 0;
+            return 0;
+        }
+        if (comp[0] == L'\0' || wcscmp(comp, L".") == 0) {
+            if (sep) {
+                comp = sep + 1;
+                continue;
+            }
+            if (!allow_dot) {
+                llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+                st->dir_count = 0;
+                return 0;
+            }
+            st->leaf_name[0] = L'\0';
+            return 1;
+        }
+        if (sep) {
+            WCHAR next_dir[1024];
+            if (!llir_win_join_path(next_dir, 1024, st->cur_dir, comp)) {
+                llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+                st->dir_count = 0;
+                return 0;
+            }
+            HANDLE hDir = CreateFileW(
+                next_dir,
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                NULL,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                NULL
+            );
+            if (hDir == INVALID_HANDLE_VALUE) {
+                llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+                st->dir_count = 0;
+                return 0;
+            }
+            WCHAR verified_dir[1024];
+            int ok = llir_win_verify_handle_under_root(
+                hDir, st->root_final, (size_t)st->root_len, 1, verified_dir, 1024
+            );
+            if (!ok || st->dir_count >= sizeof(st->dir_handles) / sizeof(st->dir_handles[0])) {
+                CloseHandle(hDir);
+                llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+                st->dir_count = 0;
+                return 0;
+            }
+            st->dir_handles[st->dir_count++] = hDir;
+            wcsncpy(st->cur_dir, verified_dir, 1023);
+            st->cur_dir[1023] = L'\0';
+            comp = sep + 1;
+            continue;
+        }
+        break;
+    }
+
+    size_t leaf_len = wcslen(comp);
+    if (leaf_len == 0 || leaf_len >= 1024) {
+        llir_win_close_dir_handles(st->dir_handles, st->dir_count);
+        st->dir_count = 0;
+        return 0;
+    }
+    memcpy(st->leaf_name, comp, (leaf_len + 1) * sizeof(WCHAR));
+    return 1;
+}
+
+static FILE* llir_win_fopen_beneath(const char* root, const char* rel_path, const char* mode) {
+    if (!root || !rel_path || !mode) return NULL;
+    size_t mode_len = strlen(mode);
+    if (mode_len == 0) return NULL;
+    int plus = 0;
+    int is_binary = 0;
+    int is_text = 0;
+    int exclusive = 0;
+    for (size_t i = 1; i < mode_len; i++) {
+        switch (mode[i]) {
+            case '+':
+                if (plus) return NULL;
+                plus = 1;
+                break;
+            case 'b':
+                if (is_binary || is_text) return NULL;
+                is_binary = 1;
+                break;
+            case 't':
+                if (is_binary || is_text) return NULL;
+                is_text = 1;
+                break;
+            case 'x':
+                if (exclusive) return NULL;
+                exclusive = 1;
+                break;
+            default:
+                return NULL;
+        }
+    }
+    int is_read = mode[0] == 'r';
+    int is_write = mode[0] == 'w';
+    int is_append = mode[0] == 'a';
+    if (!is_read && !is_write && !is_append) return NULL;
+    if (exclusive && !is_write) return NULL;
+
+    LlirWinWalkState st;
+    if (!llir_win_walk_parent_beneath(root, rel_path, 0, &st)) return NULL;
+
+    WCHAR leaf_path[1024];
+    if (!llir_win_join_path(leaf_path, 1024, st.cur_dir, st.leaf_name)) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return NULL;
+    }
+
+    DWORD access = FILE_READ_ATTRIBUTES;
+    if (is_read || plus) access |= GENERIC_READ;
+    if (is_write || is_append || plus) access |= GENERIC_WRITE;
+    DWORD disp = is_write ? (exclusive ? CREATE_NEW : OPEN_ALWAYS) :
+        (is_append ? OPEN_ALWAYS : OPEN_EXISTING);
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    HANDLE hFile = CreateFileW(
+        leaf_path,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        disp,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return NULL;
+    }
+
+    if (!llir_win_verify_handle_under_root(hFile, st.root_final, (size_t)st.root_len, 0, NULL, 0)) {
+        CloseHandle(hFile);
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return NULL;
+    }
+
+    if (is_write) {
+        if (!SetEndOfFile(hFile)) {
+            CloseHandle(hFile);
+            llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+            return NULL;
+        }
+    } else if (is_append) {
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (!SetFilePointerEx(hFile, zero, NULL, plus ? FILE_BEGIN : FILE_END)) {
+            CloseHandle(hFile);
+            llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+            return NULL;
+        }
+    }
+
+    int crt_flags = (is_binary ? _O_BINARY : _O_TEXT) |
+        ((plus ? _O_RDWR : ((is_write || is_append) ? _O_WRONLY : _O_RDONLY))) |
+        (is_append ? _O_APPEND : 0);
+    int crt_fd = _open_osfhandle((intptr_t)hFile, crt_flags);
+    if (crt_fd < 0) {
+        CloseHandle(hFile);
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return NULL;
+    }
+    FILE* f = _fdopen(crt_fd, mode);
+    if (!f) {
+        _close(crt_fd);
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return NULL;
+    }
+    llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+    return f;
+}
+
+static int llir_win_exists_beneath(const char* root, const char* rel_path) {
+    LlirWinWalkState st;
+    if (!llir_win_walk_parent_beneath(root, rel_path, 1, &st)) return 0;
+    if (st.leaf_name[0] == L'\0') {
+#ifdef LLIR_FS_TEST_HOOK
+        llir_fs_test_before_leaf_open();
+#endif
+        int ok = llir_win_verify_handle_under_root(
+            st.dir_handles[st.dir_count - 1], st.root_final, (size_t)st.root_len, 1, NULL, 0
+        );
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return ok ? 1 : 0;
+    }
+    WCHAR leaf_path[1024];
+    if (!llir_win_join_path(leaf_path, 1024, st.cur_dir, st.leaf_name)) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return 0;
+    }
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    HANDLE hLeaf = CreateFileW(
+        leaf_path,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    if (hLeaf == INVALID_HANDLE_VALUE) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return 0;
+    }
+    int ok = llir_win_verify_handle_under_root(hLeaf, st.root_final, (size_t)st.root_len, -1, NULL, 0);
+    CloseHandle(hLeaf);
+    llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+    return ok ? 1 : 0;
+}
+
+static int llir_win_mkdir_beneath(const char* root, const char* rel_path) {
+    LlirWinWalkState st;
+    if (!llir_win_walk_parent_beneath(root, rel_path, 1, &st)) return -1;
+    if (st.leaf_name[0] == L'\0') {
+#ifdef LLIR_FS_TEST_HOOK
+        llir_fs_test_before_leaf_open();
+#endif
+        int ok = llir_win_verify_handle_under_root(
+            st.dir_handles[st.dir_count - 1], st.root_final, (size_t)st.root_len, 1, NULL, 0
+        );
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return ok ? 0 : -1;
+    }
+    WCHAR leaf_path[1024];
+    if (!llir_win_join_path(leaf_path, 1024, st.cur_dir, st.leaf_name)) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return -1;
+    }
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    BOOL created = CreateDirectoryW(leaf_path, NULL);
+    DWORD err = created ? ERROR_SUCCESS : GetLastError();
+    if (!created && err != ERROR_ALREADY_EXISTS) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return -1;
+    }
+    HANDLE hLeaf = CreateFileW(
+        leaf_path,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    if (hLeaf == INVALID_HANDLE_VALUE) {
+        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+        return -1;
+    }
+    int ok = llir_win_verify_handle_under_root(hLeaf, st.root_final, (size_t)st.root_len, 1, NULL, 0);
+    CloseHandle(hLeaf);
+    llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+    return ok ? 0 : -1;
+}
+
+static void llir_win_dir_list_beneath(
+    const char* root, const char* rel_path, void (*emit_cb)(void*, const char*), void* ctx
+) {
+    if (!emit_cb) return;
+    LlirWinWalkState st;
+    if (!llir_win_walk_parent_beneath(root, rel_path, 1, &st)) return;
+
+    HANDLE hDir = INVALID_HANDLE_VALUE;
+    int close_hdir = 0;
+    if (st.leaf_name[0] == L'\0') {
+#ifdef LLIR_FS_TEST_HOOK
+        llir_fs_test_before_leaf_open();
+#endif
+        hDir = st.dir_handles[st.dir_count - 1];
+        if (!llir_win_verify_handle_under_root(hDir, st.root_final, (size_t)st.root_len, 1, NULL, 0)) {
+            llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+            return;
+        }
+    } else {
+        WCHAR leaf_path[1024];
+        if (!llir_win_join_path(leaf_path, 1024, st.cur_dir, st.leaf_name)) {
+            llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+            return;
+        }
+#ifdef LLIR_FS_TEST_HOOK
+        llir_fs_test_before_leaf_open();
+#endif
+        hDir = CreateFileW(
+            leaf_path,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            NULL
+        );
+        if (hDir == INVALID_HANDLE_VALUE ||
+            !llir_win_verify_handle_under_root(hDir, st.root_final, (size_t)st.root_len, 1, NULL, 0)) {
+            if (hDir != INVALID_HANDLE_VALUE) CloseHandle(hDir);
+            llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+            return;
+        }
+        close_hdir = 1;
+    }
+
+    union {
+        FILE_ID_BOTH_DIR_INFO align_dummy;
+        unsigned char raw[16384];
+    } dir_buf;
+    const size_t dir_buf_size = sizeof(dir_buf.raw);
+    const size_t dir_header_size = offsetof(FILE_ID_BOTH_DIR_INFO, FileName);
+
+    for (;;) {
+        if (!GetFileInformationByHandleEx(hDir, FileIdBothDirectoryInfo, dir_buf.raw, (DWORD)dir_buf_size)) {
+            break;
+        }
+        size_t offset = 0;
+        int malformed = 0;
+        for (;;) {
+            if (offset > dir_buf_size || dir_header_size > dir_buf_size - offset) {
+                malformed = 1;
+                break;
+            }
+            const FILE_ID_BOTH_DIR_INFO* info =
+                (const FILE_ID_BOTH_DIR_INFO*)(dir_buf.raw + offset);
+            size_t name_bytes = (size_t)info->FileNameLength;
+            if ((name_bytes % sizeof(WCHAR)) != 0 ||
+                name_bytes > dir_buf_size - offset - dir_header_size) {
+                malformed = 1;
+                break;
+            }
+            DWORD wchars = info->FileNameLength / (DWORD)sizeof(WCHAR);
+            int is_dot = (wchars == 1 && info->FileName[0] == L'.');
+            int is_dotdot = (wchars == 2 && info->FileName[0] == L'.' && info->FileName[1] == L'.');
+            if (!is_dot && !is_dotdot && wchars > 0) {
+                int utf8_len = WideCharToMultiByte(CP_UTF8, 0, info->FileName, (int)wchars, NULL, 0, NULL, NULL);
+                if (utf8_len > 0) {
+                    char* name = (char*)llir_alloc((size_t)utf8_len + 1);
+                    if (name) {
+                        int written = WideCharToMultiByte(
+                            CP_UTF8, 0, info->FileName, (int)wchars, name, utf8_len, NULL, NULL
+                        );
+                        if (written == utf8_len) {
+                            name[utf8_len] = '\0';
+                            emit_cb(ctx, name);
+                        }
+                        llir_free(name);
+                    }
+                }
+            }
+            if (info->NextEntryOffset == 0) break;
+            size_t next = (size_t)info->NextEntryOffset;
+            if (next < dir_header_size + name_bytes || next > dir_buf_size - offset || (next & 7u) != 0u) {
+                malformed = 1;
+                break;
+            }
+            offset += next;
+        }
+        if (malformed) break;
+    }
+
+    if (close_hdir) CloseHandle(hDir);
+    llir_win_close_dir_handles(st.dir_handles, st.dir_count);
+}
+#endif
+
 #if !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
 #include <errno.h>
 #include <fcntl.h>
@@ -1394,47 +2036,221 @@ LLIR_FN int llir_fs_resolve_safe(const char* path, char* out, size_t out_cap) {
 #include <sys/syscall.h>
 extern long syscall(long number, ...);
 #endif
+
+static int llir_fs_openat_beneath_fallback(int root_fd, const char* path, int flags, mode_t mode) {
+    char rel[1024];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(rel)) return -1;
+    memcpy(rel, path, len + 1);
+    while (len > 0 && rel[len - 1] == '/') rel[--len] = '\0';
+    if (len == 0) return -1;
+
+    int dir_fd = fcntl(root_fd, F_DUPFD_CLOEXEC, 0);
+    if (dir_fd < 0) return -1;
+    char* component = rel;
+    for (;;) {
+        char* slash = strchr(component, '/');
+        if (slash) *slash = '\0';
+        if (strcmp(component, "..") == 0) {
+            close(dir_fd);
+            return -1;
+        }
+        if (component[0] == '\0' || strcmp(component, ".") == 0) {
+            if (slash) {
+                component = slash + 1;
+                continue;
+            }
+            int result = openat(dir_fd, ".", flags | O_NOFOLLOW, mode);
+            close(dir_fd);
+            return result;
+        }
+        if (slash) {
+            int next_fd = openat(dir_fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            close(dir_fd);
+            if (next_fd < 0) return -1;
+            dir_fd = next_fd;
+            component = slash + 1;
+            continue;
+        }
+        int result = openat(dir_fd, component, flags | O_NOFOLLOW, mode);
+        close(dir_fd);
+        return result;
+    }
+}
+
+static int llir_posix_openat_rel(int base_fd, const char* rel_path, int flags, mode_t mode) {
+    if (base_fd < 0 || !rel_path || rel_path[0] == '\0') return -1;
+#if defined(__linux__) && defined(SYS_openat2) && !defined(LLIR_FORCE_OPENAT_FALLBACK)
+    struct {
+        uint64_t flags;
+        uint64_t mode;
+        uint64_t resolve;
+    } how = {
+        (uint64_t)flags,
+        (uint64_t)mode,
+        0x08ULL | 0x04ULL | 0x02ULL /* RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS */
+    };
+    int fd = (int)syscall(SYS_openat2, base_fd, rel_path, &how, sizeof(how));
+    if (fd >= 0 || errno != ENOSYS) return fd;
+#endif
+    return llir_fs_openat_beneath_fallback(base_fd, rel_path, flags, mode);
+}
+
+static int llir_posix_open_parent_beneath(
+    const char* root, const char* path, int* out_parent_fd, char* out_leaf, size_t leaf_cap
+) {
+    if (!root || !out_parent_fd || !out_leaf || leaf_cap < 4 || !llir_fs_validate_rel_path(path)) {
+        return 0;
+    }
+    char rel[1024];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(rel)) return 0;
+    memcpy(rel, path, len + 1);
+    while (len > 0 && rel[len - 1] == '/') rel[--len] = '\0';
+    if (len == 0) return 0;
+
+    int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) return 0;
+
+    char* slash = strrchr(rel, '/');
+    const char* parent_rel = ".";
+    const char* leaf_ptr = rel;
+    if (slash) {
+        *slash = '\0';
+        size_t plen = strlen(rel);
+        while (plen > 0 && rel[plen - 1] == '/') rel[--plen] = '\0';
+        if (plen > 0) parent_rel = rel;
+        leaf_ptr = slash + 1;
+    }
+    if (leaf_ptr[0] == '\0' || strcmp(leaf_ptr, "..") == 0) {
+        close(root_fd);
+        return 0;
+    }
+    size_t leaf_len = strlen(leaf_ptr);
+    if (leaf_len >= leaf_cap) {
+        close(root_fd);
+        return 0;
+    }
+    memcpy(out_leaf, leaf_ptr, leaf_len + 1);
+
+    int parent_fd = -1;
+    if (strcmp(parent_rel, ".") == 0) {
+        parent_fd = root_fd;
+    } else {
+        parent_fd = llir_posix_openat_rel(
+            root_fd, parent_rel, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0
+        );
+        close(root_fd);
+    }
+    if (parent_fd < 0) return 0;
+    *out_parent_fd = parent_fd;
+    return 1;
+}
+
+static int llir_posix_exists_beneath(const char* root, const char* path) {
+    int parent_fd = -1;
+    char leaf[1024];
+    if (!llir_posix_open_parent_beneath(root, path, &parent_fd, leaf, sizeof(leaf))) {
+        return 0;
+    }
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    int exists = 0;
+    struct stat st;
+    if (strcmp(leaf, ".") == 0) {
+        if (fstat(parent_fd, &st) == 0) exists = 1;
+    } else if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode)) {
+        exists = 1;
+    }
+    close(parent_fd);
+    return exists;
+}
+
+static int llir_posix_mkdir_beneath(const char* root, const char* path) {
+    int parent_fd = -1;
+    char leaf[1024];
+    if (!llir_posix_open_parent_beneath(root, path, &parent_fd, leaf, sizeof(leaf))) {
+        return -1;
+    }
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    int res = -1;
+    if (strcmp(leaf, ".") == 0) {
+        res = 0;
+    } else if (mkdirat(parent_fd, leaf, 0755) == 0) {
+        res = 0;
+    } else if (errno == EEXIST) {
+        struct stat st;
+        if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
+            res = 0;
+        }
+    }
+    close(parent_fd);
+    return res;
+}
+
+static void llir_posix_dir_list_beneath(
+    const char* root, const char* path, void (*emit_cb)(void*, const char*), void* ctx
+) {
+    if (!emit_cb) return;
+    int parent_fd = -1;
+    char leaf[1024];
+    if (!llir_posix_open_parent_beneath(root, path, &parent_fd, leaf, sizeof(leaf))) {
+        return;
+    }
+#ifdef LLIR_FS_TEST_HOOK
+    llir_fs_test_before_leaf_open();
+#endif
+    int target_fd = -1;
+    if (strcmp(leaf, ".") == 0) {
+        target_fd = parent_fd;
+        parent_fd = -1;
+    } else {
+        target_fd = llir_posix_openat_rel(
+            parent_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0
+        );
+        close(parent_fd);
+        parent_fd = -1;
+    }
+    if (target_fd < 0) return;
+
+    DIR* d = fdopendir(target_fd);
+    if (!d) {
+        close(target_fd);
+        return;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+            emit_cb(ctx, ent->d_name);
+        }
+    }
+    closedir(d);
+}
 #endif
 
 LLIR_FN FILE* llir_fs_fopen_safe(const char* path, const char* mode) {
-    char safe[1024];
-    if (!llir_fs_resolve_safe(path, safe, sizeof(safe))) {
+    int invalid_root = 0;
+    const char* root = llir_fs_get_configured_root(&invalid_root);
+    if (invalid_root || !path || path[0] == '\0') {
         return NULL;
     }
-#if !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
-    const char* root = (g_llir_fs_root[0] != '\0') ? g_llir_fs_root :
-#ifdef LLIR_FS_ROOT
-        LLIR_FS_ROOT;
-#else
-        getenv("LLIR_FS_ROOT");
-#endif
     if (root && root[0] != '\0') {
+        if (!llir_fs_validate_rel_path(path)) return NULL;
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        return llir_win_fopen_beneath(root, path, mode);
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
         int oflags = O_RDONLY | O_CLOEXEC;
         if (mode && mode[0] == 'w') {
             oflags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
         } else if (mode && mode[0] == 'a') {
             oflags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC;
         }
-        int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (root_fd < 0) return NULL;
-        int fd = -1;
-#if defined(__linux__) && defined(SYS_openat2)
-        struct {
-            uint64_t flags;
-            uint64_t mode;
-            uint64_t resolve;
-        } how = {
-            (uint64_t)oflags,
-            (uint64_t)((oflags & O_CREAT) ? 0644 : 0),
-            0x08ULL | 0x04ULL | 0x02ULL /* RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS */
-        };
-        fd = (int)syscall(SYS_openat2, root_fd, path, &how, sizeof(how));
-        if (fd < 0 && errno == ENOSYS) {
-            fd = openat(root_fd, path, oflags | O_NOFOLLOW, 0644);
-        }
-#else
-        fd = openat(root_fd, path, oflags | O_NOFOLLOW, 0644);
-#endif
+        int fd = llir_posix_openat_rel(root_fd, path, oflags, (oflags & O_CREAT) ? 0644 : 0);
         close(root_fd);
         if (fd < 0) return NULL;
         FILE* f = fdopen(fd, mode);
@@ -1443,34 +2259,131 @@ LLIR_FN FILE* llir_fs_fopen_safe(const char* path, const char* mode) {
             return NULL;
         }
         return f;
-    }
+#else
+        (void)mode;
+        return NULL;
 #endif
-    return fopen(safe, mode);
+    }
+    return fopen(path, mode);
 }
 
-LLIR_FN const char* llir_read_file_str(const char* path) {
+LLIR_FN int llir_fs_exists_safe(const char* path) {
+    int invalid_root = 0;
+    const char* root = llir_fs_get_configured_root(&invalid_root);
+    if (invalid_root || !path || path[0] == '\0') return 0;
+    if (root && root[0] != '\0') {
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        return llir_win_exists_beneath(root, path);
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        return llir_posix_exists_beneath(root, path);
+#else
+        return 0;
+#endif
+    }
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    struct stat st;
+    return (stat(path, &st) == 0) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+LLIR_FN int llir_fs_mkdir_safe(const char* path) {
+    int invalid_root = 0;
+    const char* root = llir_fs_get_configured_root(&invalid_root);
+    if (invalid_root || !path || path[0] == '\0') return -1;
+    if (root && root[0] != '\0') {
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        return llir_win_mkdir_beneath(root, path);
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        return llir_posix_mkdir_beneath(root, path);
+#else
+        return -1;
+#endif
+    }
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    if (_mkdir(path) == 0) return 0;
+    return llir_fs_exists_safe(path) ? 0 : -1;
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    if (mkdir(path, 0755) == 0) return 0;
+    return llir_fs_exists_safe(path) ? 0 : -1;
+#else
+    return -1;
+#endif
+}
+
+LLIR_FN void llir_fs_dir_list_safe(
+    const char* path, void (*emit_cb)(void*, const char*), void* ctx
+) {
+    if (!emit_cb) return;
+    int invalid_root = 0;
+    const char* root = llir_fs_get_configured_root(&invalid_root);
+    if (invalid_root || !path || path[0] == '\0') return;
+    if (root && root[0] != '\0') {
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        llir_win_dir_list_beneath(root, path, emit_cb, ctx);
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+        llir_posix_dir_list_beneath(root, path, emit_cb, ctx);
+#endif
+        return;
+    }
+#if defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    char pat[1024];
+    size_t plen = strlen(path);
+    if (plen + 4 >= sizeof(pat)) return;
+    if (path[plen - 1] == '/' || path[plen - 1] == '\\') {
+        snprintf(pat, sizeof(pat), "%s*", path);
+    } else {
+        snprintf(pat, sizeof(pat), "%s\\*", path);
+    }
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0) {
+                emit_cb(ctx, fd.cFileName);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#elif !defined(_WIN32) && defined(LLIR_OS_RUNTIME)
+    DIR* d = opendir(path);
+    if (d) {
+        struct dirent* ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+                emit_cb(ctx, ent->d_name);
+            }
+        }
+        closedir(d);
+    }
+#endif
+}
+
+LLIR_FN char* llir_read_file_owned(const char* path) {
     FILE* f = llir_fs_fopen_safe(path, "rb");
     if (!f) {
-        return "";
+        return NULL;
     }
     size_t cap = 4096;
     size_t len = 0;
     char* buf = (char*)llir_alloc(cap);
     if (!buf) {
         fclose(f);
-        return "";
+        return NULL;
     }
     for (;;) {
         if (len + 1 >= cap) {
             if (cap > SIZE_MAX / 2) {
-                fclose(f);
-                return "";
+                goto read_failed;
             }
             size_t new_cap = cap * 2;
             char* nb = (char*)llir_realloc(buf, new_cap);
             if (!nb) {
-                fclose(f);
-                return "";
+                goto read_failed;
             }
             buf = nb;
             cap = new_cap;
@@ -1481,9 +2394,22 @@ LLIR_FN const char* llir_read_file_str(const char* path) {
             break;
         }
     }
+    if (ferror(f)) {
+        goto read_failed;
+    }
     buf[len] = '\0';
     fclose(f);
     return buf;
+
+read_failed:
+    llir_free(buf);
+    fclose(f);
+    return NULL;
+}
+
+LLIR_FN const char* llir_read_file_str(const char* path) {
+    char* contents = llir_read_file_owned(path);
+    return contents ? contents : "";
 }
 
 LLIR_FN void llir_write_file_str(const char* path, const char* content) {
@@ -1526,54 +2452,102 @@ static const uint32_t LLIR_SHA256_K[64] = {
 
 #define LLIR_ROTR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
 
-LLIR_FN void llir_sha256_raw(const unsigned char* data, size_t len, unsigned char out[32]) {
-    uint32_t h[8] = {
+typedef struct {
+    uint32_t h[8];
+    uint64_t total_len;
+    unsigned char block[64];
+    size_t block_len;
+} LlirSha256;
+
+static void llir_sha256_init(LlirSha256* ctx) {
+    static const uint32_t initial[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
     };
-    uint64_t bitlen = (uint64_t)len * 8ULL;
-    size_t rem = len % 64;
-    size_t pad_len = len + 1 + ((rem < 56) ? (56 - rem - 1) : (120 - rem - 1)) + 8;
-    unsigned char* buf = (unsigned char*)calloc(1, pad_len);
-    if (!buf) { memset(out, 0, 32); return; }
-    if (len > 0 && data) memcpy(buf, data, len);
-    buf[len] = 0x80;
+    memcpy(ctx->h, initial, sizeof(initial));
+    ctx->total_len = 0;
+    ctx->block_len = 0;
+}
+
+static void llir_sha256_compress(LlirSha256* ctx, const unsigned char block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        const unsigned char* p = block + (size_t)i * 4;
+        w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = LLIR_ROTR32(w[i - 15], 7) ^ LLIR_ROTR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = LLIR_ROTR32(w[i - 2], 17) ^ LLIR_ROTR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
+    uint32_t e = ctx->h[4], f = ctx->h[5], g = ctx->h[6], hh = ctx->h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = LLIR_ROTR32(e, 6) ^ LLIR_ROTR32(e, 11) ^ LLIR_ROTR32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = hh + S1 + ch + LLIR_SHA256_K[i] + w[i];
+        uint32_t S0 = LLIR_ROTR32(a, 2) ^ LLIR_ROTR32(a, 13) ^ LLIR_ROTR32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
+    ctx->h[4] += e; ctx->h[5] += f; ctx->h[6] += g; ctx->h[7] += hh;
+}
+
+static void llir_sha256_update(LlirSha256* ctx, const unsigned char* data, size_t len) {
+    if (!data || len == 0) return;
+    ctx->total_len += (uint64_t)len;
+    if (ctx->block_len > 0) {
+        size_t take = sizeof(ctx->block) - ctx->block_len;
+        if (take > len) take = len;
+        memcpy(ctx->block + ctx->block_len, data, take);
+        ctx->block_len += take;
+        data += take;
+        len -= take;
+        if (ctx->block_len == sizeof(ctx->block)) {
+            llir_sha256_compress(ctx, ctx->block);
+            ctx->block_len = 0;
+        }
+    }
+    while (len >= sizeof(ctx->block)) {
+        llir_sha256_compress(ctx, data);
+        data += sizeof(ctx->block);
+        len -= sizeof(ctx->block);
+    }
+    if (len > 0) {
+        memcpy(ctx->block, data, len);
+        ctx->block_len = len;
+    }
+}
+
+static void llir_sha256_final(LlirSha256* ctx, unsigned char out[32]) {
+    uint64_t bitlen = ctx->total_len * 8ULL;
+    ctx->block[ctx->block_len++] = 0x80u;
+    if (ctx->block_len > 56) {
+        memset(ctx->block + ctx->block_len, 0, sizeof(ctx->block) - ctx->block_len);
+        llir_sha256_compress(ctx, ctx->block);
+        ctx->block_len = 0;
+    }
+    memset(ctx->block + ctx->block_len, 0, 56 - ctx->block_len);
     for (int i = 0; i < 8; i++) {
-        buf[pad_len - 1 - i] = (unsigned char)((bitlen >> (i * 8)) & 0xFFu);
+        ctx->block[63 - i] = (unsigned char)((bitlen >> (i * 8)) & 0xFFu);
     }
-    for (size_t off = 0; off < pad_len; off += 64) {
-        uint32_t w[64];
-        for (int i = 0; i < 16; i++) {
-            const unsigned char* p = buf + off + (size_t)i * 4;
-            w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-        }
-        for (int i = 16; i < 64; i++) {
-            uint32_t s0 = LLIR_ROTR32(w[i - 15], 7) ^ LLIR_ROTR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            uint32_t s1 = LLIR_ROTR32(w[i - 2], 17) ^ LLIR_ROTR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; i++) {
-            uint32_t S1 = LLIR_ROTR32(e, 6) ^ LLIR_ROTR32(e, 11) ^ LLIR_ROTR32(e, 25);
-            uint32_t ch = (e & f) ^ ((~e) & g);
-            uint32_t t1 = hh + S1 + ch + LLIR_SHA256_K[i] + w[i];
-            uint32_t S0 = LLIR_ROTR32(a, 2) ^ LLIR_ROTR32(a, 13) ^ LLIR_ROTR32(a, 22);
-            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-    free(buf);
+    llir_sha256_compress(ctx, ctx->block);
     for (int i = 0; i < 8; i++) {
-        out[i * 4 + 0] = (unsigned char)((h[i] >> 24) & 0xFFu);
-        out[i * 4 + 1] = (unsigned char)((h[i] >> 16) & 0xFFu);
-        out[i * 4 + 2] = (unsigned char)((h[i] >> 8) & 0xFFu);
-        out[i * 4 + 3] = (unsigned char)(h[i] & 0xFFu);
+        out[i * 4 + 0] = (unsigned char)((ctx->h[i] >> 24) & 0xFFu);
+        out[i * 4 + 1] = (unsigned char)((ctx->h[i] >> 16) & 0xFFu);
+        out[i * 4 + 2] = (unsigned char)((ctx->h[i] >> 8) & 0xFFu);
+        out[i * 4 + 3] = (unsigned char)(ctx->h[i] & 0xFFu);
     }
+}
+
+LLIR_FN void llir_sha256_raw(const unsigned char* data, size_t len, unsigned char out[32]) {
+    LlirSha256 ctx;
+    llir_sha256_init(&ctx);
+    llir_sha256_update(&ctx, data, len);
+    llir_sha256_final(&ctx, out);
 }
 
 LLIR_FN const char* llir_hex_lower_scratch(const unsigned char* bytes, size_t n) {
@@ -1605,19 +2579,22 @@ LLIR_FN const char* llir_hmac_sha256_hex(const char* key, const char* data) {
         memcpy(kblock, key, klen);
     }
     size_t dlen = data ? strlen(data) : 0;
-    unsigned char* inner = (unsigned char*)malloc(64 + dlen);
-    if (!inner) return "";
-    for (int i = 0; i < 64; i++) inner[i] = (unsigned char)(kblock[i] ^ 0x36u);
-    if (dlen > 0 && data) memcpy(inner + 64, data, dlen);
+    unsigned char pad[64];
     unsigned char ihash[32];
-    llir_sha256_raw(inner, 64 + dlen, ihash);
-    free(inner);
+    LlirSha256 inner;
+    llir_sha256_init(&inner);
+    for (int i = 0; i < 64; i++) pad[i] = (unsigned char)(kblock[i] ^ 0x36u);
+    llir_sha256_update(&inner, pad, sizeof(pad));
+    llir_sha256_update(&inner, (const unsigned char*)(data ? data : ""), dlen);
+    llir_sha256_final(&inner, ihash);
 
-    unsigned char outer[64 + 32];
-    for (int i = 0; i < 64; i++) outer[i] = (unsigned char)(kblock[i] ^ 0x5cu);
-    memcpy(outer + 64, ihash, 32);
     unsigned char mac[32];
-    llir_sha256_raw(outer, sizeof(outer), mac);
+    LlirSha256 outer;
+    llir_sha256_init(&outer);
+    for (int i = 0; i < 64; i++) pad[i] = (unsigned char)(kblock[i] ^ 0x5cu);
+    llir_sha256_update(&outer, pad, sizeof(pad));
+    llir_sha256_update(&outer, ihash, sizeof(ihash));
+    llir_sha256_final(&outer, mac);
     return llir_hex_lower_scratch(mac, 32);
 }
 
@@ -1635,7 +2612,7 @@ LLIR_FN void llir_kv_set(const char* key, const char* val) {
     llir_write_file_str(fname, val ? val : "");
 }
 
-LLIR_FN const char* llir_kv_get(const char* key) {
+LLIR_FN char* llir_kv_get_owned(const char* key) {
     if (!llir_kv_valid_key(key)) {
         fprintf(stderr, "LLIR KV error: invalid key\n");
         abort();
@@ -1646,7 +2623,12 @@ LLIR_FN const char* llir_kv_get(const char* key) {
         fprintf(stderr, "LLIR KV error: key path truncated\n");
         abort();
     }
-    return llir_read_file_str(fname);
+    return llir_read_file_owned(fname);
+}
+
+LLIR_FN const char* llir_kv_get(const char* key) {
+    char* contents = llir_kv_get_owned(key);
+    return contents ? contents : "";
 }
 
 LLIR_FN const char* llir_json_get_safe(const char* json, const char* key) {
@@ -2030,11 +3012,15 @@ LLIR_FN const char* llir_flt_to_str(double v) {
     return llir_scratch_strdup(buf);
 }
 
+LLIR_FN int llir_flt_to_int(double v) {
+    if (isnan(v)) return 0;
+    if (v >= (double)INT_MAX) return INT_MAX;
+    if (v <= (double)INT_MIN) return INT_MIN;
+    return (int)v;
+}
+
 LLIR_FN int llir_round_int(double v) {
-    double r = (v >= 0.0) ? (v + 0.5) : (v - 0.5);
-    if (r >= 2147483647.0) return 2147483647;
-    if (r <= (-2147483647.0 - 1.0)) return (-2147483647 - 1);
-    return (int)r;
+    return llir_flt_to_int(v >= 0.0 ? v + 0.5 : v - 0.5);
 }
 
 LLIR_FN double llir_round_digits(double v, int digits) {
@@ -2048,6 +3034,8 @@ LLIR_FN double llir_round_digits(double v, int digits) {
     }
     double scaled = v * scale;
     double r = (scaled >= 0.0) ? (scaled + 0.5) : (scaled - 0.5);
+    /* With this magnitude, decimal rounding cannot change the input. */
+    if (!isfinite(r) || r >= 0x1p63 || r < -0x1p63) return v;
     int64_t ri = (int64_t)r;
     return (double)ri / scale;
 }
@@ -2321,6 +3309,11 @@ struct LlirDynMap {
     LlirDynMapEntry** buckets;
     size_t cap;
     size_t len;
+    uint32_t flags;
+    uint32_t struct_id;
+    size_t struct_field_count;
+    int* struct_field_tags;
+    unsigned char* struct_field_owned;
 };
 #endif
 
@@ -2335,7 +3328,7 @@ LLIR_FN LlirVal llir_val_int(int64_t x) {
 }
 
 LLIR_FN LlirVal llir_val_flt(double x) {
-    LlirVal v = { LLIR_VAL_FLT, (int64_t)x, x, NULL, NULL, NULL };
+    LlirVal v = { LLIR_VAL_FLT, 0, x, NULL, NULL, NULL };
     return v;
 }
 
@@ -2357,74 +3350,256 @@ LLIR_FN LlirVal llir_val_map(LlirDynMap* dm) {
 LLIR_FN LlirDynVec* llir_dynvec_new(void) {
     LlirDynVec* dv = (LlirDynVec*)llir_alloc(sizeof(LlirDynVec));
     if (!dv) return NULL;
-    dv->cap = 8;
+    /* Empty vectors are common (including decoded JSON arrays). Defer the
+       backing allocation until the first push instead of reserving 8 values. */
+    dv->cap = 0;
     dv->len = 0;
-    dv->items = (LlirVal*)llir_alloc(dv->cap * sizeof(LlirVal));
-    if (!dv->items) {
-        llir_free(dv);
-        return NULL;
-    }
+    dv->items = NULL;
     return dv;
 }
 
-LLIR_FN LlirVal llir_val_promote_global(LlirVal v, const LlirReqArena* ra, int depth) {
-    if (depth > 64) return llir_val_nil();
-    switch (v.tag) {
-        case LLIR_VAL_STR:
-            if (v.s && (llir_req_arena_owns(ra, v.s) || llir_scratch_owns(v.s))) {
-                return llir_val_str(llir_strdup(v.s));
-            }
-            return v;
-        case LLIR_VAL_VEC: {
-            if (!v.v || (!llir_req_arena_owns(ra, v.v) && !llir_scratch_owns(v.v))) {
-                return v;
-            }
-            LlirDynVec* nv = (LlirDynVec*)llir_alloc(sizeof(LlirDynVec));
-            if (!nv) return llir_val_nil();
-            nv->len = v.v->len;
-            nv->cap = v.v->len > 0 ? v.v->len : 8;
-            nv->items = (LlirVal*)llir_alloc(nv->cap * sizeof(LlirVal));
-            if (!nv->items) {
-                llir_free(nv);
-                return llir_val_nil();
-            }
-            for (size_t i = 0; i < v.v->len; i++) {
-                nv->items[i] = llir_val_promote_global(v.v->items[i], ra, depth + 1);
-            }
-            return llir_val_vec(nv);
+static void llir_val_release_promoted(LlirVal original, LlirVal promoted, int depth) {
+    if (depth > 64) return;
+    if (original.tag != promoted.tag) return;
+    if (promoted.tag == LLIR_VAL_STR) {
+        if (promoted.s && promoted.s != original.s) llir_free(promoted.s);
+        return;
+    }
+    if (promoted.tag == LLIR_VAL_VEC && promoted.v && original.v && promoted.v != original.v) {
+        size_t n = promoted.v->len < original.v->len ? promoted.v->len : original.v->len;
+        for (size_t i = 0; i < n; i++) {
+            llir_val_release_promoted(original.v->items[i], promoted.v->items[i], depth + 1);
         }
-        case LLIR_VAL_MAP: {
-            if (!v.m || (!llir_req_arena_owns(ra, v.m) && !llir_scratch_owns(v.m))) {
-                return v;
+        llir_free(promoted.v->items);
+        llir_free(promoted.v);
+        return;
+    }
+    if (promoted.tag == LLIR_VAL_MAP && promoted.m && original.m && promoted.m != original.m) {
+        for (size_t i = 0; i < promoted.m->cap; i++) {
+            LlirDynMapEntry* entry = promoted.m->buckets ? promoted.m->buckets[i] : NULL;
+            while (entry) {
+                LlirDynMapEntry* next = entry->next;
+                LlirDynMapEntry* source = NULL;
+                if (original.m && original.m->buckets && original.m->cap > 0) {
+                    size_t source_bucket = (size_t)(entry->hash & (uint64_t)(original.m->cap - 1));
+                    for (LlirDynMapEntry* candidate = original.m->buckets[source_bucket];
+                         candidate; candidate = candidate->next) {
+                        if (candidate->hash == entry->hash && candidate->key && entry->key &&
+                            strcmp(candidate->key, entry->key) == 0) {
+                            source = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (source) {
+                    llir_val_release_promoted(source->val, entry->val, depth + 1);
+                }
+                llir_free(entry->key);
+                llir_free(entry);
+                entry = next;
             }
-            LlirDynMap* nm = (LlirDynMap*)llir_alloc(sizeof(LlirDynMap));
-            if (!nm) return llir_val_nil();
-            nm->cap = v.m->cap > 0 ? v.m->cap : 16;
-            nm->len = 0;
-            nm->buckets = (LlirDynMapEntry**)llir_alloc(nm->cap * sizeof(LlirDynMapEntry*));
-            if (!nm->buckets) {
-                llir_free(nm);
-                return llir_val_nil();
+        }
+        if ((promoted.m->flags & LLIR_DYNMAP_STRUCT) != 0) { llir_free(promoted.m->struct_field_tags); llir_free(promoted.m->struct_field_owned); }
+        llir_free(promoted.m->buckets);
+        llir_free(promoted.m);
+    }
+}
+
+static int llir_val_promote_global_checked(LlirVal value, const LlirReqArena* ra, int depth, LlirVal* out) {
+    if (!out) return 0;
+    *out = llir_val_nil();
+    if (depth > 64) {
+        llir_set_err("Value promotion nesting limit exceeded");
+        return 0;
+    }
+    switch (value.tag) {
+        case LLIR_VAL_STR:
+            if (value.s && (llir_req_arena_owns(ra, value.s) || llir_scratch_owns(value.s))) {
+                char* copy = llir_strdup(value.s);
+                if (!copy) {
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
+                }
+                *out = value;
+                out->s = copy;
+                return 1;
             }
-            for (size_t i = 0; i < v.m->cap; i++) {
-                for (LlirDynMapEntry* e = v.m->buckets[i]; e != NULL; e = e->next) {
-                    LlirVal pv = llir_val_promote_global(e->val, ra, depth + 1);
-                    LlirDynMapEntry* ne = (LlirDynMapEntry*)llir_alloc(sizeof(LlirDynMapEntry));
-                    if (!ne) continue;
-                    ne->key = llir_strdup(e->key ? e->key : "");
-                    ne->val = pv;
-                    ne->hash = e->hash;
-                    size_t idx = (size_t)(ne->hash & (uint64_t)(nm->cap - 1));
-                    ne->next = nm->buckets[idx];
-                    nm->buckets[idx] = ne;
-                    nm->len++;
+            *out = value;
+            return 1;
+        case LLIR_VAL_VEC: {
+            if (!value.v || (!llir_req_arena_owns(ra, value.v) && !llir_scratch_owns(value.v))) {
+                *out = value;
+                return 1;
+            }
+            if (value.v->len > 0 && !value.v->items) {
+                llir_set_err("Value promotion source is invalid");
+                return 0;
+            }
+            if (value.v->len > SIZE_MAX / sizeof(LlirVal)) {
+                llir_set_err("Value promotion allocation failed");
+                return 0;
+            }
+            LlirDynVec* copy = (LlirDynVec*)llir_alloc(sizeof(LlirDynVec));
+            if (!copy) {
+                llir_set_err("Value promotion allocation failed");
+                return 0;
+            }
+            copy->len = 0;
+            copy->cap = value.v->len;
+            copy->items = NULL;
+            if (copy->cap > 0) {
+                copy->items = (LlirVal*)llir_alloc(copy->cap * sizeof(LlirVal));
+                if (!copy->items) {
+                    llir_free(copy);
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
                 }
             }
-            return llir_val_map(nm);
+            for (size_t i = 0; i < value.v->len; i++) {
+                LlirVal item;
+                if (!llir_val_promote_global_checked(value.v->items[i], ra, depth + 1, &item)) {
+                    LlirVal partial = llir_val_vec(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
+                }
+                copy->items[i] = item;
+                copy->len++;
+            }
+            *out = llir_val_vec(copy);
+            return 1;
+        }
+        case LLIR_VAL_MAP: {
+            if (!value.m || (!llir_req_arena_owns(ra, value.m) && !llir_scratch_owns(value.m))) {
+                *out = value;
+                return 1;
+            }
+            size_t cap = value.m->cap > 0 ? value.m->cap : 16;
+            if (cap > SIZE_MAX / sizeof(LlirDynMapEntry*)) {
+                llir_set_err("Value promotion allocation failed");
+                return 0;
+            }
+            LlirDynMap* copy = (LlirDynMap*)llir_alloc(sizeof(LlirDynMap));
+            if (!copy) {
+                llir_set_err("Value promotion allocation failed");
+                return 0;
+            }
+            copy->cap = cap;
+            copy->len = 0;
+            copy->flags = value.m->flags;
+            copy->struct_id = value.m->struct_id;
+            copy->struct_field_count = value.m->struct_field_count;
+            copy->struct_field_tags = NULL;
+            copy->struct_field_owned = NULL;
+            copy->buckets = (LlirDynMapEntry**)llir_alloc(cap * sizeof(LlirDynMapEntry*));
+            if (!copy->buckets) {
+                llir_free(copy);
+                llir_set_err("Value promotion allocation failed");
+                return 0;
+            }
+            if (value.m->cap > 0 && !value.m->buckets) {
+                llir_free(copy->buckets);
+                llir_free(copy);
+                llir_set_err("Value promotion source is invalid");
+                return 0;
+            }
+            for (size_t i = 0; i < value.m->cap; i++) {
+                for (LlirDynMapEntry* entry = value.m->buckets[i]; entry; entry = entry->next) {
+                    LlirDynMapEntry* new_entry = (LlirDynMapEntry*)llir_alloc(sizeof(LlirDynMapEntry));
+                    if (!new_entry) {
+                        LlirVal partial = llir_val_map(copy);
+                        llir_val_release_promoted(value, partial, depth);
+                        llir_set_err("Value promotion allocation failed");
+                        return 0;
+                    }
+                    new_entry->key = llir_strdup(entry->key ? entry->key : "");
+                    if (!new_entry->key) {
+                        llir_free(new_entry);
+                        LlirVal partial = llir_val_map(copy);
+                        llir_val_release_promoted(value, partial, depth);
+                        llir_set_err("Value promotion allocation failed");
+                        return 0;
+                    }
+                    if (!llir_val_promote_global_checked(entry->val, ra, depth + 1, &new_entry->val)) {
+                        llir_free(new_entry->key);
+                        llir_free(new_entry);
+                        LlirVal partial = llir_val_map(copy);
+                        llir_val_release_promoted(value, partial, depth);
+                        llir_set_err("Value promotion allocation failed");
+                        return 0;
+                    }
+                    new_entry->hash = entry->hash;
+                    size_t bucket = (size_t)(new_entry->hash & (uint64_t)(copy->cap - 1));
+                    new_entry->next = copy->buckets[bucket];
+                    copy->buckets[bucket] = new_entry;
+                    copy->len++;
+                }
+            }
+            if ((value.m->flags & LLIR_DYNMAP_STRUCT) != 0 && value.m->struct_field_count > 0) {
+                if (value.m->struct_field_count > SIZE_MAX / sizeof(int)) {
+                    LlirVal partial = llir_val_map(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
+                }
+                if (!value.m->struct_field_tags) {
+                    LlirVal partial = llir_val_map(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion source is invalid");
+                    return 0;
+                }
+                copy->struct_field_tags = (int*)llir_alloc(value.m->struct_field_count * sizeof(int));
+                if (!copy->struct_field_tags) {
+                    LlirVal partial = llir_val_map(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
+                }
+                memcpy(copy->struct_field_tags, value.m->struct_field_tags,
+                       value.m->struct_field_count * sizeof(int));
+                if (!value.m->struct_field_owned) {
+                    LlirVal partial = llir_val_map(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion source is invalid");
+                    return 0;
+                }
+                copy->struct_field_owned = (unsigned char*)llir_alloc(value.m->struct_field_count);
+                if (!copy->struct_field_owned) {
+                    LlirVal partial = llir_val_map(copy);
+                    llir_val_release_promoted(value, partial, depth);
+                    llir_set_err("Value promotion allocation failed");
+                    return 0;
+                }
+                memcpy(copy->struct_field_owned, value.m->struct_field_owned,
+                       value.m->struct_field_count);
+                for (size_t idx = 0; idx < value.m->struct_field_count; idx++) {
+                    char key[32];
+                    LlirVal old_field = llir_struct_key(idx, key, sizeof(key))
+                        ? llir_dynmap_get_raw(value.m, key) : llir_val_nil();
+                    LlirVal new_field = llir_struct_key(idx, key, sizeof(key))
+                        ? llir_dynmap_get_raw(copy, key) : llir_val_nil();
+                    copy->struct_field_owned[idx] = (unsigned char)(
+                        new_field.tag == LLIR_VAL_STR && new_field.s &&
+                        new_field.s != old_field.s);
+                }
+            }
+            *out = llir_val_map(copy);
+            return 1;
         }
         default:
-            return v;
+            *out = value;
+            return 1;
     }
+}
+
+LLIR_FN LlirVal llir_val_promote_global(LlirVal value, const LlirReqArena* ra, int depth) {
+    LlirVal promoted;
+    LlirReqArena* saved = g_llir_req_arena;
+    g_llir_req_arena = NULL;
+    int ok = llir_val_promote_global_checked(value, ra, depth, &promoted);
+    g_llir_req_arena = saved;
+    if (!ok) return llir_val_nil();
+    return promoted;
 }
 
 LLIR_FN int llir_dynvec_push(LlirDynVec* dv, LlirVal val) {
@@ -2432,8 +3607,13 @@ LLIR_FN int llir_dynvec_push(LlirDynVec* dv, LlirVal val) {
     if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dv)) {
         LlirReqArena* saved = g_llir_req_arena;
         g_llir_req_arena = NULL;
-        LlirVal pv = llir_val_promote_global(val, saved, 0);
+        LlirVal pv;
+        if (!llir_val_promote_global_checked(val, saved, 0, &pv)) {
+            g_llir_req_arena = saved;
+            return 0;
+        }
         int rc = llir_dynvec_push(dv, pv);
+        if (!rc) llir_val_release_promoted(val, pv, 0);
         g_llir_req_arena = saved;
         return rc;
     }
@@ -2459,7 +3639,12 @@ LLIR_FN int llir_dynvec_set(LlirDynVec* dv, size_t idx, LlirVal val) {
     if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dv)) {
         LlirReqArena* saved = g_llir_req_arena;
         g_llir_req_arena = NULL;
-        dv->items[idx] = llir_val_promote_global(val, saved, 0);
+        LlirVal promoted;
+        if (!llir_val_promote_global_checked(val, saved, 0, &promoted)) {
+            g_llir_req_arena = saved;
+            return 0;
+        }
+        dv->items[idx] = promoted;
         g_llir_req_arena = saved;
         return 1;
     }
@@ -2476,6 +3661,11 @@ LLIR_FN LlirDynMap* llir_dynmap_new(void) {
     if (!dm) return NULL;
     dm->cap = 16;
     dm->len = 0;
+    dm->flags = 0;
+    dm->struct_id = 0;
+    dm->struct_field_count = 0;
+    dm->struct_field_tags = NULL;
+    dm->struct_field_owned = NULL;
     dm->buckets = (LlirDynMapEntry**)llir_alloc(dm->cap * sizeof(LlirDynMapEntry*));
     if (!dm->buckets) {
         llir_free(dm);
@@ -2506,11 +3696,17 @@ LLIR_FN int llir_dynmap_rehash(LlirDynMap* dm, size_t new_cap) {
 
 LLIR_FN int llir_dynmap_set(LlirDynMap* dm, const char* key, LlirVal val) {
     if (!dm || !key) return 0;
+    if ((dm->flags & (LLIR_DYNMAP_RESULT | LLIR_DYNMAP_STRUCT)) != 0) return 0;
     if (g_llir_req_arena != NULL && !llir_req_arena_owns(g_llir_req_arena, dm)) {
         LlirReqArena* saved = g_llir_req_arena;
         g_llir_req_arena = NULL;
-        LlirVal pv = llir_val_promote_global(val, saved, 0);
+        LlirVal pv;
+        if (!llir_val_promote_global_checked(val, saved, 0, &pv)) {
+            g_llir_req_arena = saved;
+            return 0;
+        }
         int rc = llir_dynmap_set(dm, key, pv);
+        if (!rc) llir_val_release_promoted(val, pv, 0);
         g_llir_req_arena = saved;
         return rc;
     }
@@ -2553,34 +3749,40 @@ LLIR_FN int llir_dynmap_set(LlirDynMap* dm, const char* key, LlirVal val) {
     return 1;
 }
 
-LLIR_FN LlirVal llir_dynmap_get(const LlirDynMap* dm, const char* key) {
-    if (!dm || !key || dm->cap == 0 || !dm->buckets) return llir_val_nil();
+static LlirDynMapEntry* llir_dynmap_find_entry(const LlirDynMap* dm, const char* key) {
+    if (!dm || !key || dm->cap == 0 || !dm->buckets) return NULL;
     uint64_t h = llir_fnv1a_hash(key);
     size_t idx = (size_t)(h & (uint64_t)(dm->cap - 1));
     LlirDynMapEntry* cur = dm->buckets[idx];
     while (cur) {
-        if (cur->hash == h && strcmp(cur->key, key) == 0) {
-            return cur->val;
-        }
+        if (cur->hash == h && cur->key && strcmp(cur->key, key) == 0) return cur;
         cur = cur->next;
     }
-    return llir_val_nil();
+    return NULL;
+}
+
+static LlirVal llir_dynmap_get_raw(const LlirDynMap* dm, const char* key) {
+    LlirDynMapEntry* entry = llir_dynmap_find_entry(dm, key);
+    return entry ? entry->val : llir_val_nil();
+}
+
+static int llir_dynmap_has_raw(const LlirDynMap* dm, const char* key) {
+    return llir_dynmap_find_entry(dm, key) != NULL;
+}
+
+LLIR_FN LlirVal llir_dynmap_get(const LlirDynMap* dm, const char* key) {
+    if (!dm || (dm->flags & (LLIR_DYNMAP_RESULT | LLIR_DYNMAP_STRUCT)) != 0) return llir_val_nil();
+    return llir_dynmap_get_raw(dm, key);
 }
 
 LLIR_FN int llir_dynmap_has(const LlirDynMap* dm, const char* key) {
-    if (!dm || !key || dm->cap == 0 || !dm->buckets) return 0;
-    uint64_t h = llir_fnv1a_hash(key);
-    size_t idx = (size_t)(h & (uint64_t)(dm->cap - 1));
-    LlirDynMapEntry* cur = dm->buckets[idx];
-    while (cur) {
-        if (cur->hash == h && strcmp(cur->key, key) == 0) return 1;
-        cur = cur->next;
-    }
-    return 0;
+    if (!dm || (dm->flags & (LLIR_DYNMAP_RESULT | LLIR_DYNMAP_STRUCT)) != 0) return 0;
+    return llir_dynmap_has_raw(dm, key);
 }
 
 LLIR_FN int llir_dynmap_del(LlirDynMap* dm, const char* key) {
     if (!dm || !key || dm->cap == 0 || !dm->buckets) return 0;
+    if ((dm->flags & (LLIR_DYNMAP_RESULT | LLIR_DYNMAP_STRUCT)) != 0) return 0;
     uint64_t h = llir_fnv1a_hash(key);
     size_t idx = (size_t)(h & (uint64_t)(dm->cap - 1));
     LlirDynMapEntry* prev = NULL;
@@ -2600,9 +3802,298 @@ LLIR_FN int llir_dynmap_del(LlirDynMap* dm, const char* key) {
     return 0;
 }
 
+LLIR_FN int llir_result_is_valid(LlirVal result) {
+    if (result.tag != LLIR_VAL_MAP || !result.m ||
+        (result.m->flags & LLIR_DYNMAP_RESULT) == 0) return 0;
+    LlirVal ok = llir_dynmap_get_raw(result.m, "ok");
+    if (ok.tag != LLIR_VAL_INT || (ok.i != 0 && ok.i != 1)) return 0;
+    if (result.m->len != 2) return 0;
+    if (ok.i == 1) {
+        return llir_dynmap_has_raw(result.m, "value") && !llir_dynmap_has_raw(result.m, "error");
+    }
+    LlirVal error = llir_dynmap_get_raw(result.m, "error");
+    return error.tag == LLIR_VAL_STR && error.s != NULL && !llir_dynmap_has_raw(result.m, "value");
+}
+
+static void llir_dynmap_discard_unpublished(LlirDynMap* dm) {
+    if (!dm) return;
+    if (dm->buckets) {
+        for (size_t i = 0; i < dm->cap; i++) {
+            LlirDynMapEntry* entry = dm->buckets[i];
+            while (entry) {
+                LlirDynMapEntry* next = entry->next;
+                llir_free(entry->key);
+                llir_free(entry);
+                entry = next;
+            }
+        }
+    }
+    llir_free(dm->struct_field_tags);
+    llir_free(dm->struct_field_owned);
+    llir_free(dm->buckets);
+    llir_free(dm);
+}
+
+static int llir_struct_key(size_t field_idx, char* out, size_t out_cap) {
+    if (!out || out_cap == 0) return 0;
+    int n = snprintf(out, out_cap, "%zu", field_idx);
+    return n > 0 && (size_t)n < out_cap;
+}
+
+static void llir_struct_discard_unpublished(LlirDynMap* record) {
+    if (!record) return;
+    for (size_t i = 0; i < record->struct_field_count; i++) {
+        if (!record->struct_field_owned || !record->struct_field_owned[i]) continue;
+        char key[32];
+        if (!llir_struct_key(i, key, sizeof(key))) continue;
+        LlirVal value = llir_dynmap_get_raw(record, key);
+        if (value.tag == LLIR_VAL_STR) llir_free(value.s);
+        record->struct_field_owned[i] = 0;
+    }
+    llir_dynmap_discard_unpublished(record);
+}
+
+LLIR_FN LlirDynMap* llir_struct_new(uint32_t type_id, size_t field_count,
+                                   const LlirVal* values, const int* field_tags) {
+    if (type_id == 0 || field_count == 0 || field_count > 256 || !values || !field_tags ||
+        field_count > SIZE_MAX / sizeof(int)) {
+        llir_set_err("invalid Struct declaration");
+        return NULL;
+    }
+    LlirDynMap* record = llir_dynmap_new();
+    if (!record) {
+        llir_set_err("Struct allocation failed");
+        return NULL;
+    }
+    record->struct_field_count = field_count;
+    record->struct_field_tags = (int*)llir_alloc(field_count * sizeof(int));
+    record->struct_field_owned = (unsigned char*)llir_alloc(field_count);
+    if (!record->struct_field_tags || !record->struct_field_owned) {
+        llir_struct_discard_unpublished(record);
+        llir_set_err("Struct allocation failed");
+        return NULL;
+    }
+    memcpy(record->struct_field_tags, field_tags, field_count * sizeof(int));
+    memset(record->struct_field_owned, 0, field_count);
+    record->struct_id = type_id;
+    for (size_t i = 0; i < field_count; i++) {
+        if (field_tags[i] != LLIR_VAL_INT && field_tags[i] != LLIR_VAL_FLT && field_tags[i] != LLIR_VAL_STR) {
+            llir_struct_discard_unpublished(record);
+            llir_set_err("Struct fields must be Int, Flt, or Str");
+            return NULL;
+        }
+        if ((int)values[i].tag != field_tags[i]) {
+            llir_struct_discard_unpublished(record);
+            llir_set_err("Struct field value has the wrong type");
+            return NULL;
+        }
+        LlirVal stored = values[i];
+        LlirReqArena* arena = g_llir_req_arena;
+        if (values[i].tag == LLIR_VAL_STR) {
+            if (arena && values[i].s && llir_req_arena_owns(arena, values[i].s)) {
+                stored = values[i];
+            } else {
+                char* copy = llir_strdup(values[i].s ? values[i].s : "");
+                if (!copy) {
+                    llir_struct_discard_unpublished(record);
+                    llir_set_err("Struct field allocation failed");
+                    return NULL;
+                }
+                stored = (LlirVal){ LLIR_VAL_STR, 0, 0.0, copy, NULL, NULL };
+                record->struct_field_owned[i] = (unsigned char)(
+                    !arena || !llir_req_arena_owns(arena, copy));
+            }
+        } else if (!llir_val_promote_global_checked(values[i], arena, 0, &stored)) {
+            llir_struct_discard_unpublished(record);
+            llir_set_err("Struct field promotion failed");
+            return NULL;
+        }
+        char key[32];
+        if (!llir_struct_key(i, key, sizeof(key)) || !llir_dynmap_set(record, key, stored)) {
+            if (stored.s != values[i].s || stored.v != values[i].v || stored.m != values[i].m) {
+                llir_val_release_promoted(values[i], stored, 0);
+            }
+            llir_struct_discard_unpublished(record);
+            llir_set_err("Struct allocation failed");
+            return NULL;
+        }
+    }
+    record->flags |= LLIR_DYNMAP_STRUCT;
+    return record;
+}
+
+LLIR_FN void llir_struct_freeze(LlirDynMap* record) {
+    atomic_store_explicit(&g_llir_struct_workers_started, 1, memory_order_release);
+    if (record && (record->flags & LLIR_DYNMAP_STRUCT) != 0 &&
+        (record->flags & LLIR_DYNMAP_STRUCT_FROZEN) == 0) {
+        record->flags |= LLIR_DYNMAP_STRUCT_FROZEN;
+    }
+}
+
+LLIR_FN int llir_struct_global_assign(LlirDynMap** slot, LlirDynMap* value) {
+    if (!slot) {
+        llir_set_err("invalid promoted Struct assignment");
+        return 0;
+    }
+    if (atomic_load_explicit(&g_llir_struct_workers_started, memory_order_acquire) != 0) {
+        llir_set_err("cannot replace a promoted Struct after concurrent workers start");
+        return 0;
+    }
+    *slot = value;
+    return 1;
+}
+
+LLIR_FN LlirVal llir_struct_get(const LlirDynMap* record, uint32_t type_id, size_t field_idx) {
+    if (!record || (record->flags & LLIR_DYNMAP_STRUCT) == 0 || record->struct_id != type_id ||
+        field_idx >= record->struct_field_count || !record->struct_field_tags) {
+        llir_set_err("invalid Struct field access");
+        return llir_val_nil();
+    }
+    char key[32];
+    if (!llir_struct_key(field_idx, key, sizeof(key))) {
+        llir_set_err("invalid Struct field access");
+        return llir_val_nil();
+    }
+    LlirVal value = llir_dynmap_get_raw(record, key);
+    if ((int)value.tag != record->struct_field_tags[field_idx]) {
+        llir_set_err("invalid Struct field value");
+        return llir_val_nil();
+    }
+    return value;
+}
+
+LLIR_FN int llir_struct_set(LlirDynMap* record, uint32_t type_id, size_t field_idx, LlirVal value) {
+    if (record && (record->flags & LLIR_DYNMAP_STRUCT_FROZEN) != 0) {
+        llir_set_err("cannot mutate a Struct after concurrent workers start");
+        return 0;
+    }
+    if (!record || (record->flags & LLIR_DYNMAP_STRUCT) == 0 || record->struct_id != type_id ||
+        field_idx >= record->struct_field_count || !record->struct_field_tags ||
+        !record->struct_field_owned ||
+        (int)value.tag != record->struct_field_tags[field_idx]) {
+        llir_set_err("invalid Struct field assignment");
+        return 0;
+    }
+    char key[32];
+    LlirDynMapEntry* entry = llir_struct_key(field_idx, key, sizeof(key))
+        ? llir_dynmap_find_entry(record, key)
+        : NULL;
+    if (!entry) {
+        llir_set_err("invalid Struct field storage");
+        return 0;
+    }
+    LlirReqArena* saved = g_llir_req_arena;
+    int record_in_request = saved && llir_req_arena_owns(saved, record);
+    if (saved && !record_in_request) {
+        llir_set_err("cannot mutate a shared Struct during a request");
+        return 0;
+    }
+    if (value.tag == LLIR_VAL_STR && entry->val.tag == LLIR_VAL_STR &&
+        value.s == entry->val.s) {
+        return 1;
+    }
+    LlirVal stored = value;
+    int new_owned = 0;
+    if (value.tag == LLIR_VAL_STR) {
+        if (record_in_request && value.s && llir_req_arena_owns(saved, value.s)) {
+            stored = value;
+        } else {
+            if (!record_in_request) g_llir_req_arena = NULL;
+            char* copy = llir_strdup(value.s ? value.s : "");
+            g_llir_req_arena = saved;
+            if (!copy) {
+                llir_set_err("Struct field allocation failed");
+                return 0;
+            }
+            stored = (LlirVal){ LLIR_VAL_STR, 0, 0.0, copy, NULL, NULL };
+            new_owned = !saved || !llir_req_arena_owns(saved, copy);
+        }
+    } else {
+        if (!record_in_request) g_llir_req_arena = NULL;
+        int promoted_ok = llir_val_promote_global_checked(value, saved, 0, &stored);
+        g_llir_req_arena = saved;
+        if (!promoted_ok) {
+            llir_set_err("Struct field promotion failed");
+            return 0;
+        }
+    }
+    int old_owned = record->struct_field_owned[field_idx] != 0;
+    if (old_owned && entry->val.tag == LLIR_VAL_STR) {
+        llir_free(entry->val.s);
+    }
+    entry->val = stored;
+    record->struct_field_owned[field_idx] = (unsigned char)new_owned;
+    return 1;
+}
+
+LLIR_FN LlirVal llir_result_ok(LlirVal value) {
+    LlirDynMap* dm = llir_dynmap_new();
+    if (!dm || !llir_dynmap_set(dm, "ok", llir_val_int(1)) ||
+        !llir_dynmap_set(dm, "value", value)) {
+        llir_dynmap_discard_unpublished(dm);
+        llir_set_err("Result allocation failed");
+        return llir_val_nil();
+    }
+    dm->flags |= LLIR_DYNMAP_RESULT;
+    return llir_val_map(dm);
+}
+
+LLIR_FN LlirVal llir_result_fail(const char* error) {
+    LlirDynMap* dm = llir_dynmap_new();
+    if (!dm) {
+        llir_set_err("Result allocation failed");
+        return llir_val_nil();
+    }
+    LlirVal error_value = llir_val_str(error ? error : "");
+    if (!error_value.s || !llir_dynmap_set(dm, "ok", llir_val_int(0))) {
+        if (error_value.s) llir_free(error_value.s);
+        llir_dynmap_discard_unpublished(dm);
+        llir_set_err("Result allocation failed");
+        return llir_val_nil();
+    }
+    if (!llir_dynmap_set(dm, "error", error_value)) {
+        llir_free(error_value.s);
+        llir_dynmap_discard_unpublished(dm);
+        llir_set_err("Result allocation failed");
+        return llir_val_nil();
+    }
+    dm->flags |= LLIR_DYNMAP_RESULT;
+    return llir_val_map(dm);
+}
+
+LLIR_FN LlirVal llir_result_capture(LlirVal value) {
+    const char* error = llir_err_get();
+    LlirVal result = (error && error[0] != '\0')
+        ? llir_result_fail(error)
+        : llir_result_ok(value);
+    if (!llir_result_is_valid(result)) {
+        if (!llir_err_get() || llir_err_get()[0] == '\0') {
+            llir_set_err("Result allocation failed");
+        }
+        return llir_val_nil();
+    }
+    llir_err_clr();
+    return result;
+}
+
+LLIR_FN int llir_result_is_ok(LlirVal result) {
+    return llir_result_is_valid(result) && llir_dynmap_get_raw(result.m, "ok").i == 1;
+}
+
+LLIR_FN LlirVal llir_result_value(LlirVal result) {
+    if (!llir_result_is_ok(result)) return llir_val_nil();
+    return llir_dynmap_get_raw(result.m, "value");
+}
+
+LLIR_FN const char* llir_result_error(LlirVal result) {
+    if (!llir_result_is_valid(result) || llir_result_is_ok(result)) return "";
+    LlirVal error = llir_dynmap_get_raw(result.m, "error");
+    return error.s ? error.s : "";
+}
+
 LLIR_FN LlirDynVec* llir_dynmap_keys(const LlirDynMap* dm) {
     LlirDynVec* keys = llir_dynvec_new();
-    if (!keys || !dm || !dm->buckets) return keys;
+    if (!keys || !dm || !dm->buckets || (dm->flags & (LLIR_DYNMAP_RESULT | LLIR_DYNMAP_STRUCT)) != 0) return keys;
     for (size_t i = 0; i < dm->cap; i++) {
         LlirDynMapEntry* cur = dm->buckets[i];
         while (cur) {
@@ -2728,6 +4219,12 @@ LLIR_FN void llir_sb_encode_val(LlirSB* sb, LlirVal v, int depth) {
             llir_sb_append_n(sb, "]", 1);
             break;
         case LLIR_VAL_MAP:
+            if (v.m && (v.m->flags & LLIR_DYNMAP_STRUCT) != 0) {
+                g_llir_json_encode_failed = 1;
+                llir_set_err("typed Struct cannot be encoded as JSON");
+                llir_sb_append(sb, "null");
+                break;
+            }
             llir_sb_append_n(sb, "{", 1);
             if (v.m && v.m->buckets) {
                 int first = 1;
@@ -2763,7 +4260,13 @@ LLIR_FN const char* llir_sb_finish_scratch(LlirSB* sb) {
 LLIR_FN const char* llir_json_encode_val(LlirVal v) {
     LlirSB sb;
     llir_sb_init(&sb);
+    g_llir_json_encode_failed = 0;
     llir_sb_encode_val(&sb, v, 0);
+    if (g_llir_json_encode_failed) {
+        free(sb.data);
+        sb.data = NULL;
+        return "";
+    }
     return llir_sb_finish_scratch(&sb);
 }
 
@@ -2817,10 +4320,14 @@ LLIR_FN const char* llir_val_to_str(LlirVal v) {
     }
 }
 
+LLIR_FN int llir_val_len(LlirVal v) {
+    return v.tag == LLIR_VAL_STR ? (int)llir_str_len(v.s) : llir_val_to_int(v);
+}
+
 LLIR_FN int llir_val_to_int(LlirVal v) {
     switch (v.tag) {
         case LLIR_VAL_INT: return (int)v.i;
-        case LLIR_VAL_FLT: return (int)v.f;
+        case LLIR_VAL_FLT: return llir_flt_to_int(v.f);
         case LLIR_VAL_STR: return llir_str_to_int(v.s);
         case LLIR_VAL_VEC: return v.v ? (int)v.v->len : 0;
         case LLIR_VAL_MAP: return v.m ? (int)v.m->len : 0;
@@ -3126,7 +4633,10 @@ LLIR_FN void llir_thread_reap_finished(void) {
 }
 
 LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
-    if (!fn) return;
+    if (!fn) {
+        llir_set_err("invalid thread function");
+        return;
+    }
     llir_thread_reap_finished();
     int slot = -1;
     for (int i = 0; i < LLIR_MAX_THREADS; i++) {
@@ -3140,7 +4650,10 @@ LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
         return;
     }
     LlirThreadCtx* ctx = (LlirThreadCtx*)malloc(sizeof(LlirThreadCtx));
-    if (!ctx) return;
+    if (!ctx) {
+        llir_set_err("thread context allocation failed");
+        return;
+    }
     ctx->fn = fn;
     ctx->slot = slot;
     atomic_store_explicit(&g_llir_threads[slot].done, 0, memory_order_relaxed);
@@ -3151,6 +4664,7 @@ LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
         g_llir_threads[slot].active = 1;
     } else {
         free(ctx);
+        llir_set_err("thread creation failed");
     }
 #else
     pthread_t pt;
@@ -3159,6 +4673,7 @@ LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
         g_llir_threads[slot].active = 1;
     } else {
         free(ctx);
+        llir_set_err("thread creation failed");
     }
 #endif
 }

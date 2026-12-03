@@ -238,7 +238,14 @@ fn main() {
     } else {
         OptLevel::Release
     };
-    if let Err(e) = Compiler::compile_to_binary_with_caps(&program, Some(&spans), &out_path, opt, gui_mode, caps) {
+    if let Err(e) = Compiler::compile_to_binary_with_caps(
+        &program,
+        Some(&spans),
+        &out_path,
+        opt,
+        gui_mode,
+        caps,
+    ) {
         eprintln!("Compilation Error: {}", e);
         exit(1);
     }
@@ -279,13 +286,22 @@ fn read_and_parse(input_path: &Path) -> Result<(llir_syntax::ast::Program, Vec<S
     parse_file_with_spans(input_path).map_err(|e| format!("Syntax Error: {}", e))
 }
 
-fn build_temp_watch_binary(input_path: &Path, gui_mode: bool) -> Result<(PathBuf, TempRunGuard, u128), String> {
+fn build_temp_watch_binary(
+    input_path: &Path,
+    gui_mode: bool,
+) -> Result<(PathBuf, TempRunGuard, u128), String> {
     let t0 = Instant::now();
     let (program, spans) = read_and_parse(input_path)?;
     let (bin_path, guard) = create_unique_run_path()
         .map_err(|e| format!("Error creating temporary run path: {}", e))?;
-    Compiler::compile_to_binary_spanned(&program, Some(&spans), &bin_path, OptLevel::FastCompile, gui_mode)
-        .map_err(|e| format!("Compilation Error: {}", e))?;
+    Compiler::compile_to_binary_spanned(
+        &program,
+        Some(&spans),
+        &bin_path,
+        OptLevel::FastCompile,
+        gui_mode,
+    )
+    .map_err(|e| format!("Compilation Error: {}", e))?;
     Ok((bin_path, guard, t0.elapsed().as_millis()))
 }
 
@@ -330,7 +346,10 @@ fn watch_and_run(input_path: &Path, gui_mode: bool) {
         if let Some(c) = active_child.as_mut() {
             if let Ok(Some(status)) = c.try_wait() {
                 if !reported_exit {
-                    println!("[watch] process exited ({}), waiting for changes...", status);
+                    println!(
+                        "[watch] process exited ({}), waiting for changes...",
+                        status
+                    );
                     reported_exit = true;
                 }
             }
@@ -365,7 +384,9 @@ fn print_usage() {
     println!("LLIR Toolchain (llirc) v{}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
     println!("  llirc <input.llir> [-o <output>] [--fast] [--gui] [--cap=<caps>]  Compile to native binary");
-    println!("  llirc run <input.llir> [--fast] [--cap=<caps>]                      Run script directly");
+    println!(
+        "  llirc run <input.llir> [--fast] [--cap=<caps>]                      Run script directly"
+    );
     println!("  llirc watch <input.llir> [--gui]                                    Auto-recompile & restart on edit");
     println!("  llirc <input.llir> -c [-o <output.c>] [--cap=<caps>]                Emit standalone POSIX/Win32 C code");
     println!("  Capabilities (--cap): net,sqlite,gpu,sh,fs (or all, none)");

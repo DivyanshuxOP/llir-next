@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" role="img" aria-labelledby="title desc">
+  <title id="title">LLIR logo</title>
+  <desc id="desc">Graphite parentheses frame a lime stepped L mark beside the LLIR wordmark.</desc>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M94 28C56 48 42 76 42 100s14 52 52 72" stroke="#20252B" stroke-width="12"/>
+    <path d="M178 28c38 20 52 48 52 72s-14 52-52 72" stroke="#20252B" stroke-width="12"/>
+    <path d="M104 63v73h48v-28h-22V63" stroke="#B8F23F" stroke-width="14"/>
+  </g>
+  <text x="278" y="119" fill="#20252B" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="76" font-weight="750" letter-spacing="5">LLIR</text>
+  <path d="M282 143h260" stroke="#B8F23F" stroke-width="5" stroke-linecap="round"/>
+  <text x="282" y="174" fill="#59616A" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="15" font-weight="600" letter-spacing="2.4">LOW-LEVEL LANGUAGE · C11 TO NATIVE</text>
+</svg>
