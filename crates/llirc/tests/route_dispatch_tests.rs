@@ -220,6 +220,7 @@ static void llir_run_route_bench(void) {
         printf("RUN %d: linear=%.2f ms, trie=%.2f ms, speedup=%.2fx\n",
                run + 1, t1 - t0, t3 - t2, (t1 - t0) / ((t3 - t2) > 0.01 ? (t3 - t2) : 0.01));
     }
+    printf("sink=%d\n", llir_v_sink);
     llir_cleanup();
 }
 "#,
