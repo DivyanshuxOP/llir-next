@@ -1,0 +1,23 @@
+; M6.1 Benchmark: Large/Repeated JSON Parsing & Field Extraction
+; Env: M6_JSON_ITERS (default 2000)
+
+(Set iters (Int (Env "M6_JSON_ITERS" "2000")))
+
+(Set payload "{\"service\":\"llir-m6\",\"version\":1,\"items\":[{\"id\":101,\"name\":\"alpha\",\"score\":98,\"active\":true},{\"id\":102,\"name\":\"beta\",\"score\":87,\"active\":false},{\"id\":103,\"name\":\"gamma\",\"score\":91,\"active\":true},{\"id\":104,\"name\":\"delta\",\"score\":76,\"active\":true},{\"id\":105,\"name\":\"epsilon\",\"score\":84,\"active\":false},{\"id\":106,\"name\":\"zeta\",\"score\":95,\"active\":true},{\"id\":107,\"name\":\"eta\",\"score\":69,\"active\":false},{\"id\":108,\"name\":\"theta\",\"score\":99,\"active\":true}]}")
+
+(Set checksum 0)
+(Set i 0)
+(While (< i iters)
+    (Set doc (JDec payload))
+    (Set items (MGet doc "items"))
+    (Set n (Len items))
+    (Set j 0)
+    (While (< j n)
+        (Set item (VGet items j))
+        (Set checksum (+ checksum (Int (MGet item "id"))))
+        (Set checksum (+ checksum (Int (MGet item "score"))))
+        (Set j (+ j 1)))
+    (Set i (+ i 1)))
+
+(P (Cat "JSON_OK iters=" (Str iters) " checksum=" (Str checksum) "\n"))
+(Ret 0)

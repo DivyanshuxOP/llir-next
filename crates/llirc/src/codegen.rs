@@ -5873,6 +5873,7 @@ impl Compiler {
                         let cond = Self::lower_expr(&list[1], ctx, depth + 1)?;
                         let ccode = expr_to_int_cond(&cond)?;
                         let use_arena = loop_can_use_arena(expr, Some(&list[1]), &list[2..], ctx);
+                        let needs_scratch = loop_needs_scratch_reset(Some(&list[1]), &list[2..]);
                         let mut s = String::new();
                         if use_arena {
                             s.push_str(&format!("{}llir_req_arena_enter();\n", pad));
@@ -5891,7 +5892,7 @@ impl Compiler {
                         if use_arena {
                             s.push_str(&format!("{}    llir_req_arena_reset();\n", pad));
                         }
-                        if ctx.allow_scratch_reset {
+                        if ctx.allow_scratch_reset && needs_scratch {
                             s.push_str(&format!("{}    llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}    llir_scratch_reset();\n", pad));
                         }
@@ -5929,6 +5930,7 @@ impl Compiler {
                         let lid = *ctx.loop_idx;
                         let cv = c_var_name(&var_name);
                         let use_arena = loop_can_use_arena(expr, None, &list[4..], ctx);
+                        let needs_scratch = loop_needs_scratch_reset(None, &list[4..]);
                         let mut s = format!(
                             "{}{{\n{}    int _fe_{} = {};\n",
                             pad, pad, lid, end_expr.code
@@ -5953,7 +5955,7 @@ impl Compiler {
                         if use_arena {
                             s.push_str(&format!("{}        llir_req_arena_reset();\n", pad));
                         }
-                        if ctx.allow_scratch_reset {
+                        if ctx.allow_scratch_reset && needs_scratch {
                             s.push_str(&format!("{}        llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}        llir_scratch_reset();\n", pad));
                         }
@@ -5971,6 +5973,7 @@ impl Compiler {
                             ));
                         }
                         let use_arena = loop_can_use_arena(expr, None, &list[1..], ctx);
+                        let needs_scratch = loop_needs_scratch_reset(None, &list[1..]);
                         let mut s = String::new();
                         if use_arena {
                             s.push_str(&format!("{}llir_req_arena_enter();\n", pad));
@@ -5989,7 +5992,7 @@ impl Compiler {
                         if use_arena {
                             s.push_str(&format!("{}    llir_req_arena_reset();\n", pad));
                         }
-                        if ctx.allow_scratch_reset {
+                        if ctx.allow_scratch_reset && needs_scratch {
                             s.push_str(&format!("{}    llir_curr_req = NULL;\n", pad));
                             s.push_str(&format!("{}    llir_scratch_reset();\n", pad));
                         }

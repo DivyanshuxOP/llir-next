@@ -12,7 +12,15 @@ typedef __UINT32_TYPE__ uint32_t;
 #endif
 
 typedef struct LlirArr LlirArr;
+#ifndef LLIR_RT_EXPORT
+typedef struct LlirVec {
+    int64_t* data;
+    size_t len;
+    size_t cap;
+} LlirVec;
+#else
 typedef struct LlirVec LlirVec;
+#endif
 typedef struct LlirMap LlirMap;
 typedef struct LlirDynVec LlirDynVec;
 typedef struct LlirDynMap LlirDynMap;
@@ -108,9 +116,23 @@ extern const char* llir_str_join(const LlirDynVec* dv, const char* sep);
 
 extern LlirVec* llir_vec_new(void);
 extern int llir_vec_push(LlirVec* v, int64_t val);
+#ifndef LLIR_RT_EXPORT
+static inline int64_t llir_vec_get(const LlirVec* v, size_t idx) {
+    return (v && idx < v->len) ? v->data[idx] : 0;
+}
+static inline int llir_vec_set(LlirVec* v, size_t idx, int64_t val) {
+    if (!v || idx >= v->len) return 0;
+    v->data[idx] = val;
+    return 1;
+}
+static inline size_t llir_vec_len(const LlirVec* v) {
+    return v ? v->len : 0;
+}
+#else
 extern int64_t llir_vec_get(const LlirVec* v, size_t idx);
 extern int llir_vec_set(LlirVec* v, size_t idx, int64_t val);
 extern size_t llir_vec_len(const LlirVec* v);
+#endif
 
 extern LlirMap* llir_map_new(void);
 extern int llir_map_set(LlirMap* m, const char* key, const char* val);

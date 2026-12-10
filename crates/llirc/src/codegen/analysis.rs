@@ -378,13 +378,17 @@ fn stmt_safe_for_loop_arena(
             }
             false
         }
+        Expr::Atom(Opcode::Do) if list.len() >= 2 => list[1..]
+            .iter()
+            .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, top_level)),
         Expr::Atom(Opcode::While) if list.len() >= 3 => {
             if !expr_safe_for_loop_arena(&list[1], assigned, mutated, ctx) {
                 return false;
             }
+            let mut inner_assigned = assigned.clone();
             list[2..]
                 .iter()
-                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
+                .all(|s| stmt_safe_for_loop_arena(s, &mut inner_assigned, mutated, ctx, true))
         }
         Expr::Atom(Opcode::For) if list.len() >= 5 => {
             if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx)
@@ -392,13 +396,17 @@ fn stmt_safe_for_loop_arena(
             {
                 return false;
             }
+            let mut inner_assigned = assigned.clone();
             list[4..]
                 .iter()
-                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
+                .all(|s| stmt_safe_for_loop_arena(s, &mut inner_assigned, mutated, ctx, true))
         }
-        Expr::Atom(Opcode::Loop) if list.len() >= 2 => list[1..]
-            .iter()
-            .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false)),
+        Expr::Atom(Opcode::Loop) if list.len() >= 2 => {
+            let mut inner_assigned = assigned.clone();
+            list[1..]
+                .iter()
+                .all(|s| stmt_safe_for_loop_arena(s, &mut inner_assigned, mutated, ctx, true))
+        }
         _ => expr_safe_for_loop_arena(stmt, assigned, mutated, ctx),
     }
 }
@@ -442,4 +450,50 @@ pub(super) fn loop_can_use_arena(
     }
     body.iter()
         .all(|stmt| stmt_safe_for_loop_arena(stmt, &mut assigned, &mutated, ctx, true))
+}
+
+fn expr_needs_scratch_reset(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) | Expr::Atom(_) => false,
+        Expr::List(list) => {
+            let Some(first) = list.first() else {
+                return false;
+            };
+            match first {
+                Expr::Atom(
+                    Opcode::Set
+                    | Opcode::If
+                    | Opcode::Do
+                    | Opcode::While
+                    | Opcode::For
+                    | Opcode::Loop
+                    | Opcode::Break
+                    | Opcode::Continue
+                    | Opcode::Add
+                    | Opcode::Sub
+                    | Opcode::Mul
+                    | Opcode::Div
+                    | Opcode::Mod
+                    | Opcode::Eq
+                    | Opcode::Neq
+                    | Opcode::Lt
+                    | Opcode::Lte
+                    | Opcode::Gt
+                    | Opcode::Gte
+                    | Opcode::And
+                    | Opcode::Or
+                    | Opcode::Not
+                    | Opcode::IntCast
+                    | Opcode::VGet
+                    | Opcode::VSet
+                    | Opcode::VLen,
+                ) => list[1..].iter().any(expr_needs_scratch_reset),
+                _ => true,
+            }
+        }
+    }
+}
+
+pub(super) fn loop_needs_scratch_reset(cond: Option<&Expr>, body: &[Expr]) -> bool {
+    cond.is_some_and(expr_needs_scratch_reset) || body.iter().any(expr_needs_scratch_reset)
 }
