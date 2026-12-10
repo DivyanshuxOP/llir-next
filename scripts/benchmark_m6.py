@@ -21,6 +21,37 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+SDL_FRAME_STATS_RE = re.compile(
+    r"\[SDL3_FRAME_STATS frames=(\d+) loop_ms=([0-9]+(?:\.[0-9]+)?) "
+    r"avg_frame_ms=([0-9]+(?:\.[0-9]+)?) fps=([0-9]+(?:\.[0-9]+)?)\]"
+)
+MATMUL_BACKEND_RE = re.compile(
+    r"\[LLIR_MATMUL_BACKEND:(opencl-gpu|cpu-tiled) device=(.*?) reason=([^\]]+)\]"
+)
+
+
+def parse_sdl_frame_stats(output: str, expected_frames: int) -> dict[str, float | int]:
+    matches = list(SDL_FRAME_STATS_RE.finditer(output))
+    if not matches:
+        raise ValueError("SDL3 frame stats missing from benchmark output")
+    match = matches[-1]
+    frames = int(match.group(1))
+    if frames != expected_frames:
+        raise ValueError(f"expected {expected_frames} frames, got {frames}")
+    return {
+        "frames": frames,
+        "loop_ms": float(match.group(2)),
+        "avg_frame_ms": float(match.group(3)),
+        "fps": float(match.group(4)),
+    }
+
+
+def parse_matmul_backend(output: str) -> dict[str, str]:
+    matches = list(MATMUL_BACKEND_RE.finditer(output))
+    if not matches:
+        raise ValueError("matrix backend marker missing from benchmark output")
+    match = matches[-1]
+    return {"backend": match.group(1), "device": match.group(2), "reason": match.group(3)}
 
 
 def find_llirc() -> str:
@@ -150,15 +181,18 @@ def bench_cpu_binary(exe: Path, env_overrides: dict[str, str], runs: int, expect
         raise RuntimeError(f"Unexpected output from {exe.name}: {out!r}")
     samples_ms = []
     rss_samples = []
+    outputs = []
     for _ in range(runs):
         ms, rss, out = run_process_measured(exe, env)
         if expected_prefix not in out:
             raise RuntimeError(f"Unexpected output from {exe.name}: {out!r}")
         samples_ms.append(ms)
+        outputs.append(out)
         if rss is not None:
             rss_samples.append(rss)
     res = summarize_samples(samples_ms, rss_samples)
-    res["sample_output"] = out
+    res["sample_output"] = outputs[-1]
+    res["sample_outputs"] = outputs
     return res
 
 
@@ -284,16 +318,24 @@ def bench_desktop(exe: Path, frames: int, runs: int) -> dict:
     env["LLIR_SDL3_PATH"] = sdl3
     env["LLIR_SDL3_HIDDEN"] = "1"
     env["LLIR_SDL3_MAX_FRAMES"] = str(frames)
+    env["LLIR_SDL3_BENCH"] = "1"
     if os.name != "nt" and not env.get("SDL_VIDEODRIVER") and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
         env["SDL_VIDEODRIVER"] = "dummy"
     try:
         res = bench_cpu_binary(exe, env, runs=runs, expected_prefix=f"M5_DESKTOP_OK frames={frames}")
     except RuntimeError as exc:
         return {"skipped": f"SDL3 headless run unavailable: {exc}"}
-    avg_frame_ms = res["median_ms"] / frames if frames > 0 else 0.0
+    frame_samples = [parse_sdl_frame_stats(output, frames) for output in res["sample_outputs"]]
+    renderers = [re.search(r"\[SDL3_RENDERER:([^\]]+)\]", output) for output in res["sample_outputs"]]
+    drivers = [re.search(r"\[SDL3_VIDEO_DRIVER:([^\]]+)\]", output) for output in res["sample_outputs"]]
+    if any(match is None for match in renderers) or any(match is None for match in drivers):
+        raise ValueError("SDL3 driver and renderer identity missing from benchmark output")
+    res["frame_stats"] = frame_samples
     res["frames"] = frames
-    res["median_avg_frame_ms"] = round(avg_frame_ms, 3)
-    res["effective_fps"] = round(1000.0 / avg_frame_ms, 1) if avg_frame_ms > 0 else 0.0
+    res["median_avg_frame_ms"] = round(statistics.median(s["avg_frame_ms"] for s in frame_samples), 3)
+    res["effective_fps"] = round(statistics.median(s["fps"] for s in frame_samples), 1)
+    res["renderer"] = renderers[-1].group(1)
+    res["video_driver"] = drivers[-1].group(1)
     return res
 
 
@@ -324,7 +366,17 @@ def format_markdown(report: dict) -> str:
             metric = f"{run['throughput_rps']} req/s (p95={run['p95_ms']}ms)"
         elif name == "desktop_m5":
             med = str(run["median_ms"])
-            metric = f"{run['median_avg_frame_ms']} ms/frame ({run['effective_fps']} fps)"
+            metric = (
+                f"{run['median_avg_frame_ms']} ms/frame ({run['effective_fps']} fps), "
+                f"{run['renderer']} / {run['video_driver']}"
+            )
+        elif name in ("matrix_mul_simd", "matrix_mul_opencl_candidate"):
+            med = str(run["median_ms"])
+            info = run["backend_info"]
+            metric = (
+                f"n={run['dimension']} {run['operations']} ops; "
+                f"{info['backend']} (device={info['device']}, reason={info['reason']})"
+            )
         else:
             med = str(run["median_ms"])
             metric = f"min={run['min_ms']}ms p95={run['p95_ms']}ms"
@@ -343,6 +395,8 @@ def main() -> int:
     runs = args.runs if args.runs is not None else (2 if args.smoke else 5)
     json_iters = "100" if args.smoke else "2000"
     mat_n = "24" if args.smoke else "96"
+    mat_simd_n = "24" if args.smoke else os.environ.get("M6_GPU_MAT_N", "1024")
+    gpu_min_ops = os.environ.get("LLIR_GPU_MATMUL_MIN_OPS", "1073741824")
     http_reqs = 200 if args.smoke else 2000
     http_conc = 4 if args.smoke else 8
     desk_frames = 30 if args.smoke else 120
@@ -367,9 +421,34 @@ def main() -> int:
 
         mat_simd_bin = tmp_dir / f"matrix_mul_simd{ext}"
         mat_simd_build = compile_llir(llirc, ROOT / "benchmarks" / "m6" / "matrix_mul_simd.llir", mat_simd_bin)
-        mat_simd_run = bench_cpu_binary(
-            mat_simd_bin, {"M6_MAT_N": mat_n}, runs=runs, expected_prefix=f"MATRIX_SIMD_OK n={mat_n}"
+        mat_simd_cpu_run = bench_cpu_binary(
+            mat_simd_bin,
+            {
+                "M6_MAT_N": mat_simd_n,
+                "LLIR_GPU_MATMUL": "cpu",
+                "LLIR_GPU_MATMUL_MIN_OPS": gpu_min_ops,
+                "LLIR_GPU_BENCH": "1",
+            },
+            runs=runs,
+            expected_prefix=f"MATRIX_SIMD_OK n={mat_simd_n}",
         )
+        mat_simd_cpu_run["backend_info"] = parse_matmul_backend(mat_simd_cpu_run["sample_output"])
+        mat_simd_cpu_run["dimension"] = int(mat_simd_n)
+        mat_simd_cpu_run["operations"] = int(mat_simd_n) ** 3
+        mat_simd_run = bench_cpu_binary(
+            mat_simd_bin,
+            {
+                "M6_MAT_N": mat_simd_n,
+                "LLIR_GPU_MATMUL_MIN_OPS": gpu_min_ops,
+                "LLIR_GPU_BENCH": "1",
+            },
+            runs=runs,
+            expected_prefix=f"MATRIX_SIMD_OK n={mat_simd_n}",
+        )
+        mat_simd_run["backend_info"] = parse_matmul_backend(mat_simd_run["sample_output"])
+        mat_simd_run["dimension"] = int(mat_simd_n)
+        mat_simd_run["operations"] = int(mat_simd_n) ** 3
+        mat_simd_run["opencl_offload_threshold_ops"] = int(gpu_min_ops)
 
         http_bin = tmp_dir / f"http_api{ext}"
         http_build = compile_llir(llirc, ROOT / "benchmarks" / "cli_http" / "http_api.llir", http_bin)
@@ -389,7 +468,8 @@ def main() -> int:
         "workloads": {
             "json_parse": {"build": json_build, "run": json_run},
             "matrix_mul": {"build": mat_build, "run": mat_run},
-            "matrix_mul_simd": {"build": mat_simd_build, "run": mat_simd_run},
+            "matrix_mul_simd": {"build": mat_simd_build, "run": mat_simd_cpu_run},
+            "matrix_mul_opencl_candidate": {"build": mat_simd_build, "run": mat_simd_run},
             "http_api": {"build": http_build, "run": http_run},
             "desktop_m5": {"build": desk_build, "run": desk_run},
         },

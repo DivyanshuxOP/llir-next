@@ -1,0 +1,100 @@
+; LLIR Web Framework Starter App (W1-W5)
+; Build: llirc examples/web_starter/main.llir --cap=fs,net,sqlite -o web_starter
+; Run:   LLIR_FS_ROOT=examples/web_starter ./web_starter
+
+(Import "std/web/http.llir")
+(Import "std/web/html.llir")
+(Import "std/web/form.llir")
+(Import "std/web/cookie.llir")
+(Import "std/web/security.llir")
+(Import "std/web/static.llir")
+(Import "std/sqlite.llir")
+(Import "std/env.llir")
+
+(Set web_host (Env "WEB_HOST" "127.0.0.1"))
+(Set web_port (Call env_int_or "WEB_PORT" 8080))
+(Set web_db (Env "WEB_DB" "starter.db"))
+(Set csrf_secret (Env "WEB_CSRF_SECRET" "llir-starter-dev-secret"))
+
+(SQLExec web_db "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, body TEXT NOT NULL)")
+
+(Fn render_messages ((db_path Str)) -> Str
+    (Set rows (Call db_query_rows db_path "SELECT author, body FROM messages ORDER BY id DESC LIMIT 20"))
+    (Set n (VLen rows))
+    (If (== n 0)
+        (Ret (Call web_tag "p" "" (Call web_text "No messages yet."))))
+    (Set items "")
+    (For i 0 n
+        (Set row (VGet rows i))
+        (Set author (Call web_text (Str (MGet row "author"))))
+        (Set msg (Call web_text (Str (MGet row "body"))))
+        (Set line (Cat (Call web_tag "strong" "" author) ": " msg))
+        (Set items (Cat items (Call web_tag "li" "" line))))
+    (Ret (Call web_tag "ul" "" items)))
+
+(Fn handle_home ((db_path Str) (secret Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Do
+            (Set sid (UUID))
+            (Try (Call web_set_cookie "sid" sid "/" 3600 1 0 "Lax"))))
+    (Set tok_v (Try (Call web_csrf_issue secret sid)))
+    (Set tok (Str tok_v))
+
+    (Set head "<link rel=\"stylesheet\" href=\"/static/app.css\">")
+    (Set csrf_input (Cat "<input type=\"hidden\" name=\"csrf\" value=\"" (Call web_html_escape tok) "\">"))
+    (Set author_input "<input type=\"text\" name=\"author\" placeholder=\"Your name\" required>")
+    (Set body_input "<textarea name=\"body\" placeholder=\"Message\" required></textarea>")
+    (Set submit_btn "<button type=\"submit\">Send Message</button>")
+    (Set form_html (Call web_tag "form" " method=\"POST\" action=\"/contact\""
+        (Cat csrf_input author_input body_input submit_btn)))
+    (Set list_html (Call render_messages db_path))
+    (Set page_body (Cat
+        (Call web_tag "h1" "" (Call web_text "LLIR Web Starter"))
+        form_html
+        (Call web_tag "h2" "" (Call web_text "Recent Messages"))
+        list_html))
+    (Call web_html_ok (Call web_page "LLIR Web Starter" head page_body))
+    (Ret (Ok 1)))
+
+(Fn handle_contact ((db_path Str) (secret Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Ret (Fail "missing session cookie")))
+    (Set form (Try (Call web_form_parse (Call http_body) (Call http_header "Content-Type"))))
+    (Set tok_v (Try (Call web_form_required form "csrf")))
+    (Try (Call web_csrf_verify secret sid (Str tok_v) 3600))
+    (Set author_v (Try (Call web_form_required form "author")))
+    (Set author (Str author_v))
+    (Try (Call web_form_str_len author "author" 2 40))
+    (Set body_v (Try (Call web_form_required form "body")))
+    (Set body (Str body_v))
+    (Try (Call web_form_str_len body "body" 1 280))
+    (ErrClr)
+    (SQLExec db_path "INSERT INTO messages (author, body) VALUES (?, ?)" author body)
+    (If (> (Len (Err)) 0)
+        (Ret (Fail (Err))))
+    (Call web_redirect "/" 302)
+    (Ret (Ok 1)))
+
+(Serve "127.0.0.1" web_port
+    (Route "GET" "/"
+        (Set res (Call handle_home web_db csrf_secret))
+        (If (Not (IsOk res))
+            (Call web_html_status 500 (Call web_page "Error" "" (Call web_tag "p" "" (Call web_text (ResultError res)))))))
+    (Route "POST" "/contact"
+        (Set res (Call handle_contact web_db csrf_secret))
+        (If (Not (IsOk res))
+            (Call web_html_status 400 (Call web_page "Validation Error" "" (Call web_tag "p" "" (Call web_text (ResultError res)))))))
+    (Route "GET" "/api/health"
+        (Call http_json_val 200 (M "ok" 1 "service" "llir-web-starter")))
+    (Route "GET" "/static/*"
+        (Set res (Call web_static_resolve (Call http_path) "/static/" "public"))
+        (If (IsOk res)
+            (Do
+                (Set fpath (Str (ResultValue res)))
+                (RespHeader "Cache-Control" "public, max-age=3600")
+                (RespFile fpath))
+            (Do
+                (Set err (ResultError res))
+                (Resp (If (== (Starts err "400:") 1) 400 404) "text/plain; charset=utf-8" err)))))

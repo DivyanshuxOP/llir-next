@@ -37,7 +37,8 @@ Building on the M1–M3 compiler, memory model, and systems runtime, LLIR now in
   - Added `ui_shadow_panel` and `ui_gradient_v` to `std/ui.llir`.
 - **M6.4 SIMD & GPU Compute (`crates/llirc/src/rt/rt_gpu.c`)**:
   - Added `llir_cpu_matmul_f32()` (`32×32` cache-tiled + 4-wide unrolled `col` inner loop).
-  - Added OpenCL GPU offload threshold (`m * k * n >= 4,194,304` ops) in `llir_gpu_matmul()` to avoid OpenCL JIT overhead on smaller matrices (cutting `matrix_mul_simd` 96×96 on Windows from `201.64 ms` / `160.45 MiB` RSS to `12.47 ms` / `7.50 MiB` RSS).
+  - OpenCL offload is restricted to detected GPU devices and uses a conservative default threshold of `m * k * n >= 1,073,741,824` ops, configurable with `LLIR_GPU_MATMUL_MIN_OPS`. `GPUInfo` reports the selected device and the last backend; `LLIR_GPU_MATMUL=cpu` forces the tiled CPU path for matched A/B runs.
+  - The 96×96 workload is below any reasonable GPU threshold (`884,736` ops); its historical `12.47–17.46 ms` results measure the optimized CPU path. The benchmark now measures CPU and OpenCL at 1024×1024, emits the backend actually used, and includes device/context startup costs. On the Windows RTX 3050 snapshot, 1024×1024 OpenCL was faster but used more RSS; at 192×192 OpenCL was far slower, which is why the default threshold was raised.
   - Updated `llir_gpu_dot()` to compute a zero-allocation 4-way accumulated CPU dot product for `< 4,096` elements or when OpenCL is unavailable.
 
 ### PC Desktop UI Ecosystem Expansion
@@ -45,20 +46,24 @@ Building on the M1–M3 compiler, memory model, and systems runtime, LLIR now in
 - **Layout & Reactive Helpers (`std/ui.llir`)**: `ui_split_left_w`, `ui_split_right_x`, `ui_split_right_w`, `ui_center_x`, `ui_lerp_i`, `ui_badge`, `ui_tabs`, `ui_slider`.
 - **Showcase Application**: [`examples/pc_showcase.llir`](../examples/pc_showcase.llir) (`720×480` multi-tab, theme-switchable desktop app with split cards, animated progress, interactive slider, text input, and virtualized scroll list), verified headless against `SDL3.dll` in [`crates/llirc/tests/m6_benchmark_tests.rs`](../crates/llirc/tests/m6_benchmark_tests.rs).
 
-## Measured Benchmarks (7-Run Snapshots)
+## Measured Benchmarks
+
+Windows desktop and matrix A/B figures below are seven-run medians from the current code. Linux values are from the last Linux report and retain that report's workload dimensions; the 1024×1024 OpenCL comparison has not been run on Linux.
 
 | Workload | Windows Median | Windows Peak RSS | Linux (WSL) Median | Linux Peak RSS |
 |---|---:|---:|---:|---:|
-| `json_parse` (2000 iters) | `25.24 ms` (down from `56.69 ms`) | `4.47 MiB` (down from `22.61 MiB`) | `10.86 ms` (down from `32.02 ms`) | `0.38 MiB` (down from `19.75 MiB`) |
-| `matrix_mul` (96×96) | `20.93 ms` (down from `24.47 ms`) | `4.67 MiB` | `10.69 ms` | `0.75 MiB` |
-| `matrix_mul_simd` (96×96) | `17.46 ms` (down from `201.64 ms`) | `7.50 MiB` (down from `160.45 MiB`) | `10.80 ms` | `0.38 MiB` |
-| `http_api` (2000 reqs, 8 conc) | `4,151.7 req/s` (`p50=1.213 ms`) | `5.79 MiB` | `5,659.1 req/s` (`p50=1.113 ms`) | `1.88 MiB` |
-| `desktop_m5` (120 frames) | `2,310.88 ms` (`19.257 ms/frame`, `51.9 fps`) | `58.10 MiB` | skipped (no `libSDL3.so` on host) | - |
+| `json_parse` (2000 iters) | `20.19 ms` | `4.49 MiB` | `10.80 ms` | `0.38 MiB` |
+| `matrix_mul` (96×96) | `18.10 ms` | `4.66 MiB` | `10.89 ms` | `0.75 MiB` |
+| `matrix_mul_simd` (1024×1024, forced CPU) | `850.49 ms` | `184.89 MiB` | not measured at 1024×1024 | - |
+| `matrix_mul_opencl_candidate` (1024×1024, RTX 3050) | `600.35 ms` | `338.00 MiB` | not measured | - |
+| `http_api` (2000 reqs, 8 conc) | `5,666.0 req/s` (`p50=0.434 ms`) | `5.84 MiB` | `5,495.5 req/s` (`p50=1.166 ms`) | `1.88 MiB` |
+| `desktop_m5` (120 frames) | `2,581.47 ms` process (`16.691 ms/frame`, `59.9 fps`, D3D11) | `57.74 MiB` | skipped (no `libSDL3.so` on host) | - |
 
 Detailed reports: [Windows M6 report](performance/m6-baseline-windows.md) · [Linux M6 report](performance/m6-baseline-linux.md).
 
-## Verification Summary (7 Cross-Platform Cycles)
+## Verification Snapshot (2026-12-10)
 
-All 7 verification cycles passed with **0 failures**:
-- **Windows**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `llir-syntax` (`ast_tests` 1/1, `parser_tests` 16/16), memory/ASan/UBSan (`base64_tests` 4/4, `loop_arena_tests` 2/2, `memory_rc_tests` 2/2, `result_tests` 6/6, `struct_tests` 8/8, `uuid_tests` 3/3), concurrency/security (`concurrency_sync_tests` 2/2, `m3_http_concurrency_tests` 2/2, `runtime_thread_concurrency_tests` 1/1, `sqlite_reuse_tests` 1/1, `security_audit_tests` 85/85), E2E/UI/packaging (`cli_e2e_tests` 41/41, `ffi_tests` 3/3, `m4_desktop_gate_tests` 2/2, `m5_cli_tests` 4/4, `m5_packaging_e2e_tests` 2/2, `m6_benchmark_tests` 3/3, `test_package_app.py` 4/4), codegen/budgets (`codegen_tests` 12/12, `ev_fast_path_tests` 1/1, `float_division_tests` 1/1, `resp_budget_tests` 1/1, `runtime_queue_tests` 1/1, `v02_features_tests` 15/15).
-- **Linux / WSL**: Full `cargo test --workspace -- --test-threads=4`, `test_package_app.py -v` (4/4), repeated ASan/concurrency (`concurrency_sync_tests` 2/2, `loop_arena_tests` 2/2, `m3_http_concurrency_tests` 2/2), `m4_desktop_gate_tests` (2/2), and `m6_benchmark_tests` (3/3).
+- **Windows**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --locked -- --test-threads=4` passed. The full run included `security_audit_tests` (85/85), `m4_desktop_gate_tests` (4/4), `m6_benchmark_tests` (3/3), and `v02_features_tests` (15/15), including the ASan/UBSan C harnesses. The first full run hit a transient `clang-22` crash while compiling the CSPRNG fault-injection harness; its isolated rerun and the subsequent complete workspace run passed.
+- **Linux / WSL**: `cargo test --workspace --locked -- --test-threads=4` passed. The full run included `security_audit_tests` (82/82), `m4_desktop_gate_tests` (4/4), `m6_benchmark_tests` (3/3), and `v02_features_tests` (16/16).
+- **Benchmark parser tests**: `python scripts/test_benchmark_m6.py` passed (4/4).
+- **Benchmark limits**: The 1024×1024 forced-CPU/OpenCL A/B and visible SDL3 frame statistics were measured on Windows. Linux 1024×1024 OpenCL parity and SDL3 frame timing remain unmeasured; the Linux report records those limitations.

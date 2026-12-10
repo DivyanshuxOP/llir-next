@@ -26,7 +26,7 @@
   - **Ownership promotion:** `llir_val_promote_global` automatically deep-copies request/scratch strings, vectors, and maps on `llir_map_set`, `llir_dynvec_push`, `llir_dynvec_set`, `llir_dynmap_set`.
   - **Filesystem sandbox:** rooted `FR`/`FW`/`FA`, `FE`, `Mkdir`, and `Dir` use Windows verified handle walks or POSIX root-relative `openat2`/`openat` operations. Rooted metadata and file operations reject symlink/reparse-point components. This intentionally changes Linux metadata behavior: in-root symlinks that older `FE`/`Mkdir`/`Dir` followed are now rejected; unrooted operations retain host behavior.
   - **POSIX filesystem limit:** directory FDs anchor operations to the opened directory object and stop symlink/path substitution, but do not prevent an actor with write permission from renaming that directory or the configured root outside the root while an operation is in flight. Treat the root and its ancestors as trusted against concurrent rename; the operation is otherwise relative to the opened root inode.
-  - **Windows filesystem containment:** verified root and descendant directory handles are held without `FILE_SHARE_DELETE` through each operation; leaf handles are opened with `FILE_FLAG_OPEN_REPARSE_POINT` and checked before use. `Dir` enumerates through its verified directory handle. Junction-swap regressions cover file and metadata operations. The configured root's ancestors are outside this handle walk and must be trusted against concurrent rename/replacement.
+  - **Windows filesystem containment:** verified root and descendant directory handles are held without `FILE_SHARE_DELETE` through each operation. Sandboxed file leaves are opened relative to the verified parent handle with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, then checked before read/truncate/use; if the native relative-open entry point is unavailable, the open fails closed. `Dir` enumerates through its verified directory handle. Junction-swap regressions cover file and metadata operations. The configured root's ancestors are outside this handle walk and must be trusted against concurrent rename/replacement.
   - **Thread pool:** `g_llir_threads[256]` (`LlirThreadSlot` with `llir_thread_reap_finished`).
 - `crates/llirc/src/rt/rt_net_sql.c`:
   - **Event-driven HTTP/TLS server (`LlirEvServer`):**
@@ -142,6 +142,10 @@ cd ~/llir && bash ./install.sh
 | `LLIR_WRITE_TIMEOUT_MS` | `15000` | Response write deadline |
 | `LLIR_ACCESS_LOG` | `0` | Set `1` for JSON Lines request logs to `stderr` |
 | `LLIR_METRICS` | `0` | Set `1` to enable built-in `/_health` and `/_metrics` |
+| `LLIR_GPU_MATMUL` | `auto` | Set `cpu` to force the native tiled CPU path for matrix-multiplication A/B benchmarks |
+| `LLIR_GPU_MATMUL_MIN_OPS` | `1073741824` | Minimum `m*k*n` operations before attempting OpenCL; set per workload/device to tune the crossover |
+| `LLIR_GPU_BENCH` | `0` | Set `1` to print the actual matrix execution backend and fallback reason |
+| `LLIR_SDL3_BENCH` | `0` | Set `1` to print SDL driver/renderer identity and measured frame-loop statistics |
 
 ---
 

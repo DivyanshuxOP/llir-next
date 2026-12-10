@@ -1301,6 +1301,7 @@ LLIR_FN void llir_err_clr(void) {
 }
 
 LLIR_FN void llir_tls_set_req(LlirHttpRequest* req, int client_sock) {
+    llir_resp_headers_reset();
     g_llir_tls_req = req;
     g_llir_tls_sock = client_sock;
     g_llir_route_param_count = 0;

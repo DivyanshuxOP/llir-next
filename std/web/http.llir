@@ -1,0 +1,18 @@
+; LLIR Web Framework: HTML Response & Redirect Helpers (std/web/http.llir)
+
+(Import "std/http.llir")
+(Import "std/web/html.llir")
+
+(Fn web_html_status ((status Int) (html Str)) -> Int
+    (Resp status "text/html; charset=utf-8" html)
+    (Ret 0))
+
+(Fn web_html_ok ((html Str)) -> Int
+    (Ret (Call web_html_status 200 html)))
+
+(Fn web_redirect ((location Str) (status Int)) -> Int
+    (If (== (RespHeader "Location" location) 0)
+        (Ret 1))
+    (Set code (If (And (>= status 300) (< status 400)) status 302))
+    (Resp code "text/plain; charset=utf-8" "")
+    (Ret 0))

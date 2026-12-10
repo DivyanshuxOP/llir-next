@@ -1,0 +1,101 @@
+; LLIR Focus Studio — Windows Desktop Focus Timer & Task List
+; Interactive by default (LLIR_SDL3_MAX_FRAMES=0); set LLIR_SDL3_MAX_FRAMES=N for smoke runs.
+(Import "std/ui.llir")
+(Import "std/env.llir")
+
+(Fn fmt_mmss ((total_sec Int)) -> Str
+    (If (< total_sec 0) (Set total_sec 0))
+    (Set mins (/ total_sec 60))
+    (Set secs (% total_sec 60))
+    (Set m_str (If (< mins 10) (Cat "0" (Str mins)) (Str mins)))
+    (Set s_str (If (< secs 10) (Cat "0" (Str secs)) (Str secs)))
+    (Ret (Cat m_str ":" s_str)))
+
+(Fn run_focus_app () -> Result
+    (Set win (Try (Call sdl_open "LLIR Focus Studio" 540 440)))
+    (Set limit (Call env_int_or "LLIR_SDL3_MAX_FRAMES" 0))
+    (Set theme (Call ui_theme_dark))
+    (Set tasks (V
+        "Ship Windows native app"
+        "Review M6 benchmark numbers"
+        "Test interactive SDL3 UI"))
+    (Set draft "")
+    (Set focused 1)
+    (Set first 0)
+
+    (Set duration_sec 1500)
+    (Set remaining_sec 1500)
+    (Set running 0)
+    (Set tick 0)
+    (Set anim_pct 100)
+    (Set prev_down 0)
+    (Set frame 0)
+
+    (While (Or (And (>= limit 0) (<= limit 0)) (< frame limit))
+        (If (Or (Call sdl_poll_quit win) (Call sdl_key_down win 41)) (Break))
+        (Set down (Call sdl_mouse_down win))
+        (Set mx (Call sdl_mouse_x win))
+        (Set my (Call sdl_mouse_y win))
+
+        ; Timer tick (~60 fps -> 1 second per 60 frames)
+        (If (And (== running 1) (> remaining_sec 0))
+            (Do
+                (Set tick (+ tick 1))
+                (If (>= tick 60)
+                    (Do
+                        (Set tick 0)
+                        (Set remaining_sec (- remaining_sec 1))
+                        (If (<= remaining_sec 0) (Set running 0))))))
+
+        (Call ui_themed_clear win theme)
+        (Call ui_gradient_v win 0 0 540 4 86 199 183 36 132 206 4)
+
+        ; Header
+        (If (Not (Call ui_atlas_text win "LLIR" "LIR" "GGGGGGVV44444VUHHUKIH" 20 16 3 86 199 183)) (Break))
+        (Call ui_themed_label win theme "FOCUS STUDIO" 106 22)
+        (Call ui_badge win (If running "RUNNING" "PAUSED") 436 16 (If running 44 68) (If running 156 84) (If running 120 114))
+
+        ; Timer Card
+        (Call ui_themed_card win theme 20 56 500 132)
+        (Call ui_themed_label win theme (Cat "Timer:  " (Call fmt_mmss remaining_sec)) 36 72)
+        (Set target_pct (If (> duration_sec 0) (/ (* remaining_sec 100) duration_sec) 0))
+        (Set anim_pct (Call ui_lerp_i anim_pct target_pct 1 4))
+        (Call ui_themed_progress win theme 36 98 468 12 anim_pct)
+
+        (If (Call ui_themed_button win theme (If running "Pause" "Start") 36 128 96 34 prev_down)
+            (Set running (If running 0 1)))
+        (If (Call ui_themed_button win theme "Reset" 142 128 88 34 prev_down)
+            (Do (Set running 0) (Set tick 0) (Set remaining_sec duration_sec)))
+        (If (Call ui_themed_button win theme "5m" 300 128 60 34 prev_down)
+            (Do (Set running 0) (Set tick 0) (Set duration_sec 300) (Set remaining_sec 300)))
+        (If (Call ui_themed_button win theme "15m" 370 128 64 34 prev_down)
+            (Do (Set running 0) (Set tick 0) (Set duration_sec 900) (Set remaining_sec 900)))
+        (If (Call ui_themed_button win theme "25m" 444 128 60 34 prev_down)
+            (Do (Set running 0) (Set tick 0) (Set duration_sec 1500) (Set remaining_sec 1500)))
+
+        ; Tasks Card
+        (Call ui_themed_card win theme 20 204 500 204)
+        (Call ui_themed_label win theme "Session Tasks" 36 218)
+        (If (And (== down 1) (== prev_down 0))
+            (Set focused (Call ui_hit mx my 36 240 380 32)))
+        (Set draft (Call ui_text_input win draft focused 36 240 380))
+        (If (Call ui_themed_button win theme "Add" 426 240 78 32 prev_down)
+            (If (> (Len draft) 0)
+                (Do (Push tasks draft) (Set draft ""))))
+        (Set first (Call ui_scroll_list win tasks first 4 36 284 468))
+
+        (Call ui_themed_muted win theme "Esc or window close to exit   /   Wheel to scroll tasks" 20 420)
+        (If (Not (Call sdl_present win)) (Break))
+        (Set prev_down down)
+        (Set frame (+ frame 1))
+        (Call ui_frame_pace 16))
+
+    (Call sdl_close win)
+    (If (And (>= frame 0) (<= frame 0)) (Ret (Fail "No frame rendered")))
+    (Ret (Ok frame)))
+
+(Set result (Call run_focus_app))
+(If (Not (IsOk result))
+    (Do (P (Cat "SDL3_UNAVAILABLE: " (ResultError result) "\n")) (Ret 1)))
+(P (Cat "WIN_FOCUS_OK frames=" (Str (Int (ResultValue result))) "\n"))
+(Ret 0)

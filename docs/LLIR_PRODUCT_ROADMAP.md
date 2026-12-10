@@ -27,9 +27,10 @@ If one maintainer is contributing part-time, treat each phase as a 2–3× longe
 | **Phase 2** | **M2: General-purpose CLI language foundation** | Typed `Result`/`Try`/`UnwrapOr` + unused-`Result` checks, hybrid arena+RC memory rules, `std/{cli,fs,json,proc,path,time,strings,collections}`, `llir.toml` + `llir.lock` | Build and distribute a real CLI app handling files, JSON, subprocesses, and errors; ASan/UBSan + CLI benchmark suite |
 | **Phase 3** | **M3: Native systems & application runtime** | `std/{net,http,sql,task,sync,channel,ffi,log,crypto}` wrapping mature native libraries (implemented and tested) | Mixed fast/slow HTTP & SQLite stress tests, bounded memory, ASan/UBSan concurrency & FFI checks |
 | **Phase 4** | **M4: Native desktop & graphics foundation** | Windowing, GPU 2D rendering, custom declarative UI (`rt_ui_sdl3.c`, `std/ui_sdl3.llir`, `std/ui.llir`, `examples/sdl3_dashboard.llir`) | 2-candidate prototype gate measured on startup, RSS, frame time, and LLIR ergonomics (**Done**; see [`M4_DESKTOP_PROTOTYPE_GATE.md`](M4_DESKTOP_PROTOTYPE_GATE.md)) |
-| **Phase 5** | **M5: Production application ecosystem** | Desktop apps (`examples/m5_desktop.llir`, `ui_text_input`, `ui_scroll_list`, `ui_atlas_text`), web APIs, AI-first CLI (`inspect`, `explain`, `bench`, `verify`), packaging (`scripts/package_app.py`) | End-to-end desktop + web apps packaged, installed, and verified across Windows and Linux (**Done**; see [`M5_PACKAGING.md`](M5_PACKAGING.md)) |
+| **Phase 5** | **M5: Production application ecosystem** | Desktop apps (`examples/m5_desktop.llir`, `ui_text_input`, `ui_scroll_list`, `ui_atlas_text`), web APIs, AI-first CLI (`inspect`, `explain`, `bench`, `verify`), packaging (`scripts/package_app.py`) | Desktop packaging and the web API foundation verified across Windows and Linux (**Done**; see [`M5_PACKAGING.md`](M5_PACKAGING.md)). Full website frontend/backend framework remains future work. |
 | **Phase 6** | **M6: Advanced performance & rendering** | Loop arena reclamation, inline `Vec` ops, SDL3 2D rect batching, `ui_shadow_panel`/`ui_gradient_v`, tiled SIMD `GPUMatMul`/`GPUDot` | Reproducible benchmark suite on JSON, matrix, HTTP, and desktop frame times (**Done**; see [`scripts/benchmark_m6.py`](../scripts/benchmark_m6.py)) |
-| **Phase 7+** | **M7+: Platform expansion** | Mobile (Android/iOS), additional platforms, experimental backends | Evaluated only after the PC ecosystem matures |
+| **Phase 7** | **M7: Web application framework** | Optional `std/web` for server-rendered pages, safe views, forms, cookies/CSRF helpers, static assets, and a Windows/Linux starter app | Gate and phased implementation plan in [`LLIR_WEB_FRAMEWORK_PHASE.md`](LLIR_WEB_FRAMEWORK_PHASE.md); current API/web runtime alone does not satisfy this milestone |
+| **Phase 8+** | **M8+: Platform expansion** | Mobile (Android/iOS), browser/Wasm frontend experiment, additional platforms, experimental backends | Start after the web framework and PC ecosystem have stable APIs, packaging, and measured support |
 
 These are **gated estimates**. A milestone moves when its exit evidence exists. If memory safety or package distribution requires redesign, schedule moves rather than dropping the gate.
 
@@ -88,11 +89,11 @@ Create a fixed benchmark of tasks that agents must complete from a clean checkou
 
 ### Web and application framework
 
-1. Ship an optional source-level web library on top of the runtime's HTTP and TLS modules; keep the transport/runtime as the small layer.
-2. Define generated assets, templates/components, form parsing, validation, sessions/cookies, CSRF defaults, logging, and deployment as separately testable packages.
-3. For desktop, evaluate system webviews against native widgets using the same example app. Do not start by recreating Electron's bundled Chromium footprint.
-4. For Android, compile native modules with the NDK, package by ABI through Gradle, and bridge lifecycle/UI through platform APIs. Confirm Android's C library and runtime API availability rather than assuming Linux equivalence.
-5. Add rendering after deciding whether the first target is 2D UI, 3D/game rendering, or embedded visualization; each has different API and dependency costs.
+1. Build the M7 web phase from [`LLIR_WEB_FRAMEWORK_PHASE.md`](LLIR_WEB_FRAMEWORK_PHASE.md): backend response contract, opt-in server-rendered HTML, safe forms, cookies/CSRF, rooted static files, then a starter site.
+2. Keep browser assets separate from the native server. Evaluate Vite as an optional build-time tool and HTMX as optional progressive enhancement; neither is a production server runtime dependency.
+3. Do not claim LLIR runs in the browser. A browser/Wasm frontend is an M8+ backend experiment with its own standard-library and security contract.
+4. For desktop, evaluate system webviews against native widgets using the same example app. Do not start by recreating Electron's bundled Chromium footprint.
+5. For Android, compile native modules with the NDK, package by ABI through Gradle, and bridge lifecycle/UI through platform APIs. Confirm Android's C library and runtime API availability rather than assuming Linux equivalence.
 
 ## Quantitative release gates
 
@@ -132,5 +133,6 @@ Thresholds should be set after collecting baselines in M0. Do not choose favorab
 - [Performance, memory, and ecosystem roadmap](LLIR_PERFORMANCE_MATURITY_ROADMAP.md)
 - [Compiler timing output](performance/compiler-timings.md) and [initial Windows/WSL2 frontend baseline](performance/compiler-baseline-2026-12-08.md)
 - [Library evaluation](performance/library-evaluation-2026-12-08.md)
+- [Web framework phase](LLIR_WEB_FRAMEWORK_PHASE.md) and [implementation plan](superpowers/plans/2026-12-10-llir-web-framework.md)
 - [Universal-language research](performance/llir-universal-language-research-2026-12-08.md)
 - [Security and memory audit](security-and-memory-audit.md)

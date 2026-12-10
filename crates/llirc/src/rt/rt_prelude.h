@@ -232,6 +232,8 @@ LLIR_FN const char* llir_base64_encode(const char* text);
 LLIR_FN const char* llir_base64_decode(const char* encoded);
 LLIR_FN void llir_sock_resp_n(int s, int status, const char* ctype, const char* body, size_t body_len);
 LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* body);
+LLIR_FN void llir_resp_headers_reset(void);
+LLIR_FN int llir_sock_resp_header(const char* name, const char* value);
 LLIR_FN void llir_sock_resp_file(int s, const char* path);
 LLIR_FN int llir_tls_ev_active(void);
 LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void);

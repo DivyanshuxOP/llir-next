@@ -83,6 +83,9 @@ typedef struct LlirSdlSlot {
 
 LLIR_GLOBAL LlirSdlSlot g_llir_sdl_slots[LLIR_SDL_MAX_WINDOWS];
 LLIR_GLOBAL int g_llir_sdl_active_count = 0;
+LLIR_GLOBAL void* g_llir_sdl_active_lib = NULL;
+LLIR_GLOBAL int g_llir_sdl_owns_video_init = 0;
+LLIR_GLOBAL void (*g_llir_sdl_owned_quit)(void) = NULL;
 
 #ifdef _WIN32
 static CRITICAL_SECTION g_llir_sdl_cs;
@@ -195,6 +198,15 @@ static LlirSdlCtx* llir_sdl_lookup_locked(LlirVal handle) {
     return slot->ctx;
 }
 
+static int llir_sdl_shutdown_owned_video_if_idle(void) {
+    if (g_llir_sdl_active_count != 0 || !g_llir_sdl_owns_video_init) return 0;
+    if (g_llir_sdl_owned_quit) g_llir_sdl_owned_quit();
+    g_llir_sdl_owned_quit = NULL;
+    g_llir_sdl_owns_video_init = 0;
+    g_llir_sdl_active_lib = NULL;
+    return 1;
+}
+
 LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     if (width <= 0 || height <= 0) {
         return llir_result_fail("sdl window dimensions must be positive");
@@ -238,6 +250,12 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     (void)llir_sdl_load_sym(lib, "SDL_GetKeyboardState", &ctx->sdl_get_keyboard_state, sizeof(ctx->sdl_get_keyboard_state));
 
     llir_sdl_lock();
+    if (g_llir_sdl_active_count > 0 && g_llir_sdl_active_lib != lib) {
+        llir_sdl_unlock();
+        free(ctx);
+        llir_sdl_unload_lib(lib);
+        return llir_result_fail("all active SDL3 windows must use the same library");
+    }
     int already_init = ctx->sdl_was_init ? ((ctx->sdl_was_init(LLIR_SDL_INIT_VIDEO) & LLIR_SDL_INIT_VIDEO) != 0) : (g_llir_sdl_active_count > 0);
     if (!already_init) {
         if (!ctx->sdl_init(LLIR_SDL_INIT_VIDEO)) {
@@ -247,13 +265,15 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
             return llir_result_fail("SDL_Init(SDL_INIT_VIDEO) failed");
         }
         ctx->did_init_video = 1;
+        g_llir_sdl_owns_video_init = 1;
+        g_llir_sdl_owned_quit = ctx->sdl_quit;
     }
 
     const char* hidden_env = getenv("LLIR_SDL3_HIDDEN");
     uint64_t win_flags = (hidden_env && strcmp(hidden_env, "1") == 0) ? 0x00000008ULL : 0ULL;
     ctx->win = ctx->sdl_create_window(title ? title : "LLIR SDL3", width, height, win_flags);
     if (!ctx->win) {
-        if (ctx->did_init_video && g_llir_sdl_active_count == 0) ctx->sdl_quit();
+        (void)llir_sdl_shutdown_owned_video_if_idle();
         llir_sdl_unlock();
         free(ctx);
         llir_sdl_unload_lib(lib);
@@ -267,7 +287,7 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     ctx->ren = ctx->sdl_create_renderer(ctx->win, NULL);
     if (!ctx->ren) {
         ctx->sdl_destroy_window(ctx->win);
-        if (ctx->did_init_video && g_llir_sdl_active_count == 0) ctx->sdl_quit();
+        (void)llir_sdl_shutdown_owned_video_if_idle();
         llir_sdl_unlock();
         free(ctx);
         llir_sdl_unload_lib(lib);
@@ -284,7 +304,7 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     if (slot_idx < 0) {
         ctx->sdl_destroy_renderer(ctx->ren);
         ctx->sdl_destroy_window(ctx->win);
-        if (ctx->did_init_video && g_llir_sdl_active_count == 0) ctx->sdl_quit();
+        (void)llir_sdl_shutdown_owned_video_if_idle();
         llir_sdl_unlock();
         free(ctx);
         llir_sdl_unload_lib(lib);
@@ -295,6 +315,7 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     g_llir_sdl_slots[slot_idx].active = 1;
     g_llir_sdl_slots[slot_idx].ctx = ctx;
     g_llir_sdl_active_count++;
+    if (g_llir_sdl_active_count == 1) g_llir_sdl_active_lib = lib;
     int64_t packed = llir_sdl_pack_handle((uint32_t)slot_idx, g_llir_sdl_slots[slot_idx].gen);
 
     const char* bench_env = getenv("LLIR_SDL3_BENCH");
@@ -507,7 +528,10 @@ LLIR_FN int llir_sdl_close(LlirVal handle) {
 
     if (ctx->ren && ctx->sdl_destroy_renderer) ctx->sdl_destroy_renderer(ctx->ren);
     if (ctx->win && ctx->sdl_destroy_window) ctx->sdl_destroy_window(ctx->win);
-    if (remaining == 0 && ctx->did_init_video && ctx->sdl_quit) ctx->sdl_quit();
+    int video_shutdown = remaining == 0 ? llir_sdl_shutdown_owned_video_if_idle() : 0;
+    if (bench_env && strcmp(bench_env, "1") == 0 && remaining == 0) {
+        printf("[SDL3_VIDEO_SHUTDOWN:%s]\n", video_shutdown ? "performed" : "not-owned");
+    }
     llir_sdl_unload_lib(ctx->lib);
     free(ctx);
     llir_sdl_unlock();

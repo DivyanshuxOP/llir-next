@@ -18,6 +18,9 @@
 (Fn http_req_id () -> Str
     (Ret (ReqId)))
 
+(Fn http_resp_header ((name Str) (value Str)) -> Int
+    (Ret (RespHeader name value)))
+
 (Fn http_resp ((status Int) (ctype Str) (body Str)) -> Int
     (Resp status ctype body)
     (Ret 0))

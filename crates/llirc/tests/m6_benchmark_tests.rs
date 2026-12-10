@@ -76,7 +76,9 @@ fn test_m6_json_and_matrix_benchmarks_compile_and_verify() {
     compile_release(&mat_simd_src, &mat_simd_bin);
 
     let mat_simd_out = Command::new(&mat_simd_bin)
-        .env("M6_MAT_N", "16")
+        .env("M6_MAT_N", "192")
+        .env("LLIR_GPU_MATMUL", "cpu")
+        .env("LLIR_GPU_BENCH", "1")
         .output()
         .expect("run matrix_mul_simd");
     let mat_simd_stdout = String::from_utf8_lossy(&mat_simd_out.stdout);
@@ -86,8 +88,36 @@ fn test_m6_json_and_matrix_benchmarks_compile_and_verify() {
         String::from_utf8_lossy(&mat_simd_out.stderr)
     );
     assert!(
-        mat_simd_stdout.contains("MATRIX_SIMD_OK n=16 sum="),
+        mat_simd_stdout.contains("MATRIX_SIMD_OK n=192 sum="),
         "unexpected matrix_mul_simd stdout: {mat_simd_stdout}"
+    );
+    assert!(
+        mat_simd_stdout.contains("[LLIR_MATMUL_BACKEND:cpu-tiled"),
+        "matrix benchmark must report the backend used by the operation: {mat_simd_stdout}"
+    );
+    assert!(
+        mat_simd_stdout.contains("cpu-tiled"),
+        "forced CPU run must report its actual backend: {mat_simd_stdout}"
+    );
+
+    let auto_out = Command::new(&mat_simd_bin)
+        .env("M6_MAT_N", "1024")
+        .env("LLIR_GPU_MATMUL_MIN_OPS", "1073741824")
+        .env("LLIR_GPU_BENCH", "1")
+        .output()
+        .expect("run automatic matrix backend");
+    let auto_stdout = String::from_utf8_lossy(&auto_out.stdout);
+    assert!(
+        auto_out.status.success(),
+        "automatic matrix run failed: {auto_stdout}"
+    );
+    assert!(
+        auto_stdout.contains("[LLIR_MATMUL_BACKEND:"),
+        "missing backend output: {auto_stdout}"
+    );
+    assert!(
+        !auto_stdout.contains("reason=opencl-failed"),
+        "available OpenCL GPU path failed: {auto_stdout}"
     );
 
     let _ = fs::remove_dir_all(&out_dir);

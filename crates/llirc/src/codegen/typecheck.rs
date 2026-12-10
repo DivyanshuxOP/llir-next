@@ -339,6 +339,7 @@ impl Compiler {
                         | Opcode::SQLExec
                         | Opcode::SQLId
                         | Opcode::UIChecked
+                        | Opcode::RespHeader
                         | Opcode::ArgCount,
                     ) => Ok(ValType::Int),
 

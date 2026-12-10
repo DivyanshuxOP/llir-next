@@ -13,6 +13,7 @@ pub enum Opcode {
     ReqPath,
     ReqBody,
     Resp,
+    RespHeader,
     Serve,
     ServeTLS,
     Route,

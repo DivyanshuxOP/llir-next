@@ -266,6 +266,7 @@ extern void llir_tls_set_keep_alive(int ka);
 extern void llir_sec_log(const char* tag, const char* detail);
 extern LlirHttpRequest* llir_tls_get_req(void);
 extern int llir_tls_get_sock(void);
+extern void llir_resp_headers_reset(void);
 extern const char* llir_req_method_safe(LlirHttpRequest* r);
 extern const char* llir_req_path_safe(LlirHttpRequest* r);
 extern const char* llir_req_body_safe(LlirHttpRequest* r);
@@ -302,6 +303,7 @@ typedef struct LlirConnBuf {
 } LlirConnBuf;
 extern void llir_sock_resp(int s, int status, const char* ctype, const char* body);
 extern void llir_sock_resp_n(int s, int status, const char* ctype, const char* body, size_t body_len);
+extern int llir_sock_resp_header(const char* name, const char* value);
 extern void llir_sock_resp_file(int s, const char* path);
 extern LlirHttpRequest* llir_sock_read_req(int s);
 extern LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf);

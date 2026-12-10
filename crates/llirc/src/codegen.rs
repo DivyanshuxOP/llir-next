@@ -380,6 +380,7 @@ impl Compiler {
             | Opcode::ReqPath
             | Opcode::ReqBody
             | Opcode::Resp
+            | Opcode::RespHeader
             | Opcode::Serve
             | Opcode::ServeTLS
             | Opcode::Route
@@ -3124,6 +3125,24 @@ impl Compiler {
                             ty: ValType::Str,
                         })
                     }
+                    Expr::Atom(Opcode::RespHeader) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "RespHeader expects (RespHeader name value)".to_string(),
+                            ));
+                        }
+                        let name = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let value = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if name.ty != ValType::Str || value.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "RespHeader name and value must be Str".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_sock_resp_header({}, {})", name.code, value.code),
+                            ty: ValType::Int,
+                        })
+                    }
                     Expr::Atom(Opcode::HttpHeader) => {
                         if list.len() != 2 {
                             return Err(CodegenError::CompileError(
@@ -5274,6 +5293,10 @@ impl Compiler {
                         } else {
                             Ok(format!("{}(void){};\n", pad, e.code))
                         }
+                    }
+                    Expr::Atom(Opcode::RespHeader) => {
+                        let e = Self::lower_expr(expr, ctx, depth + 1)?;
+                        Ok(format!("{}(void){};\n", pad, e.code))
                     }
                     Expr::Atom(
                         Opcode::Drop

@@ -1,0 +1,46 @@
+; LLIR Web Framework: Rooted Static Assets (std/web/static.llir)
+; Requires --fs-root <dir> and --cap=fs,net (or --cap=all) for RespFile/FE confinement.
+
+(Fn web_static_mime ((rel_path Str)) -> Str
+    (Set low (Lower rel_path))
+    (If (== (Ends low ".html") 1) (Ret "text/html; charset=utf-8"))
+    (If (== (Ends low ".css") 1) (Ret "text/css; charset=utf-8"))
+    (If (== (Ends low ".js") 1) (Ret "application/javascript; charset=utf-8"))
+    (If (== (Ends low ".json") 1) (Ret "application/json; charset=utf-8"))
+    (If (== (Ends low ".txt") 1) (Ret "text/plain; charset=utf-8"))
+    (If (== (Ends low ".svg") 1) (Ret "image/svg+xml"))
+    (If (== (Ends low ".png") 1) (Ret "image/png"))
+    (If (== (Ends low ".ico") 1) (Ret "image/x-icon"))
+    (If (== (Ends low ".wasm") 1) (Ret "application/wasm"))
+    (Ret "application/octet-stream"))
+
+(Fn web_static_clean_path ((url_path Str) (prefix Str)) -> Result
+    (If (== (Starts url_path prefix) 0)
+        (Ret (Fail "path outside static prefix")))
+    (Set rel (Sub url_path (Len prefix) (- (Len url_path) (Len prefix))))
+    (Set n (Len rel))
+    (If (== n 0)
+        (Ret (Fail "directory listing disabled")))
+    (If (== (Ends rel "/") 1)
+        (Ret (Fail "directory listing disabled")))
+    (If (== (Starts rel "/") 1)
+        (Ret (Fail "leading slash in relative path")))
+    (If (Or (Or (>= (Idx rel "..") 0) (>= (Idx rel "\\") 0)) (>= (Idx rel "%") 0))
+        (Ret (Fail "unsafe path traversal or encoding")))
+    (If (Or (== (Starts rel ".") 1) (>= (Idx rel "/.") 0))
+        (Ret (Fail "dotfile access denied")))
+    (For i 0 n
+        (Set ch (Sub rel i 1))
+        (If (< (Idx "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/" ch) 0)
+            (Ret (Fail "invalid character in static path"))))
+    (Ret (Ok rel)))
+
+(Fn web_static_resolve ((url_path Str) (prefix Str) (public_dir Str)) -> Result
+    (Set rel_res (Call web_static_clean_path url_path prefix))
+    (If (Not (IsOk rel_res))
+        (Ret (Fail (Cat "400: " (ResultError rel_res)))))
+    (Set rel (Str (ResultValue rel_res)))
+    (Set full (If (> (Len public_dir) 0) (Cat public_dir "/" rel) rel))
+    (If (== (FE full) 0)
+        (Ret (Fail "404: Not found")))
+    (Ret (Ok full)))

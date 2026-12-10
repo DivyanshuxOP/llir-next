@@ -23,6 +23,8 @@ typedef llir_cl_int (*llir_clGetDeviceInfo_fn)(llir_cl_device, llir_cl_uint, siz
 typedef llir_cl_context (*llir_clCreateContext_fn)(const intptr_t*, llir_cl_uint, const llir_cl_device*, void*, void*, llir_cl_int*);
 typedef llir_cl_queue (*llir_clCreateCommandQueue_fn)(llir_cl_context, llir_cl_device, llir_cl_ulong, llir_cl_int*);
 typedef llir_cl_mem (*llir_clCreateBuffer_fn)(llir_cl_context, llir_cl_ulong, size_t, void*, llir_cl_int*);
+typedef llir_cl_int (*llir_clReleaseContext_fn)(llir_cl_context);
+typedef llir_cl_int (*llir_clReleaseCommandQueue_fn)(llir_cl_queue);
 typedef llir_cl_program (*llir_clCreateProgramWithSource_fn)(llir_cl_context, llir_cl_uint, const char**, const size_t*, llir_cl_int*);
 typedef llir_cl_int (*llir_clBuildProgram_fn)(llir_cl_program, llir_cl_uint, const llir_cl_device*, const char*, void*, void*);
 typedef llir_cl_kernel (*llir_clCreateKernel_fn)(llir_cl_program, const char*, llir_cl_int*);
@@ -50,6 +52,8 @@ typedef struct LlirGpuApi {
     llir_clCreateContext_fn create_ctx;
     llir_clCreateCommandQueue_fn create_queue;
     llir_clCreateBuffer_fn create_buf;
+    llir_clReleaseContext_fn release_ctx;
+    llir_clReleaseCommandQueue_fn release_queue;
     llir_clCreateProgramWithSource_fn create_prog;
     llir_clBuildProgram_fn build_prog;
     llir_clCreateKernel_fn create_kernel;
@@ -63,11 +67,13 @@ typedef struct LlirGpuApi {
 } LlirGpuApi;
 
 LLIR_GLOBAL LlirGpuApi g_llir_gpu = {0};
+static _Thread_local int g_llir_gpu_last_matmul_used_opencl = 0;
+static _Thread_local int g_llir_gpu_last_opencl_error = 0;
 
 static void llir_gpu_init(void) {
     g_llir_gpu.loaded = 1;
 #ifdef _WIN32
-    llir_s3_lib_t lib = LoadLibraryA("OpenCL.dll");
+    llir_s3_lib_t lib = LoadLibraryExA("OpenCL.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
     llir_s3_lib_t lib = dlopen("libOpenCL.so.1", RTLD_LAZY);
     if (!lib) lib = dlopen("libOpenCL.so", RTLD_LAZY);
@@ -80,6 +86,8 @@ static void llir_gpu_init(void) {
     llir_s3_load_sym(lib, "clCreateContext", &g_llir_gpu.create_ctx, sizeof(void*));
     llir_s3_load_sym(lib, "clCreateCommandQueue", &g_llir_gpu.create_queue, sizeof(void*));
     llir_s3_load_sym(lib, "clCreateBuffer", &g_llir_gpu.create_buf, sizeof(void*));
+    llir_s3_load_sym(lib, "clReleaseContext", &g_llir_gpu.release_ctx, sizeof(void*));
+    llir_s3_load_sym(lib, "clReleaseCommandQueue", &g_llir_gpu.release_queue, sizeof(void*));
     llir_s3_load_sym(lib, "clCreateProgramWithSource", &g_llir_gpu.create_prog, sizeof(void*));
     llir_s3_load_sym(lib, "clBuildProgram", &g_llir_gpu.build_prog, sizeof(void*));
     llir_s3_load_sym(lib, "clCreateKernel", &g_llir_gpu.create_kernel, sizeof(void*));
@@ -92,7 +100,8 @@ static void llir_gpu_init(void) {
     llir_s3_load_sym(lib, "clReleaseProgram", &g_llir_gpu.rel_prog, sizeof(void*));
 
     if (!g_llir_gpu.get_platforms || !g_llir_gpu.get_devices || !g_llir_gpu.create_ctx ||
-        !g_llir_gpu.create_queue || !g_llir_gpu.create_buf || !g_llir_gpu.create_prog ||
+        !g_llir_gpu.create_queue || !g_llir_gpu.create_buf || !g_llir_gpu.release_ctx ||
+        !g_llir_gpu.release_queue || !g_llir_gpu.create_prog ||
         !g_llir_gpu.build_prog || !g_llir_gpu.create_kernel || !g_llir_gpu.set_arg ||
         !g_llir_gpu.enqueue_nd || !g_llir_gpu.enqueue_read || !g_llir_gpu.finish) {
         return;
@@ -112,21 +121,23 @@ static void llir_gpu_init(void) {
             chosen_p = plats[i];
         }
     }
-    if (!chosen_d) {
-        for (llir_cl_uint i = 0; i < np && !chosen_d; i++) {
-            llir_cl_uint nd = 0;
-            if (g_llir_gpu.get_devices(plats[i], 0xFFFFFFFFULL, 1, &chosen_d, &nd) == 0 && nd > 0) {
-                chosen_p = plats[i];
-            }
-        }
-    }
     if (!chosen_d) return;
 
     llir_cl_int err = 0;
     g_llir_gpu.ctx = g_llir_gpu.create_ctx(NULL, 1, &chosen_d, NULL, NULL, &err);
-    if (!g_llir_gpu.ctx || err != 0) return;
+    if (!g_llir_gpu.ctx || err != 0) {
+        if (g_llir_gpu.ctx) g_llir_gpu.release_ctx(g_llir_gpu.ctx);
+        g_llir_gpu.ctx = NULL;
+        return;
+    }
     g_llir_gpu.queue = g_llir_gpu.create_queue(g_llir_gpu.ctx, chosen_d, 0, &err);
-    if (!g_llir_gpu.queue || err != 0) return;
+    if (!g_llir_gpu.queue || err != 0) {
+        if (g_llir_gpu.queue) g_llir_gpu.release_queue(g_llir_gpu.queue);
+        g_llir_gpu.queue = NULL;
+        g_llir_gpu.release_ctx(g_llir_gpu.ctx);
+        g_llir_gpu.ctx = NULL;
+        return;
+    }
     g_llir_gpu.dev = chosen_d;
     snprintf(g_llir_gpu.platform_name, sizeof(g_llir_gpu.platform_name), "OpenCL");
     snprintf(g_llir_gpu.device_name, sizeof(g_llir_gpu.device_name), "GPU");
@@ -157,7 +168,7 @@ static int g_llir_vk_device_count;
 static void llir_vk_device_count_init(void) {
     /* The value starts at zero, so missing Vulkan support is cached as zero. */
 #ifdef _WIN32
-    llir_s3_lib_t lib = LoadLibraryA("vulkan-1.dll");
+    llir_s3_lib_t lib = LoadLibraryExA("vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
     llir_s3_lib_t lib = dlopen("libvulkan.so.1", RTLD_LAZY);
 #endif
@@ -194,19 +205,34 @@ LLIR_FN int llir_vk_device_count(void) {
     return g_llir_vk_device_count;
 }
 
+static uint64_t llir_gpu_matmul_min_ops(void) {
+    const uint64_t default_min_ops = 1073741824ULL;
+    const char* env = getenv("LLIR_GPU_MATMUL_MIN_OPS");
+    if (!env || !env[0] || env[0] == '-') return default_min_ops;
+    char* end = NULL;
+    errno = 0;
+    unsigned long long parsed = strtoull(env, &end, 10);
+    if (errno != 0 || end == env || *end != '\0') return default_min_ops;
+    return (uint64_t)parsed;
+}
+
 LLIR_FN const char* llir_gpu_info(void) {
     LlirDynMap* dm = llir_dynmap_new();
     if (llir_gpu_ensure()) {
-        llir_dynmap_set(dm, "backend", llir_val_str("opencl"));
+        llir_dynmap_set(dm, "backend", llir_val_str("opencl-gpu"));
+        llir_dynmap_set(dm, "device_type", llir_val_str("gpu"));
         llir_dynmap_set(dm, "platform", llir_val_str(g_llir_gpu.platform_name));
         llir_dynmap_set(dm, "device", llir_val_str(g_llir_gpu.device_name));
         llir_dynmap_set(dm, "compute_units", llir_val_int((int64_t)g_llir_gpu.compute_units));
     } else {
-        llir_dynmap_set(dm, "backend", llir_val_str("cpu-fallback"));
+        llir_dynmap_set(dm, "backend", llir_val_str("cpu-tiled"));
+        llir_dynmap_set(dm, "device_type", llir_val_str("cpu"));
         llir_dynmap_set(dm, "platform", llir_val_str("native-c11"));
         llir_dynmap_set(dm, "device", llir_val_str("CPU"));
         llir_dynmap_set(dm, "compute_units", llir_val_int(1));
     }
+    llir_dynmap_set(dm, "last_matmul_backend",
+        llir_val_str(g_llir_gpu_last_matmul_used_opencl ? "opencl-gpu" : "cpu-tiled"));
     llir_dynmap_set(dm, "vulkan_devices", llir_val_int((int64_t)llir_vk_device_count()));
     return llir_json_encode_val(llir_val_map(dm));
 }
@@ -238,56 +264,85 @@ LLIR_FN int llir_gpu_exec_f32(
     float* out, size_t nout,
     int is_matmul, llir_cl_uint m, llir_cl_uint k, llir_cl_uint n_cols
 ) {
-    if (!llir_gpu_ensure() || !cl_src || !fn_name || !out || nout == 0) return 0;
+    g_llir_gpu_last_opencl_error = 0;
+    if (!llir_gpu_ensure()) { g_llir_gpu_last_opencl_error = 1; return 0; }
+    if (!cl_src || !fn_name || !out || nout == 0 ||
+        na > SIZE_MAX / sizeof(float) || nb > SIZE_MAX / sizeof(float) ||
+        nout > SIZE_MAX / sizeof(float)) {
+        g_llir_gpu_last_opencl_error = 2;
+        return 0;
+    }
     llir_cl_int err = 0;
+    int ok = 0;
     size_t slen = strlen(cl_src);
     llir_cl_program prog = g_llir_gpu.create_prog(g_llir_gpu.ctx, 1, &cl_src, &slen, &err);
     if (!prog || err != 0) {
-        if (prog && g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
-        return 0;
+        g_llir_gpu_last_opencl_error = 3;
+        goto cleanup_program;
     }
     if (g_llir_gpu.build_prog(prog, 1, &g_llir_gpu.dev, "", NULL, NULL) != 0) {
-        if (g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
-        return 0;
+        g_llir_gpu_last_opencl_error = 4;
+        goto cleanup_program;
     }
     llir_cl_kernel kern = g_llir_gpu.create_kernel(prog, fn_name, &err);
     if (!kern || err != 0) {
-        if (g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
-        return 0;
+        g_llir_gpu_last_opencl_error = 5;
+        goto cleanup_kernel;
     }
 
     llir_cl_mem ma = (a && na > 0) ? g_llir_gpu.create_buf(g_llir_gpu.ctx, 36ULL, na * sizeof(float), (void*)(uintptr_t)a, &err) : NULL;
     llir_cl_mem mb = (b && nb > 0) ? g_llir_gpu.create_buf(g_llir_gpu.ctx, 36ULL, nb * sizeof(float), (void*)(uintptr_t)b, &err) : NULL;
     llir_cl_mem mc = g_llir_gpu.create_buf(g_llir_gpu.ctx, 2ULL, nout * sizeof(float), NULL, &err);
-    int ok = 0;
-    if (mc && (!a || ma) && (!b || mb)) {
-        llir_cl_uint arg = 0;
-        if (ma) g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &ma);
-        if (mb) g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &mb);
-        g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &mc);
-        if (is_matmul) {
-            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &m);
-            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &k);
-            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &n_cols);
-            size_t gsize[2] = { (size_t)m, (size_t)n_cols };
-            if (g_llir_gpu.enqueue_nd(g_llir_gpu.queue, kern, 2, NULL, gsize, NULL, 0, NULL, NULL) == 0) ok = 1;
-        } else {
-            llir_cl_uint cnt = (llir_cl_uint)nout;
-            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &cnt);
-            size_t gsize = nout;
-            if (g_llir_gpu.enqueue_nd(g_llir_gpu.queue, kern, 1, NULL, &gsize, NULL, 0, NULL, NULL) == 0) ok = 1;
+    if (!mc || (a && na > 0 && !ma) || (b && nb > 0 && !mb)) {
+        g_llir_gpu_last_opencl_error = 6;
+        goto cleanup_buffers;
+    }
+
+    llir_cl_uint arg = 0;
+    if (ma && g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &ma) != 0) goto kernel_arg_error;
+    if (mb && g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &mb) != 0) goto kernel_arg_error;
+    if (g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_mem), &mc) != 0) goto kernel_arg_error;
+    if (is_matmul) {
+        if (g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &m) != 0 ||
+            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &k) != 0 ||
+            g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &n_cols) != 0) goto kernel_arg_error;
+        size_t gsize[2] = { (size_t)m, (size_t)n_cols };
+        if (g_llir_gpu.enqueue_nd(g_llir_gpu.queue, kern, 2, NULL, gsize, NULL, 0, NULL, NULL) != 0) {
+            g_llir_gpu_last_opencl_error = 8;
+            goto cleanup_buffers;
         }
-        if (ok) {
-            g_llir_gpu.finish(g_llir_gpu.queue);
-            if (g_llir_gpu.enqueue_read(g_llir_gpu.queue, mc, 1u, 0, nout * sizeof(float), out, 0, NULL, NULL) != 0) ok = 0;
+    } else {
+        llir_cl_uint cnt = (llir_cl_uint)nout;
+        if (g_llir_gpu.set_arg(kern, arg++, sizeof(llir_cl_uint), &cnt) != 0) goto kernel_arg_error;
+        size_t gsize = nout;
+        if (g_llir_gpu.enqueue_nd(g_llir_gpu.queue, kern, 1, NULL, &gsize, NULL, 0, NULL, NULL) != 0) {
+            g_llir_gpu_last_opencl_error = 8;
+            goto cleanup_buffers;
         }
     }
+    if (g_llir_gpu.finish(g_llir_gpu.queue) != 0) {
+        g_llir_gpu_last_opencl_error = 9;
+        goto cleanup_buffers;
+    }
+    if (g_llir_gpu.enqueue_read(g_llir_gpu.queue, mc, 1u, 0, nout * sizeof(float), out, 0, NULL, NULL) != 0) {
+        g_llir_gpu_last_opencl_error = 10;
+        goto cleanup_buffers;
+    }
+    ok = 1;
+
+cleanup_buffers:
     if (ma && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(ma);
     if (mb && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(mb);
     if (mc && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(mc);
-    if (g_llir_gpu.rel_kernel) g_llir_gpu.rel_kernel(kern);
-    if (g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
+cleanup_kernel:
+    if (kern && g_llir_gpu.rel_kernel) g_llir_gpu.rel_kernel(kern);
+cleanup_program:
+    if (prog && g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
     return ok;
+
+kernel_arg_error:
+    g_llir_gpu_last_opencl_error = 7;
+    goto cleanup_buffers;
 }
 
 LLIR_FN LlirDynVec* llir_gpu_vec_op(const LlirDynVec* a, const LlirDynVec* b, int op) {
@@ -370,6 +425,7 @@ LLIR_FN double llir_gpu_dot(const LlirDynVec* a, const LlirDynVec* b) {
 }
 
 LLIR_FN LlirDynVec* llir_gpu_matmul(const LlirDynVec* a, const LlirDynVec* b, int m, int k, int n) {
+    g_llir_gpu_last_matmul_used_opencl = 0;
     if (m <= 0 || k <= 0 || n <= 0) return llir_dynvec_new();
     size_t um = (size_t)m, uk = (size_t)k, un = (size_t)n;
     if (um > SIZE_MAX / uk || uk > SIZE_MAX / un || um > SIZE_MAX / un) {
@@ -398,9 +454,29 @@ LLIR_FN LlirDynVec* llir_gpu_matmul(const LlirDynVec* a, const LlirDynVec* b, in
         "  uint r = get_global_id(0); uint col = get_global_id(1);"
         "  if (r < M && col < N) { float acc = 0.0f; for (uint t = 0; t < K; t++) acc += a[r*K+t]*b[t*N+col]; c[r*N+col] = acc; }"
         "}";
-    int use_gpu = ((double)um * (double)uk * (double)un >= 4194304.0);
-    if (!use_gpu || !llir_gpu_exec_f32(mm_src, "llir_mm", fa, need_a, fb, need_b, fc, need_c, 1, (llir_cl_uint)m, (llir_cl_uint)k, (llir_cl_uint)n)) {
+    const char* matmul_mode = getenv("LLIR_GPU_MATMUL");
+    int force_cpu = matmul_mode && strcmp(matmul_mode, "cpu") == 0;
+    uint64_t min_ops = llir_gpu_matmul_min_ops();
+    int use_gpu = !force_cpu && ((double)um * (double)uk * (double)un >= (double)min_ops);
+    int gpu_ok = use_gpu && llir_gpu_exec_f32(
+        mm_src, "llir_mm", fa, need_a, fb, need_b, fc, need_c,
+        1, (llir_cl_uint)m, (llir_cl_uint)k, (llir_cl_uint)n);
+    g_llir_gpu_last_matmul_used_opencl = gpu_ok;
+    if (!gpu_ok) {
         llir_cpu_matmul_f32(fa, fb, fc, um, uk, un);
+    }
+    const char* bench_env = getenv("LLIR_GPU_BENCH");
+    if (bench_env && strcmp(bench_env, "1") == 0) {
+        const char* reason = force_cpu ? "forced" : (!use_gpu ? "below-threshold" : (!g_llir_gpu.ok ? "gpu-unavailable" : "opencl-failed"));
+        const char* device = (g_llir_gpu.ok && g_llir_gpu.device_name[0]) ? g_llir_gpu.device_name : "not-probed";
+        if (gpu_ok) {
+            printf("[LLIR_MATMUL_BACKEND:opencl-gpu device=%s reason=opencl]\n", device);
+        } else if (use_gpu && g_llir_gpu.ok) {
+            printf("[LLIR_MATMUL_BACKEND:cpu-tiled device=%s reason=opencl-failed-%d]\n",
+                   device, g_llir_gpu_last_opencl_error);
+        } else {
+            printf("[LLIR_MATMUL_BACKEND:cpu-tiled device=%s reason=%s]\n", device, reason);
+        }
     }
     LlirDynVec* res = llir_f32_to_dynvec(fc, need_c);
     free(fa); free(fb); free(fc);

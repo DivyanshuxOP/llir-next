@@ -5,8 +5,9 @@
 
 | Workload | Compile (ms) | Binary (B) | Median (ms) | Peak RSS (MiB) | Key Metric |
 |---|---:|---:|---:|---:|---|
-| `json_parse` | 189.85 | 69120 | 12.12 | 4.48 | min=11.68ms p95=34.76ms |
-| `matrix_mul` | 155.56 | 57344 | 9.69 | 4.64 | min=9.3ms p95=27.49ms |
-| `matrix_mul_simd` | 187.27 | 69120 | 12.47 | 7.50 | min=10.72ms p95=39.24ms |
-| `http_api` | 220.36 | 90624 | 0.535 (p50) | 5.76 | 11866.3 req/s (p95=1.32ms) |
-| `desktop_m5` | 184.06 | 84480 | 2140.67 | 55.66 | 17.839 ms/frame (56.1 fps) |
+| `json_parse` | 342.64 | 69120 | 20.19 | 4.49 | min=18.79ms p95=41.0ms |
+| `matrix_mul` | 244.95 | 57344 | 18.1 | 4.66 | min=16.31ms p95=34.81ms |
+| `matrix_mul_simd` | 231.63 | 69632 | 850.49 | 184.89 | n=1024 1073741824 ops; cpu-tiled (device=not-probed, reason=forced) |
+| `matrix_mul_opencl_candidate` | 231.63 | 69632 | 600.35 | 338.00 | n=1024 1073741824 ops; opencl-gpu (device=NVIDIA GeForce RTX 3050 Laptop GPU, reason=opencl) |
+| `http_api` | 382.99 | 90624 | 0.434 (p50) | 5.84 | 5666.0 req/s (p95=6.634ms) |
+| `desktop_m5` | 366.72 | 84480 | 2581.47 | 57.74 | 16.691 ms/frame (59.9 fps), direct3d11 / windows |

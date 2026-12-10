@@ -35,10 +35,10 @@ fn test_m4_prototype_candidates_compile_and_probe_cleanly() {
     let dir = PathBuf::from(format!("target/test_m4_gate_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
+
     let cand_a = repo_root.join("benchmarks/desktop_m4/candidate_a_native.llir");
     let cand_b = repo_root.join("benchmarks/desktop_m4/candidate_b_sdl3.llir");
 
@@ -353,5 +353,153 @@ fn test_m4_prototype_candidates_compile_and_probe_cleanly() {
     assert!(run_dash.status.success());
     assert!(String::from_utf8_lossy(&run_dash.stdout).contains("SDL3_UNAVAILABLE:"));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_m4_sdl_handle_close_order_and_stale_copies() {
+    let sdl_path = std::env::var("LLIR_SDL3_PATH").ok().or_else(|| {
+        [
+            "C:/msys64/ucrt64/bin/SDL3.dll",
+            "C:/msys64/mingw64/bin/SDL3.dll",
+            "C:/Program Files (x86)/Steam/SDL3.dll",
+        ]
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(|p| p.to_string())
+    });
+    let Some(sdl_path) = sdl_path else {
+        eprintln!("skipping SDL handle lifecycle test: SDL3.dll unavailable");
+        return;
+    };
+
+    let dir = PathBuf::from(format!(
+        "target/test_m4_sdl_lifecycle_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("lifecycle.llir");
+    let exe = dir.join("lifecycle.exe");
+    fs::write(
+        &src,
+        r#"(Fn lifecycle () -> Result
+    (Set first (Try (SdlOpen "first" 160 120)))
+    (Set stale_copy first)
+    (Set second (Try (SdlOpen "second" 160 120)))
+    (SdlClose first)
+    (Set stale_present (SdlPresent stale_copy))
+    (Set stale_close (SdlClose stale_copy))
+    (Set second_present (SdlPresent second))
+    (SdlClose second)
+    (P (Cat "SDL_LIFECYCLE_OK stale=" (Str stale_present) " close=" (Str stale_close) " live=" (Str second_present) "\n"))
+    (Ret (Ok 0)))
+(Set result (Call lifecycle))
+(If (Not (IsOk result)) (Ret 1))
+(Ret 0)
+"#,
+    )
+    .unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            src.to_str().unwrap(),
+            "--cap=ffi",
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile lifecycle fixture");
+    assert!(
+        build.status.success(),
+        "fixture compile failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe)
+        .env("LLIR_SDL3_PATH", sdl_path)
+        .env("LLIR_SDL3_HIDDEN", "1")
+        .env("LLIR_SDL3_BENCH", "1")
+        .output()
+        .expect("run lifecycle fixture");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "lifecycle fixture failed: stdout={stdout}, stderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("SDL_LIFECYCLE_OK stale=0 close=0 live=1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[SDL3_VIDEO_SHUTDOWN:performed]"),
+        "final close did not release LLIR-owned video initialization: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_m4_sdl_loader_ignores_working_directory_dll() {
+    let dir = PathBuf::from(format!(
+        "target/test_m4_sdl_dll_plant_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let cwd = dir.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let fixture = repo_root.join("benchmarks/desktop_m4/candidate_b_sdl3.llir");
+    let exe = dir.join("candidate.exe");
+    let fake_c = cwd.join("fake.c");
+    let fake_dll = cwd.join("SDL3.dll");
+    fs::write(
+        &fake_c,
+        "__declspec(dllexport) int fake_sdl(void) { return 1; }\n",
+    )
+    .unwrap();
+    let cc = Command::new("clang")
+        .args([
+            "-shared",
+            fake_c.to_str().unwrap(),
+            "-o",
+            fake_dll.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile CWD DLL planting fixture");
+    assert!(
+        cc.status.success(),
+        "fake DLL compile failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            fixture.to_str().unwrap(),
+            "--cap=ffi",
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile candidate");
+    assert!(
+        build.status.success(),
+        "candidate compile failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe)
+        .current_dir(&cwd)
+        .env_remove("LLIR_SDL3_PATH")
+        .env("LLIR_SDL3_HIDDEN", "1")
+        .output()
+        .expect("run with CWD DLL present");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "candidate crashed: {stdout}");
+    assert!(
+        stdout.contains("failed to load SDL3 shared library"),
+        "CWD DLL was loaded: {stdout}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

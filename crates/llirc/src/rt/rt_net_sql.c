@@ -817,11 +817,106 @@ static _Thread_local LlirHttpRequest* g_llir_tls_ev_req = NULL;
 static _Thread_local int g_llir_tls_ev_keep = 0;
 static _Thread_local char g_llir_tls_req_id[64] = "";
 static _Thread_local int g_llir_tls_req_status = 200;
+#define LLIR_RESP_CUSTOM_HEADERS_MAX 8192U
+#define LLIR_RESP_CUSTOM_HEADER_COUNT_MAX 32U
+#define LLIR_RESP_CUSTOM_HEADER_NAME_MAX 256U
+#define LLIR_RESP_CUSTOM_HEADER_VALUE_MAX 4096U
+static _Thread_local char g_llir_tls_resp_headers[LLIR_RESP_CUSTOM_HEADERS_MAX];
+static _Thread_local size_t g_llir_tls_resp_headers_len = 0;
+static _Thread_local size_t g_llir_tls_resp_headers_count = 0;
 
 LLIR_FN int llir_tls_ev_active(void) { return g_llir_tls_ev_req != NULL ? 1 : 0; }
 LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void) { return g_llir_tls_ev_req; }
 LLIR_FN int llir_tls_ev_get_keep_alive(void) { return g_llir_tls_ev_keep; }
 LLIR_FN const char* llir_tls_get_req_id(void) { return g_llir_tls_req_id; }
+
+LLIR_FN void llir_resp_headers_reset(void) {
+    g_llir_tls_resp_headers_len = 0;
+    g_llir_tls_resp_headers_count = 0;
+}
+
+static int llir_resp_header_name_eq_ci(const char* name, size_t name_len, const char* expected) {
+    size_t expected_len = strlen(expected);
+    if (name_len != expected_len) return 0;
+    for (size_t i = 0; i < name_len; i++) {
+        unsigned char a = (unsigned char)name[i];
+        unsigned char b = (unsigned char)expected[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static int llir_resp_header_name_is_managed(const char* name, size_t name_len) {
+    static const char* const names[] = {
+        "Content-Length", "Content-Type", "Transfer-Encoding", "Connection",
+        "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade", "X-Request-Id"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (llir_resp_header_name_eq_ci(name, name_len, names[i])) return 1;
+    }
+    return 0;
+}
+
+static int llir_resp_header_name_char(unsigned char c) {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 1;
+    switch (c) {
+        case '!': case '#': case '$': case '%': case '&': case '\'': case '*': case '+':
+        case '-': case '.': case '^': case '_': case '`': case '|': case '~':
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+LLIR_FN int llir_sock_resp_header(const char* name, const char* value) {
+    if (g_llir_tls_sock < 0 || !name || !value) {
+        llir_set_err("invalid response header");
+        return 0;
+    }
+    size_t name_len = 0;
+    while (name_len <= LLIR_RESP_CUSTOM_HEADER_NAME_MAX && name[name_len] != '\0') name_len++;
+    size_t value_len = 0;
+    while (value_len <= LLIR_RESP_CUSTOM_HEADER_VALUE_MAX && value[value_len] != '\0') value_len++;
+    if (name_len == 0 || name_len > LLIR_RESP_CUSTOM_HEADER_NAME_MAX ||
+        value_len > LLIR_RESP_CUSTOM_HEADER_VALUE_MAX ||
+        llir_resp_header_name_is_managed(name, name_len)) {
+        llir_set_err("invalid or reserved response header");
+        return 0;
+    }
+    for (size_t i = 0; i < name_len; i++) {
+        if (!llir_resp_header_name_char((unsigned char)name[i])) {
+            llir_set_err("invalid response header name");
+            return 0;
+        }
+    }
+    for (size_t i = 0; i < value_len; i++) {
+        unsigned char c = (unsigned char)value[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f) {
+            llir_set_err("invalid response header value");
+            return 0;
+        }
+    }
+    size_t line_len = name_len + 2 + value_len + 2;
+    if (g_llir_tls_resp_headers_count >= LLIR_RESP_CUSTOM_HEADER_COUNT_MAX ||
+        line_len > LLIR_RESP_CUSTOM_HEADERS_MAX - g_llir_tls_resp_headers_len) {
+        llir_set_err("response header limit exceeded");
+        return 0;
+    }
+    char* dst = g_llir_tls_resp_headers + g_llir_tls_resp_headers_len;
+    memcpy(dst, name, name_len);
+    dst += name_len;
+    memcpy(dst, ": ", 2);
+    dst += 2;
+    memcpy(dst, value, value_len);
+    dst += value_len;
+    memcpy(dst, "\r\n", 2);
+    g_llir_tls_resp_headers_len += line_len;
+    g_llir_tls_resp_headers_count++;
+    llir_set_err(NULL);
+    return 1;
+}
 
 LLIR_FN size_t llir_resp_buffer_max(void) {
     const char* env = getenv("LLIR_RESP_BUFFER_MAX");
@@ -847,7 +942,10 @@ LLIR_FN void llir_resp_buffer_release(size_t bytes) {
     if (bytes) atomic_fetch_sub_explicit(&g_llir_resp_capture_bytes, bytes, memory_order_acq_rel);
 }
 
-LLIR_FN int llir_resp_header(char* header, size_t cap, int status, const char* ctype, size_t body_len, int ka) {
+LLIR_FN int llir_resp_header(
+    char* header, size_t cap, int status, const char* ctype, size_t body_len, int ka,
+    const char* custom_headers, size_t custom_headers_len
+) {
     const char* ct = (ctype && ctype[0] != '\0') ? ctype : "text/plain";
     for (const char* q = ct; *q; q++) {
         if (*q == '\r' || *q == '\n') {
@@ -861,19 +959,26 @@ LLIR_FN int llir_resp_header(char* header, size_t cap, int status, const char* c
                          (status == 401) ? "Unauthorized" :
                          (status == 404) ? "Not Found" :
                          (status == 413) ? "Payload Too Large" : "Internal Server Error";
-    if (g_llir_tls_req_id[0] != '\0') {
-        return snprintf(
-            header, cap,
-            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nX-Request-Id: %s\r\nConnection: %s\r\n\r\n",
-            status, reason, ct, body_len, g_llir_tls_req_id, ka ? "keep-alive" : "close"
-        );
-    } else {
-        return snprintf(
-            header, cap,
-            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n",
-            status, reason, ct, body_len, ka ? "keep-alive" : "close"
-        );
+    int n = snprintf(header, cap, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n", status, reason, ct);
+    if (n < 0 || (size_t)n >= cap || custom_headers_len > cap - (size_t)n) return -1;
+    size_t used = (size_t)n;
+    if (custom_headers_len) {
+        memcpy(header + used, custom_headers, custom_headers_len);
+        used += custom_headers_len;
     }
+    int tail_n = g_llir_tls_req_id[0] != '\0'
+        ? snprintf(
+            header + used, cap - used,
+            "Content-Length: %zu\r\nX-Request-Id: %s\r\nConnection: %s\r\n\r\n",
+            body_len, g_llir_tls_req_id, ka ? "keep-alive" : "close"
+        )
+        : snprintf(
+            header + used, cap - used,
+            "Content-Length: %zu\r\nConnection: %s\r\n\r\n",
+            body_len, ka ? "keep-alive" : "close"
+        );
+    if (tail_n < 0 || (size_t)tail_n >= cap - used) return -1;
+    return n + tail_n + (int)custom_headers_len;
 }
 
 LLIR_FN int llir_sb_reserve_append(LlirSB* sb, size_t extra) {
@@ -921,14 +1026,24 @@ LLIR_FN void llir_resp_capture_free(char* data, size_t cap) {
 }
 
 LLIR_FN void llir_sock_resp_n(int s, int status, const char* ctype, const char* body, size_t body_len) {
-    if (s < 0) return;
-    if (g_llir_tls_resp_capture_failed) return;
+    if (s < 0) {
+        llir_resp_headers_reset();
+        return;
+    }
+    if (g_llir_tls_resp_capture_failed) {
+        llir_resp_headers_reset();
+        return;
+    }
     g_llir_tls_req_status = status;
     const char* b = body ? body : "";
     if (!body) body_len = 0;
-    char header[1024];
+    char header[1024 + LLIR_RESP_CUSTOM_HEADERS_MAX];
     int ka = g_llir_tls_keep_alive;
-    int n = llir_resp_header(header, sizeof(header), status, ctype, body_len, ka);
+    int n = llir_resp_header(
+        header, sizeof(header), status, ctype, body_len, ka,
+        g_llir_tls_resp_headers, g_llir_tls_resp_headers_len
+    );
+    llir_resp_headers_reset();
     if (n > 0 && (size_t)n < sizeof(header)) {
         if (g_llir_tls_resp_capture != NULL) {
             LlirSB* capture = g_llir_tls_resp_capture;
@@ -1010,9 +1125,13 @@ LLIR_FN void llir_sock_resp_file(int s, const char* path) {
         llir_sock_resp(s, 413, "text/plain", "payload too large");
         return;
     }
-    char header[1024];
+    char header[1024 + LLIR_RESP_CUSTOM_HEADERS_MAX];
     int ka = g_llir_tls_keep_alive;
-    int hn = llir_resp_header(header, sizeof(header), 200, "application/octet-stream", len, ka);
+    int hn = llir_resp_header(
+        header, sizeof(header), 200, "application/octet-stream", len, ka,
+        g_llir_tls_resp_headers, g_llir_tls_resp_headers_len
+    );
+    llir_resp_headers_reset();
     if (hn <= 0 || (size_t)hn >= sizeof(header) || len > SIZE_MAX - (size_t)hn) {
         fclose(f);
         llir_sock_resp(s, 500, "text/plain", "file read failed");

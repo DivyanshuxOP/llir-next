@@ -3,7 +3,7 @@ name: llir
 description: Use when generating, compiling, or running ultra-compact native systems code in LLIR (Low-Level Intermediate Representation) without Python or Electron bloat
 ---
 
-# LLIR v0.2 (Low-Level Intermediate Representation)
+# LLIR 1.0 (Low-Level Intermediate Representation)
 
 LLIR is a machine-oriented, type-checked, memory-safe systems language designed for LLMs to generate and compile directly into ultra-small standalone native binaries (Windows PE / Linux ELF) or run like scripts.
 
@@ -48,6 +48,32 @@ LLIR is a machine-oriented, type-checked, memory-safe systems language designed 
 | `(Resp [sock] <status> <ctype> <body>)` | Send HTTP response & close | `(Resp 200 "application/json" "{\"ok\":1}")` |
 | `(Http <method> <url> [body [headers]])` | Non-shell HTTPS request (`Map` or `Str` headers) | `(Http "POST" url json hdrs)` |
 | `(HttpStatus)` | HTTP status code of last `(Http ...)` (`Int`) | `(HttpStatus)` |
+
+### Discord Standard Library (`std/discord.llir`)
+
+Import the embedded Discord REST v10 and Gateway helpers explicitly and compile with `--cap=net`:
+
+```llir
+(Import "std/discord.llir")
+(Import "std/env.llir")
+
+(Set token (Env "DISCORD_TOKEN" ""))
+(If (== (Len token) 0) (Do (P "Set DISCORD_TOKEN first\n") (Ret 1)))
+(Set client (Call discord_client token))
+(Set result (Try (Call discord_send_message client "CHANNEL_ID" "Hello from LLIR")))
+```
+
+The module is embedded by `llir-syntax`; importing it does not download a package. It requires the `net` capability for live network operations. Keep bot tokens in environment variables or a secret manager—never in source, examples, logs, or committed config. Consume every Discord `Result` with `Try` or explicit result handling.
+
+Implemented surface (five phases; Windows and WSL contract/E2E suite reported passing, 6/6 tests):
+
+- **REST and messages:** client/base URL setup, auth headers, bounded 429 retry, current-user/channel/guild/member lookups, send/reply/edit/delete messages, list messages, reactions, pins, typing, and threads.
+- **Embeds and webhooks:** composable embed fields/footer/author/image/thumbnail and webhook sends.
+- **Application commands and interactions:** command option builders and global/guild sync, interaction parsing, reply/defer/follow-up, and chat-input/button/select/modal predicates.
+- **Components:** button/select/text-input/action-row builders, component updates, modal responses, and bounded component waiting.
+- **Gateway and prefix helpers:** connect/identify/resume/heartbeat/poll/close, event/opcode/sequence extraction, selected READY/message fields, prefix parsing, and bounded in-memory cooldown maps.
+
+This is a stdlib client/helper layer, not a managed bot framework. Applications still own permission checks, command registration policy, event dispatch, heartbeat scheduling, reconnect/backoff policy, durable cooldowns, and handling Discord permission/rate-limit failures. `discord_gateway_poll` performs one bounded poll; it does not run a background Gateway supervisor. See `examples/discord_bot.llir` for a small token-from-environment example and `crates/llirc/tests/discord_tests.rs` for mock REST/Gateway contract coverage. Do not claim production deployment readiness solely from these offline tests.
 
 ### JSON & Polymorphic Collections (`JDec`, `JEnc`, `V`, `M`, `Each`)
 | Opcode | Description | Example |

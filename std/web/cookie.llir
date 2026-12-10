@@ -1,0 +1,56 @@
+; LLIR Web Framework: Cookie Parsing & Set-Cookie Builder (std/web/cookie.llir)
+
+(Fn web_cookie_token_safe ((s Str) (allow_empty Int)) -> Int
+    (Set n (Len s))
+    (If (And (== n 0) (== allow_empty 0)) (Ret 0))
+    (For i 0 n
+        (Set ch (Sub s i 1))
+        (If (Or (Or (EqS ch ";") (EqS ch "\r")) (Or (EqS ch "\n") (EqS ch "\t")))
+            (Ret 0)))
+    (Ret 1))
+
+(Fn web_cookie_get ((cookie_hdr Str) (target Str)) -> Str
+    (Set n (Len cookie_hdr))
+    (If (Or (== n 0) (== (Len target) 0)) (Ret ""))
+    (Set start 0)
+    (While (<= start n)
+        (Set semi_rel (Idx (Sub cookie_hdr start (- n start)) ";"))
+        (Set end (If (< semi_rel 0) n (+ start semi_rel)))
+        (Set pair (Trim (Sub cookie_hdr start (- end start))))
+        (Set eq (Idx pair "="))
+        (If (> eq 0)
+            (Do
+                (Set k (Trim (Sub pair 0 eq)))
+                (If (EqS k target)
+                    (Ret (Trim (Sub pair (+ eq 1) (- (- (Len pair) eq) 1)))))))
+        (Set start (+ end 1)))
+    (Ret ""))
+
+(Fn web_cookie_build ((name Str) (val Str) (path Str) (max_age_sec Int) (http_only Int) (secure Int) (same_site Str)) -> Result
+    (If (Or (== (Call web_cookie_token_safe name 0) 0) (== (Call web_cookie_token_safe val 1) 0))
+        (Ret (Fail "invalid cookie name or value")))
+    (If (Or (== (Call web_cookie_token_safe path 0) 0) (== (Call web_cookie_token_safe same_site 0) 0))
+        (Ret (Fail "invalid cookie attribute")))
+    (Set out (Cat name "=" val "; Path=" path))
+    (If (>= max_age_sec 0)
+        (Set out (Cat out "; Max-Age=" (Str max_age_sec))))
+    (If (!= http_only 0)
+        (Set out (Cat out "; HttpOnly")))
+    (If (!= secure 0)
+        (Set out (Cat out "; Secure")))
+    (Set ss (Lower (Trim same_site)))
+    (If (EqS ss "strict")
+        (Set out (Cat out "; SameSite=Strict"))
+        (If (EqS ss "lax")
+            (Set out (Cat out "; SameSite=Lax"))
+            (If (EqS ss "none")
+                (Set out (Cat out "; SameSite=None"))
+                (Ret (Fail "SameSite must be Strict, Lax, or None")))))
+    (Ret (Ok out)))
+
+(Fn web_set_cookie ((name Str) (val Str) (path Str) (max_age_sec Int) (http_only Int) (secure Int) (same_site Str)) -> Result
+    (Set hdr_v (Try (Call web_cookie_build name val path max_age_sec http_only secure same_site)))
+    (Set hdr (Str hdr_v))
+    (If (== (RespHeader "Set-Cookie" hdr) 0)
+        (Ret (Fail "failed to stage Set-Cookie header")))
+    (Ret (Ok 1)))

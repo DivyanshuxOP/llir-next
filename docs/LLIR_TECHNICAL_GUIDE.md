@@ -132,6 +132,10 @@ More workers are not automatically faster, especially on one-core/low-memory hos
 
 The event server reads a request, validates framing and configured limits, and dispatches complete work to an event-loop fast path or a bounded worker queue. It keeps connection state and buffers until the response is written or the connection closes. HTTP/1.1 pipelining requires response order to match request order even when handler durations differ; current tests include pipelining and slow/fast/slow ordering probes.
 
+### Response headers
+
+Inside a `Serve` route, `(RespHeader name value)` returns `1` when a custom header is staged and `0` when rejected. `std/http.llir` exposes the same operation as `(Call http_resp_header name value)`. Headers retain insertion order and may repeat, which allows distinct `Set-Cookie` fields. The runtime limits a response to 32 custom fields, 8192 aggregate bytes, 256 bytes per name, and 4096 bytes per value. Header names must use HTTP token characters; values reject control bytes (except horizontal tab). Runtime-managed framing fields, including `Content-Length`, `Connection`, `Transfer-Encoding`, and `X-Request-Id`, cannot be overridden. Staging resets at request setup and after response emission. This API does not yet supply cookie, redirect, or session helpers.
+
 Pipelining must stay bounded. Do not let a connection accumulate unlimited parsed requests or completed responses while a prior response is blocked. Preserve body/header limits, response caps, deadlines, queue backpressure, shutdown behavior, and request-arena ownership when optimizing the path.
 
 An instrumented two-CPU WSL run measured two queue transitions per request, about 140 μs mean combined queue wait for keep-alive, roughly 170 header-terminator scan positions, and 76 explicit request-copy bytes per keep-alive request. These are useful leads, not proof that a worker handoff or parser pass should be removed. The report includes the workload and measurement limitations: [`mixed-http-two-cpu-2026-12-03.md`](performance/mixed-http-two-cpu-2026-12-03.md).

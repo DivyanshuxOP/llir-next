@@ -1,0 +1,65 @@
+; LLIR Web Framework: Contextual HTML Escaping & Safe Views (std/web/html.llir)
+
+(Fn web_html_escape ((s Str)) -> Str
+    (Set out (Rep s "&" "&amp;"))
+    (Set out (Rep out "<" "&lt;"))
+    (Set out (Rep out ">" "&gt;"))
+    (Set out (Rep out "\"" "&quot;"))
+    (Set out (Rep out "'" "&#39;"))
+    (Ret out))
+
+(Fn web_is_safe_token ((s Str)) -> Int
+    (Set n (Len s))
+    (If (== n 0) (Ret 0))
+    (For i 0 n
+        (Set ch (Sub s i 1))
+        (If (< (Idx "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" ch) 0)
+            (Ret 0)))
+    (Ret 1))
+
+(Fn web_is_safe_attr_name ((name Str)) -> Int
+    (If (== (Call web_is_safe_token name) 0) (Ret 0))
+    (If (== (Starts (Lower name) "on") 1) (Ret 0))
+    (Ret 1))
+
+(Fn web_attr ((name Str) (val Str)) -> Str
+    (If (== (Call web_is_safe_attr_name name) 0) (Ret ""))
+    (Ret (Cat " " name "=\"" (Call web_html_escape val) "\"")))
+
+(Fn web_safe_url ((url Str)) -> Str
+    (Set u (Trim url))
+    (If (== (Len u) 0) (Ret "#"))
+    (If (Or (Or (>= (Idx u "\r") 0) (>= (Idx u "\n") 0)) (>= (Idx u "\t") 0))
+        (Ret "#"))
+    (Set low (Lower u))
+    (If (== (Starts low "https://") 1) (Ret u))
+    (If (== (Starts low "http://") 1) (Ret u))
+    (If (And (== (Starts u "/") 1) (== (Starts u "//") 0)) (Ret u))
+    (Ret "#"))
+
+(Fn web_raw_html_trusted ((raw Str)) -> Str
+    (Ret raw))
+
+(Fn web_text ((s Str)) -> Str
+    (Ret (Call web_html_escape s)))
+
+(Fn web_tag ((tag_name Str) (attrs_html Str) (inner_html Str)) -> Str
+    (If (== (Call web_is_safe_token tag_name) 0) (Ret ""))
+    (Set low (Lower tag_name))
+    (If (Or (Or (EqS low "script") (EqS low "style")) (Or (EqS low "iframe") (EqS low "object")))
+        (Ret ""))
+    (Ret (Cat "<" tag_name attrs_html ">" inner_html "</" tag_name ">")))
+
+(Fn web_link ((href Str) (label Str)) -> Str
+    (Set safe_href (Call web_html_escape (Call web_safe_url href)))
+    (Ret (Cat "<a href=\"" safe_href "\">" (Call web_html_escape label) "</a>")))
+
+(Fn web_page ((title Str) (head_extra Str) (body_html Str)) -> Str
+    (Ret (Cat
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>" (Call web_html_escape title) "</title>"
+        head_extra
+        "</head><body>"
+        body_html
+        "</body></html>")))

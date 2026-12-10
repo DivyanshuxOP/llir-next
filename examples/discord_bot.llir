@@ -1,0 +1,57 @@
+; LLIR Discord Ping-Pong Bot Example
+; Env: DISCORD_TOKEN, DISCORD_API_BASE, DISCORD_GATEWAY_URL, DISCORD_INTENTS, DISCORD_MAX_EVENTS
+; Run with: llirc examples/discord_bot.llir --cap=net -o discord_bot
+
+(Import "std/discord.llir")
+(Import "std/env.llir")
+
+(Fn run_bot () -> Result
+    (Set token (Env "DISCORD_TOKEN" ""))
+    (If (== (Len token) 0)
+        (Ret (Fail "DISCORD_TOKEN environment variable is required")))
+    (Set api_base (Env "DISCORD_API_BASE" "https://discord.com/api/v10"))
+    (Set gw_url (Env "DISCORD_GATEWAY_URL" "wss://gateway.discord.gg/?v=10&encoding=json"))
+    (Set intents (Call env_int_or "DISCORD_INTENTS" 33281))
+    (Set max_events (Call env_int_or "DISCORD_MAX_EVENTS" 0))
+
+    (Set client (Call discord_client_with_base token api_base))
+    (Set ws_val (Try (Call discord_gateway_connect gw_url)))
+    (Set ws (Int ws_val))
+
+    (Set seq -1)
+    (Set identified 0)
+    (Set seen 0)
+    (While (Or (And (>= max_events 0) (<= max_events 0)) (< seen max_events))
+        (Set frame_val (Try (Call discord_gateway_poll ws 5000)))
+        (Set frame (Str frame_val))
+        (If (> (Len frame) 0)
+            (Do
+                (Set seen (+ seen 1))
+                (Set op (Call discord_event_op frame))
+                (Set s (Call discord_event_seq frame))
+                (If (>= s 0) (Set seq s))
+                (If (And (>= op 10) (<= op 10))
+                    (Do
+                        (If (== identified 0)
+                            (Do
+                                (Try (Call discord_gateway_identify ws token intents))
+                                (Set identified 1)))))
+                (If (And (>= op 1) (<= op 1))
+                    (Try (Call discord_gateway_heartbeat ws seq)))
+                (If (And (>= op 0) (<= op 0))
+                    (If (EqS (Call discord_event_type frame) "MESSAGE_CREATE")
+                        (Do
+                            (If (== (Call discord_message_author_bot frame) 0)
+                                (If (EqS (Call discord_message_content frame) "!ping")
+                                    (Do
+                                        (Set ch (Call discord_message_channel_id frame))
+                                        (Set mid (Call discord_message_id frame))
+                                        (Try (Call discord_reply_message client ch mid "Pong from LLIR!")))))))))))
+    (Call discord_gateway_close ws)
+    (Ret (Ok seen)))
+
+(Set res (Call run_bot))
+(If (Not (IsOk res))
+    (Do (P (Cat "DISCORD_BOT_ERR: " (ResultError res) "\n")) (Ret 1)))
+(P (Cat "DISCORD_BOT_OK events=" (Str (Int (ResultValue res))) "\n"))
+(Ret 0)

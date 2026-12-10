@@ -14,7 +14,7 @@ Use this page to find the document that answers the question. Reports are tied t
 - [M1–M3 completion summary](M1_M3_COMPLETION_SUMMARY.md): implemented M1–M3 modules, opcodes, CLI/LSP tooling, and cross-platform test/sanitizer evidence.
 - [M4 desktop prototype gate](M4_DESKTOP_PROTOTYPE_GATE.md): 2-candidate evaluation criteria and fixtures for native OS widgets vs. SDL3 + GPU.
 - [M5 packaging & distribution](M5_PACKAGING.md): packaged web/desktop app build, install, uninstall, and signing workflow.
-- [M4–M6 & PC desktop completion summary](M4_M6_COMPLETION_SUMMARY.md): SDL3 desktop stack, M6 benchmarks/optimizations, PC UI theme/layout widgets, and 7-cycle verification evidence.
+- [M4–M6 & PC desktop completion summary](M4_M6_COMPLETION_SUMMARY.md): SDL3 desktop stack, M6 benchmarks/optimizations, PC UI theme/layout widgets, and current Windows/Linux verification evidence.
 - [End-to-end execution plan](superpowers/plans/2026-12-08-llir-universal-language.md): ordered workstreams, exact verification gates, and the live baseline task ledger.
 - [First implementation slice: `llirc check`](superpowers/plans/2026-12-08-llirc-check-command.md): test-first plan for check-only compiler feedback.
 - [CLI typo-safety slice](superpowers/plans/2026-12-08-cli-unknown-options.md): reject unsupported flags instead of silently continuing.
@@ -43,6 +43,10 @@ Use this page to find the document that answers the question. Reports are tied t
 
 - [Security and memory audit](security-and-memory-audit.md): implementation review, risks, mitigations, and platform limits.
 - [Web framework background](llir-web-framework-background.md): research on whether higher-level website features belong in the runtime or an optional library.
+- [Web framework phase](LLIR_WEB_FRAMEWORK_PHASE.md): in-progress Windows/Linux-first frontend and backend scope, architecture, timeline, security/performance gates, and non-goals; request-scoped response headers are the first implementation slice.
+- [Web framework implementation plan](superpowers/plans/2026-12-10-llir-web-framework.md): staged, testable work from response headers through a server-rendered starter app.
+- [Oracle services LLIR migration design](superpowers/specs/2026-12-10-oracle-services-llir-design.md): deployment inventory, shared ecosystem shape, security/resource policy, and per-service readiness status.
+- [Oracle services LLIR migration plan](superpowers/plans/2026-12-10-oracle-services-llir-migration.md): ordered source-parity, testing, data, and one-at-a-time PM2 rollout gates for all five services.
 - [LLIR v0.2 specification](llir-v0.2-spec.md): historical language design reference; check current parser and compiler behavior for the current surface.
 - [Fuzzing guide](../fuzz/README.md): available fuzz harness guidance.
 

@@ -164,6 +164,84 @@ extern void llir_fs_test_before_leaf_open(void);
 #include <fcntl.h>
 #include <io.h>
 
+/* NtCreateFile is used only for the final component of a sandboxed open. Unlike
+ * CreateFileW(path), its RootDirectory handle makes name lookup relative to the
+ * directory handle we already verified, so a concurrent rename/junction swap
+ * cannot redirect creation outside LLIR_FS_ROOT. Keep local ABI declarations
+ * to avoid depending on SDK-specific winternl.h declarations. */
+typedef struct LlirNtUnicodeString {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+} LlirNtUnicodeString;
+
+typedef struct LlirNtObjectAttributes {
+    ULONG Length;
+    HANDLE RootDirectory;
+    LlirNtUnicodeString* ObjectName;
+    ULONG Attributes;
+    PVOID SecurityDescriptor;
+    PVOID SecurityQualityOfService;
+} LlirNtObjectAttributes;
+
+typedef struct LlirNtIoStatusBlock {
+    union {
+        LONG Status;
+        PVOID Pointer;
+    } Result;
+    ULONG_PTR Information;
+} LlirNtIoStatusBlock;
+
+typedef LONG (NTAPI *LlirNtCreateFileFn)(
+    PHANDLE, ACCESS_MASK, LlirNtObjectAttributes*, LlirNtIoStatusBlock*,
+    PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG
+);
+
+static INIT_ONCE g_llir_nt_create_file_once = INIT_ONCE_STATIC_INIT;
+static LlirNtCreateFileFn g_llir_nt_create_file;
+
+static BOOL CALLBACK llir_win_init_nt_create_file(PINIT_ONCE once, PVOID param, PVOID* context) {
+    (void)once;
+    (void)param;
+    (void)context;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll) {
+        g_llir_nt_create_file = (LlirNtCreateFileFn)(uintptr_t)GetProcAddress(ntdll, "NtCreateFile");
+    }
+    return TRUE;
+}
+
+static HANDLE llir_win_open_relative(
+    HANDLE parent, const WCHAR* leaf, ACCESS_MASK access, ULONG share,
+    ULONG disposition, ULONG options
+) {
+    if (!InitOnceExecuteOnce(&g_llir_nt_create_file_once, llir_win_init_nt_create_file, NULL, NULL) ||
+        !g_llir_nt_create_file || !parent || !leaf || !leaf[0]) return INVALID_HANDLE_VALUE;
+
+    size_t leaf_chars = wcslen(leaf);
+    if (leaf_chars > (USHRT_MAX / sizeof(WCHAR))) return INVALID_HANDLE_VALUE;
+    LlirNtUnicodeString name;
+    name.Length = (USHORT)(leaf_chars * sizeof(WCHAR));
+    name.MaximumLength = name.Length;
+    name.Buffer = (PWSTR)leaf;
+
+    LlirNtObjectAttributes attrs;
+    memset(&attrs, 0, sizeof(attrs));
+    attrs.Length = sizeof(attrs);
+    attrs.RootDirectory = parent;
+    attrs.ObjectName = &name;
+    attrs.Attributes = 0x40u; /* OBJ_CASE_INSENSITIVE */
+
+    LlirNtIoStatusBlock iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    HANDLE result = INVALID_HANDLE_VALUE;
+    LONG status = g_llir_nt_create_file(
+        &result, access, &attrs, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+        share, disposition, options, NULL, 0
+    );
+    return status >= 0 ? result : INVALID_HANDLE_VALUE;
+}
+
 static int llir_win_verify_handle_under_root(
     HANDLE h, const WCHAR* root_final, size_t root_len,
     int expect_dir, WCHAR* out_final, size_t out_cap
@@ -386,28 +464,21 @@ static FILE* llir_win_fopen_beneath(const char* root, const char* rel_path, cons
     LlirWinWalkState st;
     if (!llir_win_walk_parent_beneath(root, rel_path, 0, &st)) return NULL;
 
-    WCHAR leaf_path[1024];
-    if (!llir_win_join_path(leaf_path, 1024, st.cur_dir, st.leaf_name)) {
-        llir_win_close_dir_handles(st.dir_handles, st.dir_count);
-        return NULL;
-    }
-
     DWORD access = FILE_READ_ATTRIBUTES;
     if (is_read || plus) access |= GENERIC_READ;
     if (is_write || is_append || plus) access |= GENERIC_WRITE;
-    DWORD disp = is_write ? (exclusive ? CREATE_NEW : OPEN_ALWAYS) :
-        (is_append ? OPEN_ALWAYS : OPEN_EXISTING);
+    access |= SYNCHRONIZE;
+    ULONG disp = is_write ? (exclusive ? 2u : 3u) : /* FILE_CREATE / FILE_OPEN_IF */
+        (is_append ? 3u : 1u); /* FILE_OPEN_IF / FILE_OPEN */
 #ifdef LLIR_FS_TEST_HOOK
     llir_fs_test_before_leaf_open();
 #endif
-    HANDLE hFile = CreateFileW(
-        leaf_path,
+    HANDLE hFile = llir_win_open_relative(
+        st.dir_handles[st.dir_count - 1], st.leaf_name,
         access,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        NULL,
         disp,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-        NULL
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
     );
     if (hFile == INVALID_HANDLE_VALUE) {
         llir_win_close_dir_handles(st.dir_handles, st.dir_count);
