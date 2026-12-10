@@ -1,0 +1,21 @@
+; M4 Prototype Gate — Candidate A: Native OS Widgets (rt_ui.c)
+; Compile with: llirc benchmarks/desktop_m4/candidate_a_native.llir --gui -o candidate_a.exe
+
+(Set count 0)
+
+(Win "LLIR M4 Candidate A (Native OS)" 480 320
+    (UILabel status_lbl "Ready" 16 14 448 22)
+    (UIInput note_in "" 16 44 334 26)
+    (UICheck prio_chk "Priority" 0 16 78 120 22)
+    (UIButton "Add" 360 44 104 26
+        (Set txt (Trim (UIGet note_in)))
+        (If (> (Len txt) 0)
+            (Do
+                (Set count (+ count 1))
+                (UIAdd notes_list (Cat "#" (Str count) " " txt))
+                (UISet note_in "")
+                (UISet status_lbl (Cat "Count: " (Str count))))))
+    (UIList notes_list 16 108 448 160
+        (Set picked (UIGet notes_list))
+        (If (> (Len picked) 0)
+            (UISet status_lbl picked))))

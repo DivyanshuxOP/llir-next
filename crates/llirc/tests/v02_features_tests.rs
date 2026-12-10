@@ -868,6 +868,68 @@ fn test_v03_websocket_client_e2e() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("WS_OK"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut client_key = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("sec-websocket-key:") {
+                client_key = line
+                    .split_once(':')
+                    .map(|x| x.1)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+            }
+        }
+        let accept_input = format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", client_key);
+        let accept = ws_b64(&ws_sha1(accept_input.as_bytes()));
+        let handshake = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            accept
+        );
+        stream.write_all(handshake.as_bytes()).unwrap();
+        // A 16 MiB PING is invalid: control frames are limited to 125 bytes.
+        // Send only its header so a client that allocates/reads before validating
+        // the control-frame limit blocks until this peer closes the connection.
+        stream
+            .write_all(&[0x89, 0x7f, 0, 0, 0, 0, 1, 0, 0, 0])
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+    });
+    let program = parse(&format!(
+        r#"
+        (Set ws (WSConnect "ws://127.0.0.1:{port}/ws"))
+        (If (< ws 0) (Ret 1))
+        (If (Not (== (WSPoll ws 2000) 1)) (Ret 2))
+        (Set msg (WSRecv ws))
+        (If (Not (EqS (Err) "WebSocket control frame exceeds 125 bytes")) (Ret 3))
+        (WSClose ws)
+        (P "WS_CONTROL_REJECTED\\n")
+        (Ret 0)
+        "#
+    ))
+    .unwrap();
+    let exe = Path::new("target/test_v10_ws_control_limit.exe");
+    Compiler::compile_to_binary(&program, exe).unwrap();
+    let output = Command::new(exe).output().unwrap();
+    let _ = std::fs::remove_file(exe);
+    server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "oversized WebSocket control frame was not rejected: exit={:?}, stdout={}, stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("WS_CONTROL_REJECTED"));
 }
 
 #[cfg(target_os = "linux")]

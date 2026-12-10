@@ -1,0 +1,13 @@
+; LLIR Standard Library: Synchronization Primitives (std/sync.llir)
+
+(Fn sync_mutex_new () -> Dyn
+    (Ret (MutexNew)))
+
+(Fn sync_lock ((mu Dyn)) -> Int
+    (Ret (MutexLock mu)))
+
+(Fn sync_unlock ((mu Dyn)) -> Int
+    (Ret (MutexUnlock mu)))
+
+(Fn sync_mutex_drop ((mu Dyn)) -> Int
+    (Ret (MutexDrop mu)))

@@ -5,3 +5,11 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+
+[[bench]]
+name = "parser-throughput"
+harness = false
+
+[[bench]]
+name = "parser-memory"
+harness = false

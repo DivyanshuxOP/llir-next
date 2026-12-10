@@ -1,0 +1,22 @@
+; LLIR Standard Library: Test Assertions (std/test.llir)
+
+(Fn assert_true (cond msg)
+    (If (Not cond)
+        (Do
+            (P (Cat "ASSERTION FAILED: " (Str msg) "\n"))
+            (Ret 1)))
+    (Ret 0))
+
+(Fn assert_eq (actual expected msg)
+    (If (!= (Int actual) (Int expected))
+        (Do
+            (P (Cat "ASSERTION FAILED (" (Str msg) "): expected " (Str expected) ", got " (Str actual) "\n"))
+            (Ret 1)))
+    (Ret 0))
+
+(Fn assert_eq_str (actual expected msg)
+    (If (Not (EqS (Str actual) (Str expected)))
+        (Do
+            (P (Cat "ASSERTION FAILED (" (Str msg) "): expected '" (Str expected) "', got '" (Str actual) "'\n"))
+            (Ret 1)))
+    (Ret 0))

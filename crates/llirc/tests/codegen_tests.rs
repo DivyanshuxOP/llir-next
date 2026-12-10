@@ -236,3 +236,38 @@ fn test_error_messages_include_line_col() {
         err_cg
     );
 }
+
+#[test]
+fn test_trigraph_string_vget_single_eval_and_zero_arg_ret() {
+    let src = r#"
+        (Set calls 0)
+        (Fn next_idx () -> Int
+            (Set calls (+ calls 1))
+            (Ret 0))
+        (Fn empty_str ((flag Int)) -> Str
+            (If (== flag 1) (Ret))
+            (Ret "ok"))
+        (Set v (V 42))
+        (Set got (Int (VGet v (Call next_idx))))
+        (If (!= calls 1) (Ret 1))
+        (If (!= got 42) (Ret 2))
+        (If (Not (EqS (Call empty_str 1) "")) (Ret 3))
+        (Set tri "??/??\"")
+        (If (!= (Len tri) 6) (Ret 4))
+        (Ret 0)
+    "#;
+    let program = parse(src).unwrap();
+    let bin = std::env::temp_dir().join(format!(
+        "llir_batch1_cg_{}{}",
+        std::process::id(),
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
+    Compiler::compile_to_binary(&program, &bin).unwrap();
+    let out = std::process::Command::new(&bin).output().unwrap();
+    let _ = std::fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "compiled binary failed with code {:?}",
+        out.status.code()
+    );
+}

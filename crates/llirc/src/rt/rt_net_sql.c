@@ -2244,7 +2244,14 @@ LLIR_FN void llir_ev_handle_read(LlirEvServer* ev, int cid) {
             }
         } else if (c->ssl) {
             int serr = llir_ev_ssl_get_error(c->ssl, n);
-            if (serr == 2 || serr == 3) break;
+            if (serr == 2) {
+                c->tls_want_write = 0;
+                break;
+            }
+            if (serr == 3) {
+                c->tls_want_write = 1;
+                break;
+            }
             llir_ev_close_conn(ev, cid);
             return;
         } else if (n == 0) {
@@ -2800,35 +2807,80 @@ LLIR_FN void llir_iocp_close_conn(LlirEvServer* ev, int cid) {
     LeaveCriticalSection(&ev->mu);
 }
 
+LLIR_FN void llir_iocp_post_recv(LlirEvServer* ev, int cid);
+LLIR_FN void llir_iocp_progress_inbuf(LlirEvServer* ev, int cid);
+
+LLIR_FN void llir_iocp_finish_send(LlirEvServer* ev, int cid) {
+    LlirEvConn* c = &ev->conns[cid];
+    if (c->out_buf) {
+        if (c->out_cap) {
+            llir_resp_capture_free(c->out_buf, c->out_cap);
+        } else {
+            free(c->out_buf);
+        }
+        c->out_buf = NULL;
+        c->out_cap = 0;
+        c->out_len = 0;
+        c->out_sent = 0;
+    }
+    if (c->keep_alive && c->ka_count < 63 && !g_llir_stop) {
+        c->ka_count++;
+        c->state = LLIR_CONN_KEEPALIVE;
+        c->deadline_ms = llir_monotonic_ms() + ev->ka_to_ms;
+        if (c->in_len > 0) {
+            llir_iocp_progress_inbuf(ev, cid);
+        } else {
+            llir_iocp_post_recv(ev, cid);
+        }
+    } else {
+        llir_iocp_close_conn(ev, cid);
+    }
+}
+
 LLIR_FN void llir_iocp_post_send(LlirEvServer* ev, int cid) {
     LlirEvConn* c = &ev->conns[cid];
-    EnterCriticalSection(&ev->mu);
-    if (atomic_load_explicit(&ev->iocp_force_cancel, memory_order_acquire)) {
+    for (;;) {
+        EnterCriticalSection(&ev->mu);
+        if (atomic_load_explicit(&ev->iocp_force_cancel, memory_order_acquire)) {
+            LeaveCriticalSection(&ev->mu);
+            llir_iocp_close_conn(ev, cid);
+            return;
+        }
+        if (c->out_sent >= c->out_len) {
+            LeaveCriticalSection(&ev->mu);
+            llir_iocp_finish_send(ev, cid);
+            return;
+        }
+        size_t rem = c->out_len - c->out_sent;
+        int chunk_i = (rem > 65536U) ? 65536 : (int)rem;
+        int n = send((SOCKET)c->sock, c->out_buf + c->out_sent, chunk_i, 0);
+        if (n > 0) {
+            c->out_sent += (size_t)n;
+            LeaveCriticalSection(&ev->mu);
+            continue;
+        }
+        if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+            LeaveCriticalSection(&ev->mu);
+            llir_iocp_close_conn(ev, cid);
+            return;
+        }
+        ULONG chunk = (rem > 65536U) ? 65536U : (ULONG)rem;
+        memset(&c->ov, 0, sizeof(c->ov));
+        c->io_op = 2;
+        c->wbuf.buf = c->out_buf + c->out_sent;
+        c->wbuf.len = chunk;
+        atomic_store_explicit(&c->io_pending, 1, memory_order_release);
+        DWORD sent = 0;
+        int rc = WSASend((SOCKET)c->sock, &c->wbuf, 1, &sent, 0, &c->ov, NULL);
+        int failed = rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING;
+        if (failed) {
+            atomic_store_explicit(&c->io_pending, 0, memory_order_relaxed);
+        }
         LeaveCriticalSection(&ev->mu);
-        llir_iocp_close_conn(ev, cid);
+        if (failed) {
+            llir_iocp_close_conn(ev, cid);
+        }
         return;
-    }
-    if (c->out_sent >= c->out_len) {
-        LeaveCriticalSection(&ev->mu);
-        llir_iocp_close_conn(ev, cid);
-        return;
-    }
-    size_t rem = c->out_len - c->out_sent;
-    ULONG chunk = (rem > 65536U) ? 65536U : (ULONG)rem;
-    memset(&c->ov, 0, sizeof(c->ov));
-    c->io_op = 2;
-    c->wbuf.buf = c->out_buf + c->out_sent;
-    c->wbuf.len = chunk;
-    atomic_store_explicit(&c->io_pending, 1, memory_order_release);
-    DWORD sent = 0;
-    int rc = WSASend((SOCKET)c->sock, &c->wbuf, 1, &sent, 0, &c->ov, NULL);
-    int failed = rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING;
-    if (failed) {
-        atomic_store_explicit(&c->io_pending, 0, memory_order_relaxed);
-    }
-    LeaveCriticalSection(&ev->mu);
-    if (failed) {
-        llir_iocp_close_conn(ev, cid);
     }
 }
 
@@ -2874,7 +2926,7 @@ LLIR_FN void llir_iocp_post_recv(LlirEvServer* ev, int cid) {
         llir_iocp_close_conn(ev, cid);
         return;
     }
-    if (c->in_cap == 0 || (c->in_cap - c->in_len <= 512 && c->in_len + 1 < max_in)) {
+    if (c->in_cap == 0 || (c->in_cap - c->in_len <= 512 && c->in_len < max_in)) {
         size_t new_cap = c->in_cap ? c->in_cap * 2 : 4096;
         if (new_cap < c->in_len + 4096) new_cap = c->in_len + 4096;
         if (new_cap > ev->max_hdr + ev->max_body + 1) {
@@ -2906,6 +2958,19 @@ LLIR_FN void llir_iocp_post_recv(LlirEvServer* ev, int cid) {
     if (avail > 65536U) avail = 65536U;
     EnterCriticalSection(&ev->mu);
     if (g_llir_stop || atomic_load_explicit(&ev->iocp_force_cancel, memory_order_acquire)) {
+        LeaveCriticalSection(&ev->mu);
+        llir_iocp_close_conn(ev, cid);
+        return;
+    }
+    int rn = recv((SOCKET)c->sock, c->in_buf + c->in_len, (int)avail, 0);
+    if (rn > 0) {
+        c->in_len += (size_t)rn;
+        c->in_buf[c->in_len] = '\0';
+        LeaveCriticalSection(&ev->mu);
+        llir_iocp_progress_inbuf(ev, cid);
+        return;
+    }
+    if (rn == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
         LeaveCriticalSection(&ev->mu);
         llir_iocp_close_conn(ev, cid);
         return;
@@ -3024,29 +3089,7 @@ static DWORD WINAPI llir_iocp_worker_thread(LPVOID p) {
                 llir_iocp_post_send(ev, cid);
                 continue;
             }
-            if (c->out_buf) {
-                if (c->out_cap) {
-                    llir_resp_capture_free(c->out_buf, c->out_cap);
-                } else {
-                    free(c->out_buf);
-                }
-                c->out_buf = NULL;
-                c->out_cap = 0;
-                c->out_len = 0;
-                c->out_sent = 0;
-            }
-            if (c->keep_alive && c->ka_count < 63 && !g_llir_stop) {
-                c->ka_count++;
-                c->state = LLIR_CONN_KEEPALIVE;
-                c->deadline_ms = llir_monotonic_ms() + ev->ka_to_ms;
-                if (c->in_len > 0) {
-                    llir_iocp_progress_inbuf(ev, cid);
-                } else {
-                    llir_iocp_post_recv(ev, cid);
-                }
-            } else {
-                llir_iocp_close_conn(ev, cid);
-            }
+            llir_iocp_finish_send(ev, cid);
         }
     }
     llir_sql_close_worker_read_db();
@@ -3352,7 +3395,8 @@ LLIR_FN void llir_sock_serve_run_ev_ex(int listen_sock, LlirServeWorker worker, 
         } else {
             llir_ev_sweep_timeouts(ev, 0);
         }
-        int nfds = (ev->epfd >= 0) ? epoll_wait(ev->epfd, events, 128, 100) : -1;
+        if (ev->epfd < 0) break;
+        int nfds = epoll_wait(ev->epfd, events, 128, 100);
         for (int i = 0; i < nfds; i++) {
             uint32_t tag = events[i].data.u32;
             uint32_t evf = events[i].events;
@@ -3362,11 +3406,11 @@ LLIR_FN void llir_sock_serve_run_ev_ex(int listen_sock, LlirServeWorker worker, 
                 llir_ev_process_done(ev);
             } else if (tag < LLIR_EV_MAX_CONNS) {
                 int cid = (int)tag;
-                if (evf & (EPOLLERR | EPOLLHUP)) {
-                    llir_ev_close_conn(ev, cid);
-                } else {
+                if ((evf & (EPOLLIN | EPOLLOUT)) != 0) {
                     llir_ev_handle_ready(ev, cid, (evf & EPOLLIN) != 0,
                                          (evf & EPOLLOUT) != 0);
+                } else if (evf & (EPOLLERR | EPOLLHUP)) {
+                    llir_ev_close_conn(ev, cid);
                 }
             }
         }
@@ -4616,7 +4660,10 @@ static void llir_s3_init(void) {
     llir_s3_load_sym(lib, "sqlite3_last_insert_rowid", &g_llir_s3.last_insert_rowid, sizeof(void*));
     llir_s3_load_sym(lib, "sqlite3_errmsg", &g_llir_s3.errmsg, sizeof(void*));
     g_llir_s3.ok = (g_llir_s3.open && g_llir_s3.close && g_llir_s3.prepare_v2 &&
-                    g_llir_s3.step && g_llir_s3.finalize) ? 1 : 0;
+                    g_llir_s3.step && g_llir_s3.finalize && g_llir_s3.column_count &&
+                    g_llir_s3.column_name && g_llir_s3.column_type &&
+                    g_llir_s3.column_int64 && g_llir_s3.column_double &&
+                    g_llir_s3.column_text) ? 1 : 0;
 }
 
 LLIR_ONCE_DEFINE(g_llir_s3_once, llir_s3_init)
@@ -4744,10 +4791,6 @@ static sqlite3* llir_sql_prepare_worker_read_ex(
         *out_cacheable = cache_enabled;
     }
     return llir_sql_worker_read_db;
-}
-
-static sqlite3* llir_sql_prepare_worker_read(const char* path, const char* query, sqlite3_stmt** stmt) {
-    return llir_sql_prepare_worker_read_ex(path, query, stmt, NULL, NULL);
 }
 
 static void llir_sql_release_worker_read_stmt(
@@ -5342,151 +5385,6 @@ LLIR_FN const char* llir_uuid_v4(void) {
     return out;
 }
 
-static int llir_base64_value(unsigned char c) {
-    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
-    if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 26;
-    if (c >= '0' && c <= '9') return (int)(c - '0') + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static int llir_base64_utf8_text_valid(const unsigned char* s, size_t len) {
-    size_t i = 0;
-    while (i < len) {
-        unsigned char c = s[i++];
-        if (c == 0) return 0;
-        if (c <= 0x7Fu) continue;
-        if (c >= 0xC2u && c <= 0xDFu) {
-            if (i >= len || (s[i++] & 0xC0u) != 0x80u) return 0;
-            continue;
-        }
-        if (c >= 0xE0u && c <= 0xEFu) {
-            if (i + 1 >= len) return 0;
-            unsigned char c1 = s[i++], c2 = s[i++];
-            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) return 0;
-            if ((c == 0xE0u && c1 < 0xA0u) || (c == 0xEDu && c1 >= 0xA0u)) return 0;
-            continue;
-        }
-        if (c >= 0xF0u && c <= 0xF4u) {
-            if (i + 2 >= len) return 0;
-            unsigned char c1 = s[i++], c2 = s[i++], c3 = s[i++];
-            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) return 0;
-            if ((c == 0xF0u && c1 < 0x90u) || (c == 0xF4u && c1 >= 0x90u)) return 0;
-            continue;
-        }
-        return 0;
-    }
-    return 1;
-}
-
-LLIR_FN const char* llir_base64_encode(const char* text) {
-    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const unsigned char* input = (const unsigned char*)(text ? text : "");
-    size_t len = strlen((const char*)input);
-    if (len > SIZE_MAX - 2u) {
-        llir_set_err("Base64 input too large");
-        return "";
-    }
-    size_t groups = (len + 2u) / 3u;
-    if (groups > (SIZE_MAX - 1u) / 4u) {
-        llir_set_err("Base64 input too large");
-        return "";
-    }
-    size_t out_len = groups * 4u;
-    char* out = (char*)llir_scratch_alloc(out_len + 1u);
-    if (!out) {
-        llir_set_err("Base64 allocation failed");
-        return "";
-    }
-    size_t ri = 0, wi = 0;
-    while (ri < len) {
-        size_t remain = len - ri;
-        uint32_t a = input[ri++];
-        uint32_t b = remain > 1u ? input[ri++] : 0u;
-        uint32_t c = remain > 2u ? input[ri++] : 0u;
-        out[wi++] = alphabet[(a >> 2) & 0x3Fu];
-        out[wi++] = alphabet[((a & 0x03u) << 4) | ((b >> 4) & 0x0Fu)];
-        out[wi++] = remain > 1u ? alphabet[((b & 0x0Fu) << 2) | ((c >> 6) & 0x03u)] : '=';
-        out[wi++] = remain > 2u ? alphabet[c & 0x3Fu] : '=';
-    }
-    out[wi] = '\0';
-    llir_set_err(NULL);
-    return out;
-}
-
-LLIR_FN const char* llir_base64_decode(const char* encoded) {
-    const unsigned char* input = (const unsigned char*)(encoded ? encoded : "");
-    size_t len = strlen((const char*)input);
-    if ((len & 3u) != 0u) {
-        llir_set_err("Invalid Base64 text");
-        return "";
-    }
-    size_t groups = len / 4u;
-    if (groups > SIZE_MAX / 3u) {
-        llir_set_err("Base64 input too large");
-        return "";
-    }
-    size_t padding = 0;
-    if (len > 0 && input[len - 1u] == '=') {
-        padding = 1;
-        if (len > 1u && input[len - 2u] == '=') padding = 2;
-    }
-    size_t decoded_len = groups * 3u - padding;
-    if (decoded_len == SIZE_MAX) {
-        llir_set_err("Base64 input too large");
-        return "";
-    }
-
-    for (size_t i = 0; i < len; i += 4u) {
-        int a = llir_base64_value(input[i]);
-        int b = llir_base64_value(input[i + 1u]);
-        int last = i + 4u == len;
-        if (a < 0 || b < 0) goto invalid_base64;
-        if (input[i + 2u] == '=') {
-            if (!last || input[i + 3u] != '=' || (b & 0x0F) != 0) goto invalid_base64;
-        } else {
-            int c = llir_base64_value(input[i + 2u]);
-            if (c < 0) goto invalid_base64;
-            if (input[i + 3u] == '=') {
-                if (!last || (c & 0x03) != 0) goto invalid_base64;
-            } else if (llir_base64_value(input[i + 3u]) < 0) {
-                goto invalid_base64;
-            }
-        }
-    }
-
-    unsigned char* out = (unsigned char*)llir_scratch_alloc(decoded_len + 1u);
-    if (!out) {
-        llir_set_err("Base64 allocation failed");
-        return "";
-    }
-    size_t wi = 0;
-    for (size_t i = 0; i < len; i += 4u) {
-        unsigned int a = (unsigned int)llir_base64_value(input[i]);
-        unsigned int b = (unsigned int)llir_base64_value(input[i + 1u]);
-        int c_val = input[i + 2u] == '=' ? 0 : llir_base64_value(input[i + 2u]);
-        int d_val = input[i + 3u] == '=' ? 0 : llir_base64_value(input[i + 3u]);
-        unsigned int c = (unsigned int)c_val;
-        unsigned int d = (unsigned int)d_val;
-        out[wi++] = (unsigned char)((a << 2) | (b >> 4));
-        if (wi < decoded_len) out[wi++] = (unsigned char)((b << 4) | (c >> 2));
-        if (wi < decoded_len) out[wi++] = (unsigned char)((c << 6) | d);
-    }
-    out[decoded_len] = 0;
-    if (!llir_base64_utf8_text_valid(out, decoded_len)) {
-        memset(out, 0, decoded_len + 1u);
-        llir_set_err("Base64 payload is not NUL-free UTF-8 text");
-        return "";
-    }
-    llir_set_err(NULL);
-    return (const char*)out;
-
-invalid_base64:
-    llir_set_err("Invalid Base64 text");
-    return "";
-}
-
 LLIR_FN void llir_sha1_raw(const unsigned char* data, size_t len, unsigned char out[20]) {
     uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
     size_t padded_len = ((len + 9u + 63u) / 64u) * 64u;
@@ -5526,22 +5424,6 @@ LLIR_FN void llir_sha1_raw(const unsigned char* data, size_t len, unsigned char 
         out[i * 4 + 2] = (unsigned char)((hs[i] >> 8) & 0xFFu);
         out[i * 4 + 3] = (unsigned char)(hs[i] & 0xFFu);
     }
-}
-
-LLIR_FN void llir_b64_encode(const unsigned char* in, size_t len, char* out, size_t cap) {
-    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t wi = 0;
-    for (size_t i = 0; i < len && wi + 5 <= cap; i += 3) {
-        uint32_t b0 = in[i];
-        uint32_t b1 = (i + 1 < len) ? in[i + 1] : 0;
-        uint32_t b2 = (i + 2 < len) ? in[i + 2] : 0;
-        uint32_t tri = (b0 << 16) | (b1 << 8) | b2;
-        out[wi++] = tbl[(tri >> 18) & 0x3Fu];
-        out[wi++] = tbl[(tri >> 12) & 0x3Fu];
-        out[wi++] = (i + 1 < len) ? tbl[(tri >> 6) & 0x3Fu] : '=';
-        out[wi++] = (i + 2 < len) ? tbl[tri & 0x3Fu] : '=';
-    }
-    if (wi < cap) out[wi] = '\0';
 }
 
 LLIR_FN int llir_ws_io_write(LlirWsConn* c, const unsigned char* buf, size_t len) {
@@ -6007,31 +5889,55 @@ LLIR_FN const char* llir_ws_recv(int handle) {
         }
         unsigned char mask[4] = {0};
         if (masked && llir_ws_io_read_exact(&c, mask, 4) != 0) { llir_ws_mark_eof(handle, c.rng); break; }
-        if (plen > 16ULL * 1024ULL * 1024ULL) {
-            llir_set_err("WebSocket frame too large");
+        int is_control = (op & 0x08u) != 0;
+        if (is_control && (((hdr[0] & 0x80u) == 0) || plen > 125u)) {
+            llir_set_err("WebSocket control frame exceeds 125 bytes");
+            close_after = 1;
             break;
         }
-        char* buf = (char*)llir_scratch_alloc((size_t)plen + 1);
-        if (!buf) break;
-        if (plen > 0 && llir_ws_io_read_exact(&c, (unsigned char*)buf, (size_t)plen) != 0) { llir_ws_mark_eof(handle, c.rng); break; }
-        if (masked) {
-            for (size_t i = 0; i < (size_t)plen; i++) buf[i] = (char)((unsigned char)buf[i] ^ mask[i & 3u]);
-        }
-        buf[plen] = '\0';
-        if (op == 0x09u) { /* PING -> reply PONG */
-            if (llir_ws_send_frame(&c, 0x0Au, (const unsigned char*)buf, (size_t)plen) != 0) {
-                close_after = 1;
+        if (op == 0x09u || op == 0x08u) {
+            char control_buf[126];
+            if (plen > 0 &&
+                llir_ws_io_read_exact(&c, (unsigned char*)control_buf, (size_t)plen) != 0) {
+                llir_ws_mark_eof(handle, c.rng);
                 break;
             }
-            continue;
-        }
-        if (op == 0x08u) { /* CLOSE */
+            if (masked) {
+                for (size_t i = 0; i < (size_t)plen; i++) {
+                    control_buf[i] = (char)((unsigned char)control_buf[i] ^ mask[i & 3u]);
+                }
+            }
+            if (op == 0x09u) {
+                if (llir_ws_send_frame(&c, 0x0Au, (const unsigned char*)control_buf,
+                                       (size_t)plen) != 0) {
+                    close_after = 1;
+                    break;
+                }
+                continue;
+            }
+
             llir_ws_mark_eof(handle, c.rng);
             llir_ws_io_unlock(c.io_lock);
             llir_ws_close(handle);
             llir_ws_release(handle, c.rng);
             return "";
         }
+        if (plen > 16ULL * 1024ULL * 1024ULL) {
+            llir_set_err("WebSocket frame too large");
+            break;
+        }
+        char* buf = (char*)llir_scratch_alloc((size_t)plen + 1);
+        if (!buf) break;
+        if (plen > 0 && llir_ws_io_read_exact(&c, (unsigned char*)buf, (size_t)plen) != 0) {
+            llir_ws_mark_eof(handle, c.rng);
+            break;
+        }
+        if (masked) {
+            for (size_t i = 0; i < (size_t)plen; i++) {
+                buf[i] = (char)((unsigned char)buf[i] ^ mask[i & 3u]);
+            }
+        }
+        buf[plen] = '\0';
         result = buf;
         break;
     }

@@ -1,6 +1,8 @@
 #ifndef LLIR_RUNTIME_FWD_H
 #define LLIR_RUNTIME_FWD_H
 
+#include <stdlib.h>
+
 typedef __SIZE_TYPE__ size_t;
 typedef __INT64_TYPE__ int64_t;
 typedef __UINT64_TYPE__ uint64_t;
@@ -14,6 +16,7 @@ typedef struct LlirVec LlirVec;
 typedef struct LlirMap LlirMap;
 typedef struct LlirDynVec LlirDynVec;
 typedef struct LlirDynMap LlirDynMap;
+typedef struct LlirShared LlirShared;
 
 typedef struct LlirHttpRequest {
     const char* method;
@@ -29,7 +32,14 @@ typedef enum LlirValTag {
     LLIR_VAL_FLT = 2,
     LLIR_VAL_STR = 3,
     LLIR_VAL_VEC = 4,
-    LLIR_VAL_MAP = 5
+    LLIR_VAL_MAP = 5,
+    LLIR_VAL_SHARED = 6,
+    LLIR_VAL_WEAK = 7,
+    LLIR_VAL_CHAN = 8,
+    LLIR_VAL_MUTEX = 9,
+    LLIR_VAL_FFI_LIB = 10,
+    LLIR_VAL_FFI_FN = 11,
+    LLIR_VAL_SDL_WIN = 12
 } LlirValTag;
 
 typedef struct LlirVal {
@@ -39,6 +49,7 @@ typedef struct LlirVal {
     char* s;
     LlirDynVec* v;
     LlirDynMap* m;
+    LlirShared* sh;
 } LlirVal;
 
 typedef struct LlirSqlBind {
@@ -141,6 +152,43 @@ extern int llir_result_is_valid(LlirVal result);
 extern int llir_result_is_ok(LlirVal result);
 extern LlirVal llir_result_value(LlirVal result);
 extern const char* llir_result_error(LlirVal result);
+extern LlirVal llir_result_unwrap_or(LlirVal result, LlirVal fallback);
+extern LlirVal llir_result_leave_loop_arena(LlirVal result);
+extern LlirVal llir_shared_new(LlirVal value);
+extern LlirVal llir_shared_clone(LlirVal handle);
+extern LlirVal llir_shared_weak(LlirVal handle);
+extern LlirVal llir_shared_upgrade(LlirVal weak_handle);
+extern LlirVal llir_shared_get(LlirVal handle);
+extern int llir_shared_drop(LlirVal handle);
+extern LlirVal llir_mutex_new(void);
+extern int llir_mutex_lock(LlirVal handle);
+extern int llir_mutex_unlock(LlirVal handle);
+extern int llir_mutex_drop(LlirVal handle);
+extern LlirVal llir_chan_new(int cap);
+extern LlirVal llir_chan_send(LlirVal handle, LlirVal value);
+extern LlirVal llir_chan_recv(LlirVal handle);
+extern int llir_chan_close(LlirVal handle);
+extern int llir_chan_drop(LlirVal handle);
+extern LlirVal llir_ffi_open(const char* path);
+extern LlirVal llir_ffi_sym(LlirVal lib, const char* name);
+extern LlirVal llir_ffi_call0(LlirVal fn_handle);
+extern LlirVal llir_ffi_call1(LlirVal fn_handle, LlirVal a1);
+extern LlirVal llir_ffi_call2(LlirVal fn_handle, LlirVal a1, LlirVal a2);
+extern int llir_ffi_close(LlirVal lib);
+extern LlirVal llir_sdl_open(const char* title, int width, int height);
+extern int llir_sdl_poll_quit(LlirVal handle);
+extern int llir_sdl_clear(LlirVal handle, int r, int g, int b);
+extern int llir_sdl_rect(LlirVal handle, int x, int y, int w, int h, int r, int g, int b);
+extern int llir_sdl_present(LlirVal handle);
+extern int llir_sdl_close(LlirVal handle);
+extern int llir_sdl_text(LlirVal handle, const char* text, int x, int y, int r, int g, int b);
+extern int llir_sdl_set_vsync(LlirVal handle, int mode);
+extern int llir_sdl_mouse_x(LlirVal handle);
+extern int llir_sdl_mouse_y(LlirVal handle);
+extern int llir_sdl_wheel(LlirVal handle);
+extern const char* llir_sdl_edit(LlirVal handle, const char* value, int limit);
+extern int llir_sdl_mouse_down(LlirVal handle);
+extern int llir_sdl_key_down(LlirVal handle, int scancode);
 extern LlirDynMap* llir_struct_new(uint32_t type_id, size_t field_count, const LlirVal* values, const int* field_tags);
 extern LlirVal llir_struct_get(const LlirDynMap* record, uint32_t type_id, size_t field_idx);
 extern int llir_struct_set(LlirDynMap* record, uint32_t type_id, size_t field_idx, LlirVal value);
@@ -157,6 +205,7 @@ extern int llir_add(int a, int b);
 extern int llir_sub(int a, int b);
 extern int llir_mul(int a, int b);
 extern int llir_div(int a, int b);
+extern double llir_fdiv(double a, double b);
 extern int llir_mod(int a, int b);
 
 extern LlirArr* llir_arr_new(int size);
@@ -198,6 +247,7 @@ extern int llir_tls_get_sock(void);
 extern const char* llir_req_method_safe(LlirHttpRequest* r);
 extern const char* llir_req_path_safe(LlirHttpRequest* r);
 extern const char* llir_req_body_safe(LlirHttpRequest* r);
+extern int llir_hex_val(char c);
 extern const char* llir_req_query(LlirHttpRequest* r, const char* key);
 extern const char* llir_req_header(LlirHttpRequest* r, const char* name);
 extern const char* llir_tls_get_req_id(void);
@@ -291,5 +341,7 @@ extern int llir_ui_checked(int idx);
 extern void llir_thread_spawn(void (*fn)(void));
 extern void llir_wait_threads(void);
 extern void llir_exit_cleanup(int last_sock, int client_sock);
+
+static inline size_t llir_clamp_idx(int i) { return i >= 0 ? (size_t)i : 0; }
 
 #endif /* LLIR_RUNTIME_FWD_H */

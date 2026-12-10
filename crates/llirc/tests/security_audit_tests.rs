@@ -5806,3 +5806,45 @@ static int llir_test_tls_write_retry_directions(void) {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn test_v10_iocp_max_body_exact_boundary_split_send() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let (port, mut child, exe_path) = spawn_test_server(
+        r#"(Serve "127.0.0.1" PORT (Route "POST" "/up" (Resp 200 "text/plain" (Str (Len (ReqBody))))))"#,
+        "v10_iocp_boundary",
+        &[("LLIR_MAX_BODY", "8192"), ("LLIR_WIN_IOCP", "1")],
+    );
+    let addr = format!("127.0.0.1:{port}");
+    let body = "a".repeat(8192);
+    let hdr = format!(
+        "POST /up HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut full = Vec::with_capacity(hdr.len() + body.len());
+    full.extend_from_slice(hdr.as_bytes());
+    full.extend_from_slice(body.as_bytes());
+
+    // Split right at 4095 bytes so the server must re-arm recv near the 4096-byte buffer boundary.
+    let mut s = TcpStream::connect(&addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    s.write_all(&full[..4095]).unwrap();
+    s.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    s.write_all(&full[4095..]).unwrap();
+    s.flush().unwrap();
+
+    let mut resp = String::new();
+    let _ = s.read_to_string(&mut resp);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(&exe_path);
+
+    assert!(
+        resp.contains("200 OK") && resp.contains("8192"),
+        "split 8192-byte request across 4096 boundary failed: {resp:?}"
+    );
+}

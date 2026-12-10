@@ -1,0 +1,23 @@
+; LLIR Standard Library: Bounded Thread-Safe Channels (std/channel.llir)
+
+(Fn chan_new ((cap Int)) -> Result
+    (If (<= cap 0)
+        (Ret (Fail "channel capacity must be positive")))
+    (ErrClr)
+    (Set ch (ChanNew cap))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok ch)))
+
+(Fn chan_send ((ch Dyn) (val Dyn)) -> Result
+    (Ret (ChanSend ch val)))
+
+(Fn chan_recv ((ch Dyn)) -> Result
+    (Ret (ChanRecv ch)))
+
+(Fn chan_close ((ch Dyn)) -> Int
+    (Ret (ChanClose ch)))
+
+(Fn chan_drop ((ch Dyn)) -> Int
+    (Ret (ChanDrop ch)))

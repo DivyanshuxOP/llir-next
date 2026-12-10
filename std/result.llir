@@ -1,0 +1,9 @@
+; LLIR Standard Library: Result Helpers (std/result.llir)
+
+(Fn res_ok_or ((res Result) fallback)
+    (If (IsOk res) (Ret (ResultValue res)))
+    (Ret fallback))
+
+(Fn res_err_or ((res Result) fallback)
+    (If (Not (IsOk res)) (Ret (ResultError res)))
+    (Ret (Str fallback)))

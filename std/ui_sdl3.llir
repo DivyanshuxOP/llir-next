@@ -1,0 +1,43 @@
+; LLIR Standard Library: SDL3 2D Window, Renderer, Text & Input (std/ui_sdl3.llir)
+
+(Fn sdl_open ((title Str) (width Int) (height Int)) -> Result
+    (Ret (SdlOpen title width height)))
+
+(Fn sdl_poll_quit ((win Dyn)) -> Int
+    (Ret (SdlPollQuit win)))
+
+(Fn sdl_clear ((win Dyn) (r Int) (g Int) (b Int)) -> Int
+    (Ret (SdlClear win r g b)))
+
+(Fn sdl_rect ((win Dyn) (x Int) (y Int) (w Int) (h Int) (r Int) (g Int) (b Int)) -> Int
+    (Ret (SdlRect win x y w h r g b)))
+
+(Fn sdl_text ((win Dyn) (text Str) (x Int) (y Int) (r Int) (g Int) (b Int)) -> Int
+    (Ret (SdlText win text x y r g b)))
+
+(Fn sdl_set_vsync ((win Dyn) (mode Int)) -> Int
+    (Ret (SdlSetVsync win mode)))
+
+(Fn sdl_present ((win Dyn)) -> Int
+    (Ret (SdlPresent win)))
+
+(Fn sdl_mouse_x ((win Dyn)) -> Int
+    (Ret (SdlMouseX win)))
+
+(Fn sdl_mouse_y ((win Dyn)) -> Int
+    (Ret (SdlMouseY win)))
+
+(Fn sdl_mouse_down ((win Dyn)) -> Int
+    (Ret (SdlMouseDown win)))
+
+(Fn sdl_key_down ((win Dyn) (scancode Int)) -> Int
+    (Ret (SdlKeyDown win scancode)))
+
+(Fn sdl_close ((win Dyn)) -> Int
+    (Ret (SdlClose win)))
+
+(Fn sdl_edit ((win Dyn) (value Str) (limit Int)) -> Str
+    (Ret (SdlEdit win value limit)))
+
+(Fn sdl_wheel ((win Dyn)) -> Int
+    (Ret (SdlWheel win)))

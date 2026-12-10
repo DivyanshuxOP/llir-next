@@ -1,7 +1,7 @@
 # LLIR Engineering Handoff for Codex
 
 **Repository:** LLIR source repository
-**Current Branch:** `master` at `9442d40` (v1.0 work in progress; uncommitted changes are present)
+**Snapshot note:** This handoff records v1.0 development as of 2026-12-03. Branch, commit, worktree, and release state may have changed; inspect Git and hosted CI before relying on them.
 **Local Release Tags:**
 - `v0.4.0` (`43a1586`) — single-source `rt/*.c` runtime refactor
 - `v0.5.0` (`18fb915`) — runtime safety hardening (slab request arena, ownership promotion, `--fs-root` + `openat2`, WS TLS lock, thread slot reuse, HTTP client body cap)
@@ -104,9 +104,9 @@ cd ~/llir && bash ./install.sh
 - A temporary completion-queue batch-pop candidate reduced mutex acquisitions but did not produce a repeatable performance gain in paired WSL A/B runs and was reverted. In the 10-second pass, keep-alive medians were 19,344 vs. 19,501 req/s and connection-close medians were identical at 6,058 req/s; 0.9-second p99 spikes moved between variants. See the completion-queue section of the matched benchmark report. Do not treat the earlier 5-second connection-close improvement as a win.
 - A bounded epoll event-mask cache experiment compiled a matched baseline and candidate from the same current v1.0 worktree snapshot, differing only in the cache delta. The strict C11 `-Wall -Wextra -Werror` ASan+UBSan harness passed same-mask skip, changed-mask update, failed-MOD retry, DEL reset, and slot-reuse cases. Three 10-second WSL pairs per mode showed **zero skipped `EPOLL_CTL_MOD` calls** on candidate traffic. Keep-alive median throughput was 23,635 vs. 24,512 req/s (baseline/candidate), while median CPU rose from 0.93 to 1.04 cores; connection-close median throughput was 6,993 vs. 6,828 req/s and CPU rose from 0.36 to 0.38 cores. Ranges overlapped and no same-mask update was observed, so the candidate was reverted. Raw outputs remain in ignored `target_v1_bench/results_epoll_cache_ab`; this is evidence against keeping this optimization for the sampled workload, not a general performance verdict.
 - Web framework research is recorded in [`docs/llir-web-framework-background.md`](llir-web-framework-background.md). The recommendation is to keep transport, routing, limits, and filesystem safety in the core and develop templates/forms/sessions/middleware as an optional LLIR source library; this is future work and is not a v1.0 rollout gate.
-- Current local quality gates are green: Windows and Ubuntu 24.04 WSL workspace suites each pass **149/149** (`--locked --test-threads=4`), `cargo clippy --workspace --locked --all-targets -- -D warnings` passes, and `cargo fmt --all -- --check` passes (2026-12-02). The exact full-suite commands and isolated target directories are recorded above; these are local results, not hosted CI results.
-- IOCP shutdown follow-up (2026-12-03): added `test_v10_iocp_shutdown_cancels_pending_partial_header_receive`, which failed before the fix and passes with a Windows strict C11 ASan+UBSan harness. IOCP drain now cancels and drains outstanding overlapped operations before releasing connection storage. Current full-suite rerun passes Windows **153/153** and Ubuntu 24.04 WSL **152/152**; `cargo fmt --all -- --check`, strict all-target Clippy, and `git diff --check` pass. These are local, uncommitted results.
-- Outstanding release gates remain: first hosted GitHub Actions green run (requires the owner's v1.0 push), explicit operational acceptance of the documented POSIX root/ancestor concurrent-rename limitation, and the owner's decision whether current performance evidence meets the release target. No further performance change has shown a repeatable gain. The owner explicitly declined a soak; do not run one or count it as a pending task.
+- Local quality-gate results recorded on 2026-12-02: Windows and Ubuntu 24.04 WSL workspace suites each passed **149/149** (`--locked --test-threads=4`), strict all-target Clippy passed, and `cargo fmt --all -- --check` passed. These are historical local results, not hosted CI results.
+- IOCP shutdown follow-up (2026-12-03): `test_v10_iocp_shutdown_cancels_pending_partial_header_receive` failed before the fix and passed with a Windows strict C11 ASan+UBSan harness. The post-change local rerun passed Windows **153/153** and Ubuntu 24.04 WSL **152/152**; formatting, strict all-target Clippy, and `git diff --check` passed. These are historical local results.
+- Release-gate status at the 2026-12-03 snapshot: the first hosted GitHub Actions green run was pending; operational acceptance of the documented POSIX root/ancestor concurrent-rename limitation and the performance target decision were also pending. Check current Actions and deployment requirements before treating these as open or closed. No further performance change had shown a repeatable gain. The owner explicitly declined a soak; do not run one or count it as a pending task.
 
 ---
 
@@ -172,7 +172,7 @@ cd ~/llir && bash ./install.sh
    - [ ] POSIX deployments must protect the configured root and its ancestors from hostile concurrent renames; file descriptors cannot prevent an opened directory inode from being moved outside the root
    - [x] Validate graceful Linux `SO_REUSEPORT` overlap and supervisor handoff with 200 successful requests across old-process drain and replacement-only phases
    - [x] Profile the event-server CPU/queue path: bounded 15-second and 30-second WSL profiles captured 339 and 726 samples with zero loss; findings are directional and do not support a throughput claim. Queue-batching and observability-flag caching candidates did not show a repeatable win and were reverted. Long-duration soak testing is excluded per owner instruction
-   - [x] GitHub Actions CI workflow for Windows (`llvm-mingw`) and Linux (`gcc` + ASan/UBSan); first hosted green run is still pending
+   - [x] GitHub Actions CI workflow for Windows (`llvm-mingw`) and Linux (`gcc` + ASan/UBSan); the first hosted green run was pending at the 2026-12-03 snapshot (check current Actions status)
 
 ---
 

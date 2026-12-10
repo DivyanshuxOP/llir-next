@@ -2,9 +2,11 @@
 
 ![LLIR logo](assets/llir-logo.svg)
 
-LLIR is a programming language and native compiler for writing compact command-line tools and system services. Programs use a prefix-style, parenthesized syntax. The compiler performs parsing, type analysis, and C code generation; a platform C compiler turns the generated C11 into a native executable.
+LLIR’s long-term goal is one fast, compact, agent-friendly language for scripts, APIs and networking, websites, rendering, and desktop and Android apps. Its syntax should be concise to write and predictable for coding agents, with a coherent set of language modules across targets. The performance aim is Rust-class performance on measured workloads, not an unsupported universal speed claim.
 
-The Rust workspace version is `1.0.0`. Windows and Linux are the primary tested targets. See the [v1.0.0 release notes](docs/releases/v1.0.0-release-notes.md) for release scope and limitations.
+Today LLIR is an early native compiler and C runtime. It uses a prefix-style parenthesized syntax, emits C11, and builds native executables. It supports command-line programs and HTTP services plus filesystem, SQLite, networking, JSON, hashing, and other runtime operations. Windows and Linux are its primary tested targets. A complete web framework, rendering system, Electron/Tauri-style app platform, Android toolchain, and Rust-wide performance evidence are future work. See the [v1.0.0 release notes](docs/releases/v1.0.0-release-notes.md) for current release scope.
+
+Read the [architecture map](docs/ARCHITECTURE.md) for module ownership and build flows, the [LLIR vision](docs/LLIR_VISION.md) for product direction, the [product roadmap](docs/LLIR_PRODUCT_ROADMAP.md) for timeline and release gates, and the [technical guide](docs/LLIR_TECHNICAL_GUIDE.md) for current language/compiler/runtime behavior, parser token limits, memory and CPU model, pipelining, and measured evidence. The [performance, memory, and ecosystem roadmap](docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md) lists engineering priorities and measurement gates.
 
 ## What LLIR provides
 

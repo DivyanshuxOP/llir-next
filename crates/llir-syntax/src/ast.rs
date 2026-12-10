@@ -154,6 +154,51 @@ pub enum Opcode {
     ResultValue,
     ResultError,
     Try,
+    UnwrapOr,
+
+    // Hybrid RC & deterministic cleanup (M2.2)
+    Shared,
+    Share,
+    Weak,
+    Upgrade,
+    SharedGet,
+    Drop,
+
+    // Sync, Channels & Structured Tasks (M3.2)
+    MutexNew,
+    MutexLock,
+    MutexUnlock,
+    MutexDrop,
+    ChanNew,
+    ChanSend,
+    ChanRecv,
+    ChanClose,
+    ChanDrop,
+    WaitTasks,
+
+    // Native FFI (M3.3)
+    FFIOpen,
+    FFISym,
+    FFICall0,
+    FFICall1,
+    FFICall2,
+    FFIClose,
+
+    // M4.1 SDL3 2D Graphics Prototype
+    SdlOpen,
+    SdlPollQuit,
+    SdlClear,
+    SdlRect,
+    SdlPresent,
+    SdlClose,
+    SdlText,
+    SdlSetVsync,
+    SdlMouseX,
+    SdlMouseY,
+    SdlMouseDown,
+    SdlWheel,
+    SdlEdit,
+    SdlKeyDown,
 
     // Typed records
     Struct,

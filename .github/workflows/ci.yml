@@ -20,6 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check formatting and clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Install native test dependencies
         run: sudo apt-get update && sudo apt-get install -y gcc libsqlite3-dev libcurl4 libssl-dev libncursesw6 openssl python3
       # Cap concurrency for socket-heavy native integration tests.
@@ -59,15 +63,39 @@ jobs:
           "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Check clang availability
         run: clang --version
+      - name: Check formatting and clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       # Use the same cap as Linux; uncapped runs can leave several server tests hanging.
       - name: Run workspace tests and native sanitizer harnesses
         run: cargo test --workspace --locked -- --test-threads=4
       - name: Build release binary
         run: powershell -ExecutionPolicy Bypass -File .\install.ps1
 
+  validate-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Match release tag, package version, and notes
+        shell: bash
+        run: |
+          package_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/llirc/Cargo.toml | head -n 1)"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [[ -z "$package_version" || "$tag_version" != "$package_version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match llirc package version $package_version" >&2
+            exit 1
+          fi
+          notes="docs/releases/${GITHUB_REF_NAME}-release-notes.md"
+          if [[ ! -f "$notes" ]]; then
+            echo "Missing release notes: $notes" >&2
+            exit 1
+          fi
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-ubuntu, test-windows]
+    needs: [test-ubuntu, test-windows, validate-release]
     strategy:
       matrix:
         include:
@@ -89,9 +117,18 @@ jobs:
         run: |
           cargo build --release --locked --bin llirc
           mkdir -p dist/docs/releases && cp target/release/llirc README.md ABOUT.md LICENSE install.sh dist/
-          cp docs/releases/v1.0.0-release-notes.md dist/docs/releases/
+          cp "docs/releases/${GITHUB_REF_NAME}-release-notes.md" dist/docs/releases/
           ./target/release/llirc --version
           tar -czf ${{ matrix.artifact }}.tar.gz -C dist .
+          sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+          archive_test="$(mktemp -d)"
+          tar -xzf "${{ matrix.artifact }}.tar.gz" -C "$archive_test"
+          LLIR_INSTALL_DIR="$archive_test/bin" bash "$archive_test/install.sh"
+          "$archive_test/bin/llirc" --version
+          printf '(P "release archive smoke")\n' > "$archive_test/smoke.llir"
+          "$archive_test/bin/llirc" "$archive_test/smoke.llir" -o "$archive_test/smoke"
+          "$archive_test/smoke"
+          rm -rf "$archive_test"
       - name: Install llvm-mingw (UCRT x86_64)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -122,13 +159,29 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           New-Item -ItemType Directory -Force -Path dist\docs\releases | Out-Null
           Copy-Item target\release\llirc.exe, README.md, ABOUT.md, LICENSE, install.ps1 dist\
-          Copy-Item docs\releases\v1.0.0-release-notes.md dist\docs\releases\
+          Copy-Item "docs\releases\$($env:GITHUB_REF_NAME)-release-notes.md" dist\docs\releases\
           target\release\llirc.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist\* -DestinationPath ${{ matrix.artifact }}.zip
+          $archiveName = "${{ matrix.artifact }}.zip"
+          Compress-Archive -Path dist\* -DestinationPath $archiveName
+          $hash = (Get-FileHash -LiteralPath $archiveName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $archiveName" | Set-Content "$archiveName.sha256" -NoNewline
+          $archiveTest = Join-Path $env:RUNNER_TEMP "llir-release-archive-test"
+          $installTest = Join-Path $env:RUNNER_TEMP "llir-release-install-test"
+          Expand-Archive -LiteralPath $archiveName -DestinationPath $archiveTest -Force
+          $env:LLIR_INSTALL_DIR = $installTest
+          & (Join-Path $archiveTest "install.ps1")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installTest "llirc.exe") --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '(P "release archive smoke")' | Set-Content (Join-Path $archiveTest "smoke.llir")
+          & (Join-Path $installTest "llirc.exe") (Join-Path $archiveTest "smoke.llir") -o (Join-Path $archiveTest "smoke.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $archiveTest "smoke.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
           files: |
             ${{ matrix.artifact }}.*
-          body_path: docs/releases/v1.0.0-release-notes.md
+          body_path: docs/releases/${{ github.ref_name }}-release-notes.md

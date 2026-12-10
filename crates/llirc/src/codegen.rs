@@ -3,238 +3,33 @@ use llir_syntax::lexer::Span;
 use llir_syntax::parser::SpanNode;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::time::Instant;
 
-const RUNTIME_FWD_H: &str = include_str!("runtime_fwd.h");
-const RT_PRELUDE_H: &str = include_str!("rt/rt_prelude.h");
-const RT_CORE_C: &str = include_str!("rt/rt_core.c");
-const RT_NET_SQL_C: &str = include_str!("rt/rt_net_sql.c");
-const RT_GPU_C: &str = include_str!("rt/rt_gpu.c");
-const RT_REGEX_CSV_C: &str = include_str!("rt/rt_regex_csv.c");
-const RT_UI_C: &str = include_str!("rt/rt_ui.c");
 const MAX_CODEGEN_DEPTH: usize = 128;
 const MAX_STATIC_ARR_SIZE: i32 = 10_000_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static HAS_LLD: OnceLock<bool> = OnceLock::new();
-static HAS_GOLD: OnceLock<bool> = OnceLock::new();
-static ARCHIVER_CMD: OnceLock<Option<String>> = OnceLock::new();
-static HAS_TCC: OnceLock<bool> = OnceLock::new();
+mod c_syntax;
+mod caps;
+mod lower_ext;
+mod native;
+mod route_trie;
+mod runtime_cache;
+mod runtime_sources;
+mod signatures;
+mod toolchain;
+mod typecheck;
 
-fn find_in_path(names: &[&str]) -> Option<String> {
-    if let Some(paths) = std::env::var_os("PATH") {
-        let dirs: Vec<PathBuf> = std::env::split_paths(&paths).collect();
-        for &name in names {
-            for dir in &dirs {
-                let p = dir.join(name);
-                if p.is_file() {
-                    return Some(p.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    None
-}
+use c_syntax::{
+    c_fn_name, c_own_name, c_var_name, escape_c_string, format_c_f64, format_c_i32, validate_ident,
+    validate_kv_literal,
+};
+pub use caps::{Capabilities, OptLevel};
 
-fn find_archiver() -> Option<&'static str> {
-    ARCHIVER_CMD
-        .get_or_init(|| {
-            if cfg!(windows) {
-                find_in_path(&["llvm-ar.exe", "ar.exe"])
-            } else {
-                find_in_path(&["ar", "llvm-ar"])
-            }
-        })
-        .as_deref()
-}
-
-fn has_tcc() -> bool {
-    *HAS_TCC.get_or_init(|| {
-        if cfg!(windows) {
-            find_in_path(&["tcc.exe"]).is_some()
-        } else {
-            find_in_path(&["tcc"]).is_some()
-        }
-    })
-}
-
-fn has_fast_linker_lld() -> bool {
-    *HAS_LLD.get_or_init(|| {
-        if !cfg!(windows) {
-            return false;
-        }
-        if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                if dir.join("ld.lld.exe").is_file() || dir.join("ld.lld").is_file() {
-                    return true;
-                }
-            }
-        }
-        false
-    })
-}
-
-fn has_fast_linker_gold() -> bool {
-    *HAS_GOLD.get_or_init(|| {
-        if cfg!(windows) {
-            return false;
-        }
-        Path::new("/usr/bin/ld.gold").exists()
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptLevel {
-    FastCompile,
-    Release,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Capabilities {
-    pub net: bool,
-    pub sqlite: bool,
-    pub gpu: bool,
-    pub sh: bool,
-    pub fs: bool,
-    pub fs_root: Option<String>,
-}
-
-impl Default for Capabilities {
-    fn default() -> Self {
-        Self::all()
-    }
-}
-
-impl Capabilities {
-    pub fn all() -> Self {
-        Self {
-            net: true,
-            sqlite: true,
-            gpu: true,
-            sh: true,
-            fs: true,
-            fs_root: None,
-        }
-    }
-
-    pub fn none() -> Self {
-        Self {
-            net: false,
-            sqlite: false,
-            gpu: false,
-            sh: false,
-            fs: false,
-            fs_root: None,
-        }
-    }
-
-    pub fn parse(spec: &str) -> Result<Self, String> {
-        let trimmed = spec.trim();
-        if trimmed.eq_ignore_ascii_case("all") {
-            return Ok(Self::all());
-        }
-        if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
-            return Ok(Self::none());
-        }
-        let mut caps = Self::none();
-        for part in trimmed.split(',') {
-            let p = part.trim().to_ascii_lowercase();
-            if p.is_empty() {
-                continue;
-            }
-            match p.as_str() {
-                "net" => caps.net = true,
-                "sqlite" => caps.sqlite = true,
-                "gpu" => caps.gpu = true,
-                "sh" => caps.sh = true,
-                "fs" => caps.fs = true,
-                "all" => caps = Self::all(),
-                "none" => {}
-                _ => {
-                    return Err(format!(
-                        "Unknown capability '{}' (expected net, sqlite, gpu, sh, fs, all, none)",
-                        part.trim()
-                    ))
-                }
-            }
-        }
-        Ok(caps)
-    }
-}
-
-fn fnv1a_64_update(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(1099511628211);
-    }
-    h
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    fnv1a_64_update(14695981039346656037, bytes)
-}
-
-#[cfg(test)]
-mod cache_hash_tests {
-    use super::{fnv1a_64, fnv1a_64_update};
-
-    #[test]
-    fn incremental_runtime_cache_hashes_match_legacy_keys() {
-        let headers = ["runtime-forward-header", "standalone-prelude"];
-        let modules = ["core-runtime-bytes", "network-runtime-bytes", ""];
-
-        let legacy_header_key = format!("{}{}", headers[0], headers[1]);
-        let legacy_header_hash = fnv1a_64(legacy_header_key.as_bytes());
-        let mut incremental_header_hash = fnv1a_64(headers[0].as_bytes());
-        incremental_header_hash = fnv1a_64_update(incremental_header_hash, headers[1].as_bytes());
-        assert_eq!(incremental_header_hash, legacy_header_hash);
-
-        for compiler in ["cc", "clang.exe"] {
-            for platform in [false, true] {
-                let inc_hash_hex = format!("{:016x}", legacy_header_hash);
-                let prefix = format!("{}:{}:{:016x}", compiler, platform, legacy_header_hash);
-                let mut legacy_archive_key = prefix.clone();
-                let mut incremental_archive_hash = fnv1a_64(prefix.as_bytes());
-
-                for module in modules {
-                    let legacy_module_key = format!(
-                        "{}:{}:{:016x}:{}",
-                        compiler, platform, legacy_header_hash, module
-                    );
-                    let legacy_module_hash = fnv1a_64(legacy_module_key.as_bytes());
-
-                    let platform_key: &[u8] = if platform { b"true" } else { b"false" };
-                    let mut incremental_module_hash = fnv1a_64(compiler.as_bytes());
-                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
-                    incremental_module_hash =
-                        fnv1a_64_update(incremental_module_hash, platform_key);
-                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
-                    incremental_module_hash =
-                        fnv1a_64_update(incremental_module_hash, inc_hash_hex.as_bytes());
-                    incremental_module_hash = fnv1a_64_update(incremental_module_hash, b":");
-                    incremental_module_hash =
-                        fnv1a_64_update(incremental_module_hash, module.as_bytes());
-                    assert_eq!(incremental_module_hash, legacy_module_hash);
-
-                    let module_hash_hex = format!("{:016x}", legacy_module_hash);
-                    legacy_archive_key.push_str(&format!(":{}", module_hash_hex));
-                    incremental_archive_hash = fnv1a_64_update(incremental_archive_hash, b":");
-                    incremental_archive_hash =
-                        fnv1a_64_update(incremental_archive_hash, module_hash_hex.as_bytes());
-                }
-                assert_eq!(
-                    incremental_archive_hash,
-                    fnv1a_64(legacy_archive_key.as_bytes())
-                );
-            }
-        }
-    }
-}
+use runtime_sources::{RT_PRELUDE_H, RUNTIME_FWD_H, RUNTIME_MODULES};
 
 #[derive(Debug)]
 pub enum CodegenError {
@@ -355,69 +150,6 @@ struct ServeWorkerItem {
     body: Vec<Expr>,
 }
 
-struct RouteEntry<'a> {
-    idx: usize,
-    method: String,
-    pattern: String,
-    has_params: bool,
-    body: &'a [Expr],
-}
-
-struct RouteTrieEmitCtx<'out, 'route> {
-    out: &'out mut String,
-    routes: &'out [RouteEntry<'route>],
-}
-
-struct RouteTrieNode {
-    min_idx: usize,
-    wildcard_routes: Vec<usize>,
-    terminal_routes: Vec<usize>,
-    exact_children: std::collections::BTreeMap<String, RouteTrieNode>,
-    param_child: Option<Box<RouteTrieNode>>,
-}
-
-impl Default for RouteTrieNode {
-    fn default() -> Self {
-        Self {
-            min_idx: usize::MAX,
-            wildcard_routes: Vec::new(),
-            terminal_routes: Vec::new(),
-            exact_children: std::collections::BTreeMap::new(),
-            param_child: None,
-        }
-    }
-}
-
-impl RouteTrieNode {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn insert(&mut self, segs: &[&str], route_idx: usize) {
-        if route_idx < self.min_idx {
-            self.min_idx = route_idx;
-        }
-        if segs.is_empty() {
-            self.terminal_routes.push(route_idx);
-            return;
-        }
-        let seg = segs[0];
-        if seg.starts_with('*') {
-            self.wildcard_routes.push(route_idx);
-            return;
-        }
-        if seg.len() >= 3 && seg.starts_with('{') && seg.ends_with('}') {
-            let pc = self
-                .param_child
-                .get_or_insert_with(|| Box::new(RouteTrieNode::new()));
-            pc.insert(&segs[1..], route_idx);
-        } else {
-            let ec = self.exact_children.entry(seg.to_string()).or_default();
-            ec.insert(&segs[1..], route_idx);
-        }
-    }
-}
-
 struct LoweringCtx<'a> {
     fn_sigs: &'a HashMap<String, FnSig>,
     structs: &'a HashMap<String, StructInfo>,
@@ -443,416 +175,8 @@ struct LoweringCtx<'a> {
     serve_fast_ids: &'a HashSet<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FastPathKind {
-    None,
-    AllInline,
-    Selective,
-}
-
-fn fast_path_op_allowed(op: &Opcode) -> bool {
-    matches!(
-        op,
-        Opcode::ReqMethod
-            | Opcode::ReqPath
-            | Opcode::ReqBody
-            | Opcode::Resp
-            | Opcode::Route
-            | Opcode::Param
-            | Opcode::ReqQuery
-            | Opcode::ReqHeader
-            | Opcode::ReqId
-            | Opcode::HttpHeader
-            | Opcode::ArgCount
-            | Opcode::ArgGet
-            | Opcode::JGet
-            | Opcode::JPath
-            | Opcode::JDec
-            | Opcode::JEnc
-            | Opcode::Cat
-            | Opcode::Len
-            | Opcode::EqS
-            | Opcode::EqSCT
-            | Opcode::Has
-            | Opcode::Str
-            | Opcode::IntCast
-            | Opcode::FltCast
-            | Opcode::Round
-            | Opcode::SubStr
-            | Opcode::Idx
-            | Opcode::Split
-            | Opcode::Words
-            | Opcode::Join
-            | Opcode::Starts
-            | Opcode::Ends
-            | Opcode::Trim
-            | Opcode::Lower
-            | Opcode::Upper
-            | Opcode::Rep
-            | Opcode::UrlEnc
-            | Opcode::VecNew
-            | Opcode::VecLit
-            | Opcode::Push
-            | Opcode::VGet
-            | Opcode::VSet
-            | Opcode::VLen
-            | Opcode::MapNew
-            | Opcode::MapLit
-            | Opcode::MSet
-            | Opcode::MGet
-            | Opcode::MDel
-            | Opcode::MHas
-            | Opcode::MKeys
-            | Opcode::B64Enc
-            | Opcode::B64Dec
-            | Opcode::SHA256
-            | Opcode::HMAC
-            | Opcode::RxMatch
-            | Opcode::RxFind
-            | Opcode::RxRep
-            | Opcode::CSVDec
-            | Opcode::CSVEnc
-            | Opcode::If
-            | Opcode::Do
-            | Opcode::Ret
-            | Opcode::Ok
-            | Opcode::Fail
-            | Opcode::Result
-            | Opcode::IsOk
-            | Opcode::ResultValue
-            | Opcode::ResultError
-            | Opcode::Try
-            | Opcode::New
-            | Opcode::Field
-            | Opcode::FieldSet
-            | Opcode::Call
-            | Opcode::Arr
-            | Opcode::Put
-            | Opcode::Get
-            | Opcode::Env
-            | Opcode::Epoch
-            | Opcode::TParse
-            | Opcode::TFmt
-            | Opcode::UUID
-            | Opcode::Err
-            | Opcode::ErrClr
-            | Opcode::Set
-            | Opcode::Add
-            | Opcode::Sub
-            | Opcode::Mul
-            | Opcode::Div
-            | Opcode::Mod
-            | Opcode::Eq
-            | Opcode::Neq
-            | Opcode::Lt
-            | Opcode::Gt
-            | Opcode::Lte
-            | Opcode::Gte
-            | Opcode::And
-            | Opcode::Or
-            | Opcode::Not
-            | Opcode::ConstI32(_)
-            | Opcode::ConstF64(_)
-            | Opcode::ConstStr(_)
-    )
-}
-
-fn expr_is_fast_path_safe(
-    expr: &Expr,
-    fn_bodies: &HashMap<String, &[Expr]>,
-    visiting: &mut HashSet<String>,
-) -> bool {
-    match expr {
-        Expr::Ident(_) => true,
-        Expr::Atom(op) => fast_path_op_allowed(op),
-        Expr::List(list) => {
-            let Some(first) = list.first() else {
-                return true;
-            };
-            let Expr::Atom(op) = first else {
-                return false;
-            };
-            if !fast_path_op_allowed(op) {
-                return false;
-            }
-            if *op == Opcode::Call {
-                let Some(Expr::Ident(fname)) = list.get(1) else {
-                    return false;
-                };
-                if !visiting.contains(fname) {
-                    let Some(fbody) = fn_bodies.get(fname) else {
-                        return false;
-                    };
-                    visiting.insert(fname.clone());
-                    let ok = fbody
-                        .iter()
-                        .all(|s| expr_is_fast_path_safe(s, fn_bodies, visiting));
-                    visiting.remove(fname);
-                    if !ok {
-                        return false;
-                    }
-                }
-            }
-            list.iter()
-                .all(|item| expr_is_fast_path_safe(item, fn_bodies, visiting))
-        }
-    }
-}
-
-fn stmts_are_fast_path_safe(stmts: &[Expr], fn_bodies: &HashMap<String, &[Expr]>) -> bool {
-    let mut visiting = HashSet::new();
-    stmts
-        .iter()
-        .all(|s| expr_is_fast_path_safe(s, fn_bodies, &mut visiting))
-}
-
-fn classify_serve_fast_path(body: &[Expr], fn_bodies: &HashMap<String, &[Expr]>) -> FastPathKind {
-    let mut any_fast_route = false;
-    let mut any_blocking_route = false;
-    for item in body {
-        if let Expr::List(list) = item {
-            if list.len() >= 4 && list[0] == Expr::Atom(Opcode::Route) {
-                if stmts_are_fast_path_safe(&list[3..], fn_bodies) {
-                    any_fast_route = true;
-                } else {
-                    any_blocking_route = true;
-                }
-                continue;
-            }
-        }
-        if !stmts_are_fast_path_safe(std::slice::from_ref(item), fn_bodies) {
-            return FastPathKind::None;
-        }
-    }
-    if !any_blocking_route {
-        FastPathKind::AllInline
-    } else if any_fast_route {
-        FastPathKind::Selective
-    } else {
-        FastPathKind::None
-    }
-}
-
-fn collect_idents_outside_node(expr: &Expr, skip_ptr: *const Expr, out: &mut HashSet<String>) {
-    if std::ptr::eq(expr, skip_ptr) {
-        return;
-    }
-    match expr {
-        Expr::Ident(s) => {
-            out.insert(s.clone());
-        }
-        Expr::List(list) => {
-            if matches!(list.first(), Some(Expr::Atom(Opcode::Fn))) {
-                return;
-            }
-            for item in list {
-                collect_idents_outside_node(item, skip_ptr, out);
-            }
-        }
-        Expr::Atom(_) => {}
-    }
-}
-
-fn collect_loop_mutations(expr: &Expr, out: &mut HashSet<String>) {
-    let Expr::List(list) = expr else {
-        return;
-    };
-    let Some(first) = list.first() else {
-        return;
-    };
-    match first {
-        Expr::Atom(Opcode::Set) if list.len() >= 2 => {
-            if let Expr::Ident(name) = &list[1] {
-                out.insert(name.clone());
-            }
-        }
-        Expr::Atom(
-            Opcode::Push | Opcode::VSet | Opcode::MSet | Opcode::FieldSet | Opcode::MDel,
-        ) if list.len() >= 2 => {
-            if let Expr::Ident(name) = &list[1] {
-                out.insert(name.clone());
-            }
-        }
-        Expr::Atom(Opcode::For) if list.len() >= 2 => {
-            if let Expr::Ident(name) = &list[1] {
-                out.insert(name.clone());
-            }
-        }
-        _ => {}
-    }
-    for item in list {
-        collect_loop_mutations(item, out);
-    }
-}
-
-fn expr_safe_for_loop_arena(
-    expr: &Expr,
-    assigned: &HashSet<String>,
-    mutated: &HashSet<String>,
-    ctx: &LoweringCtx,
-) -> bool {
-    match expr {
-        Expr::Ident(s) => {
-            if matches!(ctx.scope.get(s), Some(ValType::Int | ValType::Flt)) {
-                return true;
-            }
-            !mutated.contains(s) || assigned.contains(s)
-        }
-        Expr::Atom(_) => true,
-        Expr::List(list) => {
-            let Some(first) = list.first() else {
-                return true;
-            };
-            match first {
-                Expr::Atom(Opcode::Thread | Opcode::Serve | Opcode::ServeTLS | Opcode::Try) => {
-                    return false;
-                }
-                Expr::Atom(Opcode::Call) if !ctx.structs.is_empty() => {
-                    return false;
-                }
-                Expr::Atom(
-                    Opcode::Push | Opcode::VSet | Opcode::MSet | Opcode::FieldSet | Opcode::MDel,
-                ) => {
-                    if let Some(Expr::Ident(name)) = list.get(1) {
-                        if !assigned.contains(name) {
-                            return false;
-                        }
-                    } else {
-                        return false;
-                    }
-                }
-                Expr::Atom(Opcode::Set) => {
-                    return false;
-                }
-                _ => {}
-            }
-            list.iter()
-                .all(|item| expr_safe_for_loop_arena(item, assigned, mutated, ctx))
-        }
-    }
-}
-
-fn stmt_safe_for_loop_arena(
-    stmt: &Expr,
-    assigned: &mut HashSet<String>,
-    mutated: &HashSet<String>,
-    ctx: &LoweringCtx,
-    top_level: bool,
-) -> bool {
-    let Expr::List(list) = stmt else {
-        return expr_safe_for_loop_arena(stmt, assigned, mutated, ctx);
-    };
-    let Some(first) = list.first() else {
-        return true;
-    };
-    if top_level {
-        if let Expr::Atom(Opcode::Set) = first {
-            if list.len() == 3 {
-                if let Expr::Ident(name) = &list[1] {
-                    if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx) {
-                        return false;
-                    }
-                    assigned.insert(name.clone());
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-    match first {
-        Expr::Atom(Opcode::If) if list.len() >= 3 => {
-            if !expr_safe_for_loop_arena(&list[1], assigned, mutated, ctx) {
-                return false;
-            }
-            let mut then_assigned = assigned.clone();
-            if !stmt_safe_for_loop_arena(&list[2], &mut then_assigned, mutated, ctx, false) {
-                return false;
-            }
-            if list.len() == 4 {
-                let mut else_assigned = assigned.clone();
-                if !stmt_safe_for_loop_arena(&list[3], &mut else_assigned, mutated, ctx, false) {
-                    return false;
-                }
-            }
-            true
-        }
-        Expr::Atom(Opcode::Set) => {
-            if list.len() == 3 {
-                if let Expr::Ident(name) = &list[1] {
-                    if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx) {
-                        return false;
-                    }
-                    return matches!(ctx.scope.get(name), Some(ValType::Int | ValType::Flt))
-                        || assigned.contains(name);
-                }
-            }
-            false
-        }
-        Expr::Atom(Opcode::While) if list.len() >= 3 => {
-            if !expr_safe_for_loop_arena(&list[1], assigned, mutated, ctx) {
-                return false;
-            }
-            list[2..]
-                .iter()
-                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
-        }
-        Expr::Atom(Opcode::For) if list.len() >= 5 => {
-            if !expr_safe_for_loop_arena(&list[2], assigned, mutated, ctx)
-                || !expr_safe_for_loop_arena(&list[3], assigned, mutated, ctx)
-            {
-                return false;
-            }
-            list[4..]
-                .iter()
-                .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false))
-        }
-        Expr::Atom(Opcode::Loop) if list.len() >= 2 => list[1..]
-            .iter()
-            .all(|s| stmt_safe_for_loop_arena(s, assigned, mutated, ctx, false)),
-        _ => expr_safe_for_loop_arena(stmt, assigned, mutated, ctx),
-    }
-}
-
-fn loop_can_use_arena(
-    loop_expr: &Expr,
-    cond: Option<&Expr>,
-    body: &[Expr],
-    ctx: &LoweringCtx,
-) -> bool {
-    if !ctx.allow_scratch_reset || !ctx.in_main || ctx.loop_arena_active || ctx.loop_depth > 0 {
-        return false;
-    }
-    let Some(enclosing) = ctx.enclosing_body else {
-        return false;
-    };
-    let mut outside_vars = HashSet::new();
-    let skip_ptr = loop_expr as *const Expr;
-    for stmt in enclosing {
-        collect_idents_outside_node(stmt, skip_ptr, &mut outside_vars);
-    }
-    let mut mutated = HashSet::new();
-    for stmt in body {
-        collect_loop_mutations(stmt, &mut mutated);
-    }
-    for name in &mutated {
-        if ctx.promoted_globals.contains(name) || ctx.promoted_struct_globals.contains(name) {
-            return false;
-        }
-        if !matches!(ctx.scope.get(name), Some(ValType::Int | ValType::Flt))
-            && outside_vars.contains(name)
-        {
-            return false;
-        }
-    }
-    let mut assigned = HashSet::new();
-    if let Some(c) = cond {
-        if !expr_safe_for_loop_arena(c, &assigned, &mutated, ctx) {
-            return false;
-        }
-    }
-    body.iter()
-        .all(|stmt| stmt_safe_for_loop_arena(stmt, &mut assigned, &mutated, ctx, true))
-}
+mod analysis;
+use analysis::*;
 
 struct TempFileGuard {
     path: PathBuf,
@@ -891,215 +215,6 @@ fn create_unique_temp_file(ext: &str) -> Result<(PathBuf, TempFileGuard), Codege
     Err(CodegenError::CompileError(
         "Failed to allocate unique temporary file".to_string(),
     ))
-}
-
-fn is_c_reserved(name: &str) -> bool {
-    matches!(
-        name,
-        "auto"
-            | "break"
-            | "case"
-            | "char"
-            | "const"
-            | "continue"
-            | "default"
-            | "do"
-            | "double"
-            | "else"
-            | "enum"
-            | "extern"
-            | "float"
-            | "for"
-            | "goto"
-            | "if"
-            | "inline"
-            | "int"
-            | "long"
-            | "register"
-            | "restrict"
-            | "return"
-            | "short"
-            | "signed"
-            | "sizeof"
-            | "static"
-            | "struct"
-            | "switch"
-            | "typedef"
-            | "union"
-            | "unsigned"
-            | "void"
-            | "volatile"
-            | "while"
-            | "_Alignas"
-            | "_Alignof"
-            | "_Atomic"
-            | "_Bool"
-            | "_Complex"
-            | "_Generic"
-            | "_Imaginary"
-            | "_Noreturn"
-            | "_Static_assert"
-            | "_Thread_local"
-            | "main"
-            | "system"
-            | "abort"
-            | "exit"
-            | "printf"
-            | "snprintf"
-            | "fopen"
-            | "fclose"
-            | "fread"
-            | "fwrite"
-            | "fputs"
-            | "socket"
-            | "bind"
-            | "listen"
-            | "accept"
-            | "send"
-            | "recv"
-            | "close"
-            | "closesocket"
-            | "shutdown"
-            | "NULL"
-            | "EOF"
-            | "stdin"
-            | "stdout"
-            | "stderr"
-    )
-}
-
-fn validate_ident(name: &str) -> Result<(), CodegenError> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(CodegenError::CompileError(format!(
-            "Invalid identifier length: '{}'",
-            name
-        )));
-    }
-    if name.starts_with('_') || name.starts_with("llir_") {
-        return Err(CodegenError::CompileError(format!(
-            "Reserved identifier prefix: '{}'",
-            name
-        )));
-    }
-    if is_c_reserved(name) {
-        return Err(CodegenError::CompileError(format!(
-            "Reserved keyword cannot be used as identifier: '{}'",
-            name
-        )));
-    }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap();
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return Err(CodegenError::CompileError(format!(
-            "Invalid identifier start character: '{}'",
-            name
-        )));
-    }
-    for c in chars {
-        if !(c.is_ascii_alphanumeric() || c == '_') {
-            return Err(CodegenError::CompileError(format!(
-                "Invalid character '{}' in identifier '{}'",
-                c, name
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn c_var_name(name: &str) -> String {
-    format!("llir_v_{}", name)
-}
-
-fn c_own_name(name: &str) -> String {
-    format!("llir_own_{}", name)
-}
-
-fn c_fn_name(name: &str) -> String {
-    format!("llir_fn_{}", name)
-}
-
-fn escape_c_string(s: &str) -> Result<String, CodegenError> {
-    if s.contains('\0') {
-        return Err(CodegenError::CompileError(
-            "Embedded NUL byte in string literal is not allowed".to_string(),
-        ));
-    }
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let mut utf8 = [0u8; 4];
-                for byte in c.encode_utf8(&mut utf8).as_bytes() {
-                    out.push_str(&format!("\\{:03o}", byte));
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    Ok(out)
-}
-
-#[cfg(test)]
-mod c_string_escape_tests {
-    use super::escape_c_string;
-
-    #[test]
-    fn control_escapes_do_not_consume_following_hex_digits() {
-        assert_eq!(escape_c_string("\u{1}A").unwrap(), "\"\\001A\"");
-    }
-
-    #[test]
-    fn unicode_control_escapes_preserve_utf8_bytes() {
-        assert_eq!(escape_c_string("\u{85}").unwrap(), "\"\\302\\205\"");
-    }
-}
-
-fn validate_kv_literal(key: &str) -> Result<(), CodegenError> {
-    if key.is_empty() || key.len() > 128 {
-        return Err(CodegenError::CompileError(format!(
-            "KV key length must be 1..=128 bytes: '{}'",
-            key
-        )));
-    }
-    if !key
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(CodegenError::CompileError(format!(
-            "KV key contains disallowed characters (only [A-Za-z0-9_-] allowed): '{}'",
-            key
-        )));
-    }
-    Ok(())
-}
-
-fn format_c_i32(n: i32) -> String {
-    if n == i32::MIN {
-        "(-2147483647 - 1)".to_string()
-    } else {
-        n.to_string()
-    }
-}
-
-fn format_c_f64(f: f64) -> Result<String, CodegenError> {
-    if !f.is_finite() {
-        return Err(CodegenError::CompileError(
-            "Non-finite floating-point literal is not allowed".to_string(),
-        ));
-    }
-    let s = format!("{:?}", f);
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        Ok(s)
-    } else {
-        Ok(format!("{}.0", s))
-    }
 }
 
 fn merge_val_types(a: Option<ValType>, b: ValType) -> ValType {
@@ -1170,6 +285,32 @@ fn expr_to_int_cond(e: &LoweredExpr) -> Result<String, CodegenError> {
 
 pub struct Compiler;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompileTimings {
+    pub codegen_ns: u128,
+    pub analysis_ns: u128,
+    pub codegen_setup_ns: u128,
+    pub type_inference_ns: u128,
+    pub symbol_analysis_ns: u128,
+    pub lower_emit_ns: u128,
+    pub runtime_cache_ns: u128,
+    pub runtime_cache_hit: Option<bool>,
+    pub native_compile_link_ns: u128,
+    pub native_compiler: Option<&'static str>,
+    pub native_linker: Option<&'static str>,
+    pub generated_c_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmitPhaseTimings {
+    pub analysis_ns: u128,
+    pub codegen_setup_ns: u128,
+    pub type_inference_ns: u128,
+    pub symbol_analysis_ns: u128,
+    pub lower_emit_ns: u128,
+    pub generated_c_bytes: usize,
+}
+
 impl Compiler {
     pub fn emit_native_c(program: &Program) -> Result<String, CodegenError> {
         Self::emit_c_internal_with_caps(program, true, None, Capabilities::all())
@@ -1190,6 +331,14 @@ impl Compiler {
         Self::emit_c_internal_with_caps(program, true, spans, caps)
     }
 
+    pub fn emit_native_c_with_caps_timed(
+        program: &Program,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+    ) -> Result<(String, EmitPhaseTimings), CodegenError> {
+        Self::emit_c_internal_with_caps_timed(program, true, spans, caps)
+    }
+
     pub fn emit_thin_c(program: &Program) -> Result<String, CodegenError> {
         Self::emit_c_internal_with_caps(program, false, None, Capabilities::all())
     }
@@ -1207,6 +356,14 @@ impl Compiler {
         caps: Capabilities,
     ) -> Result<String, CodegenError> {
         Self::emit_c_internal_with_caps(program, false, spans, caps)
+    }
+
+    pub fn emit_thin_c_with_caps_timed(
+        program: &Program,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+    ) -> Result<(String, EmitPhaseTimings), CodegenError> {
+        Self::emit_c_internal_with_caps_timed(program, false, spans, caps)
     }
 
     fn opcode_required_cap(op: &Opcode) -> Option<&'static str> {
@@ -1258,6 +415,26 @@ impl Compiler {
             | Opcode::Mkdir
             | Opcode::DirList
             | Opcode::Import => Some("fs"),
+            Opcode::FFIOpen
+            | Opcode::FFISym
+            | Opcode::FFICall0
+            | Opcode::FFICall1
+            | Opcode::FFICall2
+            | Opcode::FFIClose
+            | Opcode::SdlOpen
+            | Opcode::SdlPollQuit
+            | Opcode::SdlClear
+            | Opcode::SdlRect
+            | Opcode::SdlPresent
+            | Opcode::SdlClose
+            | Opcode::SdlText
+            | Opcode::SdlSetVsync
+            | Opcode::SdlMouseX
+            | Opcode::SdlMouseY
+            | Opcode::SdlMouseDown
+            | Opcode::SdlWheel
+            | Opcode::SdlEdit
+            | Opcode::SdlKeyDown => Some("ffi"),
             _ => None,
         }
     }
@@ -1281,6 +458,7 @@ impl Compiler {
                         "gpu" => caps.gpu,
                         "sh" => caps.sh,
                         "fs" => caps.fs,
+                        "ffi" => caps.ffi,
                         _ => true,
                     };
                     if !allowed {
@@ -1349,721 +527,43 @@ impl Compiler {
         false
     }
 
-    fn parse_fn_header<'a>(
-        list: &'a [Expr],
-        structs: &HashMap<String, StructInfo>,
-    ) -> Result<FnHeader<'a>, CodegenError> {
-        if list.len() < 4 {
-            return Err(CodegenError::CompileError(
-                "Malformed Fn: expected (Fn name (params...) body...)".to_string(),
-            ));
-        }
-        let fn_name = match &list[1] {
-            Expr::Ident(s) => {
-                validate_ident(s)?;
-                s.clone()
-            }
-            _ => {
-                return Err(CodegenError::CompileError(
-                    "Fn name must be a valid identifier".to_string(),
-                ))
-            }
-        };
-        let mut params = Vec::new();
-        let mut seen = HashSet::new();
-        match &list[2] {
-            Expr::List(plist) => {
-                for p in plist {
-                    match p {
-                        Expr::Ident(pname) => {
-                            validate_ident(pname)?;
-                            if !seen.insert(pname.clone()) {
-                                return Err(CodegenError::CompileError(format!(
-                                    "Duplicate parameter '{}' in Fn '{}'",
-                                    pname, fn_name
-                                )));
-                            }
-                            params.push((pname.clone(), None));
-                        }
-                        Expr::List(pair) if pair.len() == 2 => {
-                            let pname = match &pair[0] {
-                                Expr::Ident(s) => {
-                                    validate_ident(s)?;
-                                    s.clone()
-                                }
-                                _ => {
-                                    return Err(CodegenError::CompileError(format!(
-                                        "Invalid typed parameter in Fn '{}'",
-                                        fn_name
-                                    )))
-                                }
-                            };
-                            if !seen.insert(pname.clone()) {
-                                return Err(CodegenError::CompileError(format!(
-                                    "Duplicate parameter '{}' in Fn '{}'",
-                                    pname, fn_name
-                                )));
-                            }
-                            let pty =
-                                Self::parse_type_hint(&pair[1], structs).ok_or_else(|| {
-                                    CodegenError::CompileError(format!(
-                                        "Unknown parameter type annotation in Fn '{}'",
-                                        fn_name
-                                    ))
-                                })?;
-                            params.push((pname, Some(pty)));
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(format!(
-                                "Fn '{}' parameters must be identifiers",
-                                fn_name
-                            )))
-                        }
-                    }
-                }
-            }
-            _ => {
-                return Err(CodegenError::CompileError(format!(
-                    "Fn '{}' parameter list must be parenthesized",
-                    fn_name
-                )))
-            }
-        }
-        let (ret_type, body_start) = if list.len() >= 5 && list[3] == Expr::Ident("->".to_string())
-        {
-            let ty = Self::parse_type_hint(&list[4], structs).ok_or_else(|| {
-                CodegenError::CompileError("Unknown function return type annotation".to_string())
-            })?;
-            (Some(ty), 5)
-        } else {
-            (None, 3)
-        };
-        Ok(FnHeader {
-            name: fn_name,
-            params,
-            return_type: ret_type,
-            body: &list[body_start..],
-        })
-    }
-
-    fn parse_type_hint(e: &Expr, structs: &HashMap<String, StructInfo>) -> Option<ValType> {
-        match e {
-            Expr::Atom(Opcode::IntCast) => Some(ValType::Int),
-            Expr::Atom(Opcode::FltCast) => Some(ValType::Flt),
-            Expr::Atom(Opcode::Str) => Some(ValType::Str),
-            Expr::Atom(Opcode::VecNew) => Some(ValType::DynVec),
-            Expr::Atom(Opcode::MapNew) => Some(ValType::DynMap),
-            Expr::Atom(Opcode::Result) => Some(ValType::Result),
-            Expr::Ident(s) => match s.as_str() {
-                "Int" | "int" => Some(ValType::Int),
-                "Flt" | "flt" | "Float" => Some(ValType::Flt),
-                "Str" | "str" => Some(ValType::Str),
-                "Vec" | "vec" => Some(ValType::DynVec),
-                "Map" | "map" => Some(ValType::DynMap),
-                "Dyn" | "Val" | "dyn" => Some(ValType::Dyn),
-                "Result" | "result" => Some(ValType::Result),
-                "Void" | "void" => Some(ValType::Void),
-                _ => structs.get(s).map(|info| ValType::Struct(info.id)),
-            },
-            _ => None,
-        }
-    }
-
-    fn collect_struct_declarations(
-        program: &Program,
-    ) -> Result<HashMap<String, StructInfo>, CodegenError> {
-        let mut structs = HashMap::new();
-        for expr in &program.exprs {
-            let Expr::List(list) = expr else { continue };
-            if list.first() != Some(&Expr::Atom(Opcode::Struct)) {
-                continue;
-            }
-            if list.len() != 3 {
-                return Err(CodegenError::CompileError(
-                    "Struct expects (Struct Name ((field Type) ...))".to_string(),
-                ));
-            }
-            let name = match &list[1] {
-                Expr::Ident(name) => {
-                    validate_ident(name)?;
-                    name.clone()
-                }
-                _ => {
-                    return Err(CodegenError::CompileError(
-                        "Struct name must be an identifier".to_string(),
-                    ))
-                }
-            };
-            if structs.contains_key(&name) {
-                return Err(CodegenError::CompileError(format!(
-                    "Duplicate Struct declaration '{}'",
-                    name
-                )));
-            }
-            let fields = match &list[2] {
-                Expr::List(items) if !items.is_empty() => items,
-                _ => {
-                    return Err(CodegenError::CompileError(format!(
-                        "Struct '{}' requires at least one field",
-                        name
-                    )))
-                }
-            };
-            if fields.len() > 256 {
-                return Err(CodegenError::CompileError(format!(
-                    "Struct '{}' cannot exceed 256 fields",
-                    name
-                )));
-            }
-            let mut parsed = Vec::with_capacity(fields.len());
-            let mut seen = HashSet::new();
-            for field in fields {
-                let Expr::List(pair) = field else {
-                    return Err(CodegenError::CompileError(format!(
-                        "Malformed field in Struct '{}'",
-                        name
-                    )));
-                };
-                if pair.len() != 2 {
-                    return Err(CodegenError::CompileError(format!(
-                        "Malformed field in Struct '{}'",
-                        name
-                    )));
-                }
-                let fname = match &pair[0] {
-                    Expr::Ident(fname) => {
-                        validate_ident(fname)?;
-                        fname.clone()
-                    }
-                    _ => {
-                        return Err(CodegenError::CompileError(format!(
-                            "Invalid field name in Struct '{}'",
-                            name
-                        )))
-                    }
-                };
-                if !seen.insert(fname.clone()) {
-                    return Err(CodegenError::CompileError(format!(
-                        "Duplicate field '{}' in Struct '{}'",
-                        fname, name
-                    )));
-                }
-                let fty = Self::parse_type_hint(&pair[1], &structs)
-                    .filter(|ty| matches!(ty, ValType::Int | ValType::Flt | ValType::Str))
-                    .ok_or_else(|| {
-                        CodegenError::CompileError(format!(
-                            "Struct '{}' fields must be Int, Flt, or Str",
-                            name
-                        ))
-                    })?;
-                parsed.push(StructField {
-                    name: fname,
-                    ty: fty,
-                });
-            }
-            let id = u32::try_from(structs.len() + 1).map_err(|_| {
-                CodegenError::CompileError("Too many Struct declarations".to_string())
-            })?;
-            structs.insert(
-                name.clone(),
-                StructInfo {
-                    id,
-                    name,
-                    fields: parsed,
-                },
-            );
-        }
-        Ok(structs)
-    }
-
-    fn hint_param_from_expr(
-        expr: &Expr,
-        expected: ValType,
-        param_names: &HashSet<String>,
-        hints: &mut HashMap<String, ValType>,
-    ) {
-        if let Expr::Ident(name) = expr {
-            if param_names.contains(name) {
-                let merged = merge_val_types(hints.get(name).copied(), expected);
-                hints.insert(name.clone(), merged);
-            }
-        }
-    }
-
-    fn scan_fn_body_param_hints(
-        expr: &Expr,
-        param_names: &HashSet<String>,
-        fn_sigs: &HashMap<String, FnSig>,
-        hints: &mut HashMap<String, ValType>,
-        depth: usize,
-    ) {
-        if depth > MAX_CODEGEN_DEPTH {
-            return;
-        }
-        if let Expr::List(list) = expr {
-            if list.is_empty() {
-                return;
-            }
-            match &list[0] {
-                Expr::Atom(Opcode::Cat) => {
-                    for arg in &list[1..] {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(
-                    Opcode::Len
-                    | Opcode::Trim
-                    | Opcode::Lower
-                    | Opcode::Upper
-                    | Opcode::UrlEnc
-                    | Opcode::FileRead
-                    | Opcode::KVGet
-                    | Opcode::JDec
-                    | Opcode::Split
-                    | Opcode::Words,
-                ) => {
-                    for arg in &list[1..] {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(
-                    Opcode::EqS
-                    | Opcode::EqSCT
-                    | Opcode::Has
-                    | Opcode::Starts
-                    | Opcode::Ends
-                    | Opcode::Idx
-                    | Opcode::FileWrite
-                    | Opcode::KVSet
-                    | Opcode::MsgBox
-                    | Opcode::JGet
-                    | Opcode::JPath,
-                ) => {
-                    for (arg_i, arg) in list[1..].iter().enumerate() {
-                        if matches!(list[0], Expr::Atom(Opcode::JGet | Opcode::JPath)) && arg_i == 0
-                        {
-                            continue;
-                        }
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::SubStr) => {
-                    if list.len() >= 2 {
-                        Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
-                    }
-                    for arg in list.iter().skip(2) {
-                        Self::hint_param_from_expr(arg, ValType::Int, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::Rep) => {
-                    for arg in list.iter().skip(1).take(3) {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::MGet | Opcode::MDel | Opcode::MHas) if list.len() >= 3 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Map, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                }
-                Expr::Atom(Opcode::MSet) if list.len() >= 4 => {
-                    Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                }
-                Expr::Atom(Opcode::MKeys) if list.len() >= 2 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Map, param_names, hints);
-                }
-                Expr::Atom(Opcode::Push | Opcode::VLen | Opcode::Join) if list.len() >= 2 => {
-                    Self::hint_param_from_expr(&list[1], ValType::DynVec, param_names, hints);
-                }
-                Expr::Atom(Opcode::VGet | Opcode::VSet) if list.len() >= 3 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Vec, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
-                }
-                Expr::Atom(Opcode::Resp) => {
-                    if list.len() == 5 {
-                        Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                        Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
-                        Self::hint_param_from_expr(&list[3], ValType::Str, param_names, hints);
-                        Self::hint_param_from_expr(&list[4], ValType::Str, param_names, hints);
-                    } else if list.len() == 4 {
-                        Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                        Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                        Self::hint_param_from_expr(&list[3], ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::Http) => {
-                    for arg in list.iter().skip(1).take(3) {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::SQL | Opcode::SQLExec) => {
-                    if list.len() >= 3 {
-                        Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
-                        Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::Bind) if list.len() >= 4 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                    Self::hint_param_from_expr(&list[3], ValType::Int, param_names, hints);
-                }
-                Expr::Atom(Opcode::Listen | Opcode::Close | Opcode::ReadReq | Opcode::Sleep)
-                    if list.len() >= 2 =>
-                {
-                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                }
-                Expr::Atom(
-                    Opcode::SHA256
-                    | Opcode::B64Enc
-                    | Opcode::B64Dec
-                    | Opcode::WSConnect
-                    | Opcode::FileExists
-                    | Opcode::Mkdir
-                    | Opcode::DirList
-                    | Opcode::CSVDec,
-                ) => {
-                    if list.len() >= 2 {
-                        Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::RxMatch | Opcode::RxFind | Opcode::RxRep) => {
-                    for arg in list.iter().skip(1).take(3) {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::CSVEnc) if list.len() >= 2 => {
-                    Self::hint_param_from_expr(&list[1], ValType::DynVec, param_names, hints);
-                }
-                Expr::Atom(Opcode::HMAC | Opcode::FileAppend) => {
-                    if list.len() >= 3 {
-                        Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
-                        Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(
-                    Opcode::WSSend
-                    | Opcode::WSRecv
-                    | Opcode::WSPoll
-                    | Opcode::WSEof
-                    | Opcode::WSClose,
-                ) if list.len() >= 2 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                    if matches!(list[0], Expr::Atom(Opcode::WSSend)) && list.len() >= 3 {
-                        Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                    }
-                    if matches!(list[0], Expr::Atom(Opcode::WSPoll)) && list.len() >= 3 {
-                        Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::Round) if list.len() >= 2 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Flt, param_names, hints);
-                    if list.len() >= 3 {
-                        Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::TFmt) if list.len() >= 3 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
-                }
-                Expr::Atom(Opcode::TParse) if list.len() >= 2 => {
-                    for arg in &list[1..] {
-                        Self::hint_param_from_expr(arg, ValType::Str, param_names, hints);
-                    }
-                }
-                Expr::Atom(Opcode::Mod) if list.len() == 3 => {
-                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], ValType::Int, param_names, hints);
-                }
-                Expr::Atom(
-                    Opcode::Add
-                    | Opcode::Sub
-                    | Opcode::Mul
-                    | Opcode::Div
-                    | Opcode::Eq
-                    | Opcode::Neq
-                    | Opcode::Lt
-                    | Opcode::Lte
-                    | Opcode::Gt
-                    | Opcode::Gte,
-                ) if list.len() == 3 => {
-                    let is_flt = matches!(list[1], Expr::Atom(Opcode::ConstF64(_)))
-                        || matches!(list[2], Expr::Atom(Opcode::ConstF64(_)));
-                    let expected = if is_flt { ValType::Flt } else { ValType::Int };
-                    Self::hint_param_from_expr(&list[1], expected, param_names, hints);
-                    Self::hint_param_from_expr(&list[2], expected, param_names, hints);
-                }
-                Expr::Atom(Opcode::Call) if list.len() >= 2 => {
-                    if let Expr::Ident(target) = &list[1] {
-                        if let Some(sig) = fn_sigs.get(target) {
-                            for (arg, (_, pty)) in list[2..].iter().zip(&sig.params) {
-                                Self::hint_param_from_expr(arg, *pty, param_names, hints);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            for item in list {
-                Self::scan_fn_body_param_hints(item, param_names, fn_sigs, hints, depth + 1);
-            }
-        }
-    }
-
-    fn scan_call_site_arg_hints(
-        expr: &Expr,
-        fn_sigs: &HashMap<String, FnSig>,
-        structs: &HashMap<String, StructInfo>,
-        scope: &HashMap<String, ValType>,
-        call_hints: &mut HashMap<(String, usize), ValType>,
-        depth: usize,
-    ) {
-        if depth > MAX_CODEGEN_DEPTH {
-            return;
-        }
-        if let Expr::List(list) = expr {
-            if list.is_empty() {
-                return;
-            }
-            if list[0] == Expr::Atom(Opcode::Fn) {
-                if list.len() >= 4 {
-                    if let Ok(FnHeader { params, body, .. }) = Self::parse_fn_header(list, structs)
-                    {
-                        let mut fscope = HashMap::new();
-                        if let Expr::Ident(fn_name) = &list[1] {
-                            if let Some(sig) = fn_sigs.get(fn_name) {
-                                for (pname, pty) in &sig.params {
-                                    fscope.insert(pname.clone(), *pty);
-                                }
-                            } else {
-                                for (pname, pty_opt) in params {
-                                    if let Some(t) = pty_opt {
-                                        fscope.insert(pname, t);
-                                    }
-                                }
-                            }
-                        }
-                        let mut flocals = HashMap::new();
-                        for b in body {
-                            let _ = Self::collect_locals(
-                                b,
-                                fn_sigs,
-                                structs,
-                                &mut fscope,
-                                &mut flocals,
-                                0,
-                            );
-                        }
-                        for b in body {
-                            Self::scan_call_site_arg_hints(
-                                b,
-                                fn_sigs,
-                                structs,
-                                &fscope,
-                                call_hints,
-                                depth + 1,
-                            );
-                        }
-                    }
-                }
-                return;
-            }
-            if list[0] == Expr::Atom(Opcode::Route) && list.len() >= 4 {
-                let mut rscope = scope.clone();
-                let mut rlocals = HashMap::new();
-                for item in &list[3..] {
-                    let _ =
-                        Self::collect_locals(item, fn_sigs, structs, &mut rscope, &mut rlocals, 0);
-                }
-                for item in &list[3..] {
-                    Self::scan_call_site_arg_hints(
-                        item,
-                        fn_sigs,
-                        structs,
-                        &rscope,
-                        call_hints,
-                        depth + 1,
-                    );
-                }
-                return;
-            }
-            if list[0] == Expr::Atom(Opcode::Call) && list.len() >= 2 {
-                if let Expr::Ident(target) = &list[1] {
-                    for (idx, arg) in list[2..].iter().enumerate() {
-                        if let Ok(ty) =
-                            Self::infer_expr_type(arg, fn_sigs, scope, structs, depth + 1)
-                        {
-                            let merged = merge_val_types(
-                                call_hints.get(&(target.clone(), idx)).copied(),
-                                ty,
-                            );
-                            call_hints.insert((target.clone(), idx), merged);
-                        }
-                    }
-                }
-            }
-            for item in list {
-                Self::scan_call_site_arg_hints(
-                    item,
-                    fn_sigs,
-                    structs,
-                    scope,
-                    call_hints,
-                    depth + 1,
-                );
-            }
-        }
-    }
-
-    fn scan_fn_used_as_value(
-        expr: &Expr,
-        used_as_val: &mut HashSet<String>,
-        in_stmt: bool,
-        depth: usize,
-    ) {
-        if depth > MAX_CODEGEN_DEPTH {
-            return;
-        }
-        if let Expr::List(list) = expr {
-            if list.is_empty() {
-                return;
-            }
-            match &list[0] {
-                Expr::Atom(Opcode::Call) if list.len() >= 2 => {
-                    if !in_stmt {
-                        if let Expr::Ident(fname) = &list[1] {
-                            used_as_val.insert(fname.clone());
-                        }
-                    }
-                    for item in &list[2..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, false, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Fn) if list.len() >= 4 => {
-                    for item in &list[3..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::If) if list.len() >= 3 => {
-                    Self::scan_fn_used_as_value(&list[1], used_as_val, false, depth + 1);
-                    for item in &list[2..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, in_stmt, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::While) if list.len() >= 3 => {
-                    Self::scan_fn_used_as_value(&list[1], used_as_val, false, depth + 1);
-                    for item in &list[2..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::For) if list.len() >= 5 => {
-                    Self::scan_fn_used_as_value(&list[2], used_as_val, false, depth + 1);
-                    Self::scan_fn_used_as_value(&list[3], used_as_val, false, depth + 1);
-                    for item in &list[4..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Loop | Opcode::Do) => {
-                    for item in &list[1..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Route | Opcode::UIButton) => {
-                    for item in &list[1..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Serve | Opcode::Win) => {
-                    for item in &list[1..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Each) if list.len() >= 4 => {
-                    Self::scan_fn_used_as_value(&list[2], used_as_val, false, depth + 1);
-                    for item in &list[3..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Thread) => {
-                    for item in &list[1..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, true, depth + 1);
-                    }
-                }
-                Expr::Atom(Opcode::Set) if list.len() == 3 => {
-                    Self::scan_fn_used_as_value(&list[2], used_as_val, false, depth + 1);
-                }
-                _ => {
-                    let child_in_stmt = false;
-                    for item in &list[1..] {
-                        Self::scan_fn_used_as_value(item, used_as_val, child_in_stmt, depth + 1);
-                    }
-                }
-            }
-        }
-    }
-
-    fn scan_fn_ret_types(
-        expr: &Expr,
-        fn_sigs: &HashMap<String, FnSig>,
-        structs: &HashMap<String, StructInfo>,
-        scope: &HashMap<String, ValType>,
-        ret_acc: &mut Option<ValType>,
-        depth: usize,
-    ) -> Result<(), CodegenError> {
-        if depth > MAX_CODEGEN_DEPTH {
-            return Err(CodegenError::CompileError(
-                "Maximum nesting depth exceeded".to_string(),
-            ));
-        }
-        if let Expr::List(list) = expr {
-            if list.is_empty() {
-                return Ok(());
-            }
-            if list[0] == Expr::Atom(Opcode::Ret) {
-                let rty = if list.len() == 2 {
-                    Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)
-                        .unwrap_or(ValType::Int)
-                } else {
-                    ValType::Void
-                };
-                *ret_acc = Some(merge_val_types(*ret_acc, rty));
-                return Ok(());
-            }
-            if list[0] == Expr::Atom(Opcode::Serve) {
-                return Ok(());
-            }
-            for item in list {
-                Self::scan_fn_ret_types(item, fn_sigs, structs, scope, ret_acc, depth + 1)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_referenced_idents(expr: &Expr, out: &mut HashSet<String>, depth: usize) {
-        if depth > MAX_CODEGEN_DEPTH {
-            return;
-        }
-        match expr {
-            Expr::Ident(s) => {
-                out.insert(s.clone());
-            }
-            Expr::List(list) if !list.is_empty() => {
-                let start = if list[0] == Expr::Atom(Opcode::Call) {
-                    2
-                } else {
-                    1
-                };
-                for item in list.iter().skip(start) {
-                    Self::collect_referenced_idents(item, out, depth + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn emit_c_internal_with_caps(
         program: &Program,
         standalone: bool,
         spans: Option<&[SpanNode]>,
         caps: Capabilities,
     ) -> Result<String, CodegenError> {
+        Self::emit_c_internal_with_metrics(program, standalone, spans, caps, None)
+            .map(|(source, _)| source)
+    }
+
+    fn emit_c_internal_with_caps_timed(
+        program: &Program,
+        standalone: bool,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+    ) -> Result<(String, EmitPhaseTimings), CodegenError> {
+        let mut timings = EmitPhaseTimings::default();
+        let source = Self::emit_c_internal_with_metrics(
+            program,
+            standalone,
+            spans,
+            caps,
+            Some(&mut timings),
+        )?
+        .0;
+        timings.generated_c_bytes = source.len();
+        Ok((source, timings))
+    }
+
+    fn emit_c_internal_with_metrics(
+        program: &Program,
+        standalone: bool,
+        spans: Option<&[SpanNode]>,
+        caps: Capabilities,
+        mut phase_timings: Option<&mut EmitPhaseTimings>,
+    ) -> Result<(String, EmitPhaseTimings), CodegenError> {
+        let analysis_started = phase_timings.as_ref().map(|_| Instant::now());
         Self::validate_capabilities(program, &caps)?;
         let mut out = String::new();
         if !caps.net {
@@ -2091,7 +591,7 @@ impl Compiler {
                 RT_PRELUDE_H.replace("#include \"../runtime_fwd.h\"", RUNTIME_FWD_H);
             out.push_str(&standalone_prelude);
             out.push('\n');
-            for mod_src in [RT_CORE_C, RT_NET_SQL_C, RT_GPU_C, RT_REGEX_CSV_C, RT_UI_C] {
+            for (_, mod_src) in RUNTIME_MODULES {
                 let body = mod_src
                     .strip_prefix("#include \"rt_prelude.h\"\r\n")
                     .or_else(|| mod_src.strip_prefix("#include \"rt_prelude.h\"\n"))
@@ -2110,6 +610,10 @@ impl Compiler {
             .iter()
             .any(|e| Self::has_ui_widgets_expr(e, 0));
 
+        if let (Some(timings), Some(started)) = (phase_timings.as_mut(), analysis_started) {
+            timings.codegen_setup_ns = started.elapsed().as_nanos();
+        }
+        let type_inference_started = phase_timings.as_ref().map(|_| Instant::now());
         // 1. Collect all Fn definitions cleanly & run iterative type inference
         struct RawFn<'a> {
             name: String,
@@ -2294,6 +798,10 @@ impl Compiler {
                     .to_string(),
             ));
         }
+        if let (Some(timings), Some(started)) = (phase_timings.as_mut(), type_inference_started) {
+            timings.type_inference_ns = started.elapsed().as_nanos();
+        }
+        let symbol_analysis_started = phase_timings.as_ref().map(|_| Instant::now());
 
         // 2. Collect global UI state (when UI widgets are present) + Thread workers
         let mut main_scope: HashMap<String, ValType> = HashMap::new();
@@ -2345,7 +853,7 @@ impl Compiler {
         }
 
         let mut promoted_globals: HashSet<String> = HashSet::new();
-        if has_ui || has_serve {
+        if has_ui || has_serve || !thread_bodies.is_empty() {
             for k in main_locals.keys() {
                 if k != "last" && k != "client" {
                     promoted_globals.insert(k.clone());
@@ -2383,6 +891,14 @@ impl Compiler {
                 Self::validate_try_struct_shadowing(item, &promoted_struct_globals, 0)?;
             }
         }
+
+        if let (Some(timings), Some(started)) = (phase_timings.as_mut(), analysis_started) {
+            timings.analysis_ns = started.elapsed().as_nanos();
+        }
+        if let (Some(timings), Some(started)) = (phase_timings.as_mut(), symbol_analysis_started) {
+            timings.symbol_analysis_ns = started.elapsed().as_nanos();
+        }
+        let lower_emit_started = phase_timings.as_ref().map(|_| Instant::now());
 
         let mut top_level = String::new();
 
@@ -2643,9 +1159,7 @@ impl Compiler {
         let has_threads = !thread_bodies.is_empty();
         for (idx, body) in thread_bodies.iter().enumerate() {
             let tid = idx + 1;
-            let mut t_scope: HashMap<String, ValType> = HashMap::new();
-            t_scope.insert("last".to_string(), ValType::Int);
-            t_scope.insert("client".to_string(), ValType::Int);
+            let mut t_scope = main_scope.clone();
             let mut t_locals: HashMap<String, ValType> = HashMap::new();
             for _ in 0..2 {
                 for item in body {
@@ -2844,6 +1358,9 @@ impl Compiler {
                         serve_fast_ids.insert(sw.id);
                         let fast_done_lbl = format!("llir_fast_done_{}", sw.id);
                         let mut fast_scope = main_scope.clone();
+                        for (vname, vty) in &srv_locals {
+                            fast_scope.entry(vname.clone()).or_insert(*vty);
+                        }
                         let mut fast_body = String::new();
                         fast_body.push_str("    int llir_v_last = -1;\n");
                         fast_body.push_str("    int llir_v_client = llir_req_sock;\n");
@@ -2997,7 +1514,33 @@ impl Compiler {
 
         out.push_str("    llir_exit_cleanup(llir_v_last, llir_v_client);\n");
         out.push_str("    return llir_ret_code;\n}\n");
-        Ok(out)
+        if let (Some(timings), Some(started)) = (phase_timings.as_mut(), lower_emit_started) {
+            timings.lower_emit_ns = started.elapsed().as_nanos();
+        }
+        Ok((
+            out,
+            phase_timings.map(|timings| *timings).unwrap_or_default(),
+        ))
+    }
+
+    fn default_return_stmt(fn_ret_type: Option<ValType>, pad: &str) -> String {
+        match fn_ret_type {
+            Some(ValType::Void) => format!("{}return;\n", pad),
+            Some(ValType::Flt) => format!("{}return 0.0;\n", pad),
+            Some(ValType::Str) => format!("{}return \"\";\n", pad),
+            Some(ValType::Dyn) | Some(ValType::Result) => {
+                format!("{}return llir_val_nil();\n", pad)
+            }
+            Some(
+                ValType::Arr
+                | ValType::Vec
+                | ValType::DynVec
+                | ValType::Map
+                | ValType::DynMap
+                | ValType::Struct(_),
+            ) => format!("{}return NULL;\n", pad),
+            Some(ValType::Int) | None => format!("{}return 0;\n", pad),
+        }
     }
 
     fn emit_local_decl(name: &str, ty: ValType, indent: usize) -> String {
@@ -3020,11 +1563,11 @@ impl Compiler {
             ValType::DynMap => format!("{}LlirDynMap* {} = NULL;\n", pad, cname),
             ValType::Struct(_) => format!("{}LlirDynMap* {} = NULL;\n", pad, cname),
             ValType::Dyn => format!(
-                "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL, NULL }};\n",
                 pad, cname
             ),
             ValType::Result => format!(
-                "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                "{}LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL, NULL }};\n",
                 pad, cname
             ),
             ValType::Void => String::new(),
@@ -3048,11 +1591,11 @@ impl Compiler {
             ValType::DynMap => format!("static LlirDynMap* {} = NULL;\n", cname),
             ValType::Struct(_) => format!("static LlirDynMap* {} = NULL;\n", cname),
             ValType::Dyn => format!(
-                "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL, NULL }};\n",
                 cname
             ),
             ValType::Result => format!(
-                "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL }};\n",
+                "static LlirVal {} = {{ LLIR_VAL_NIL, 0, 0.0, NULL, NULL, NULL, NULL }};\n",
                 cname
             ),
             ValType::Void => String::new(),
@@ -3352,648 +1895,6 @@ impl Compiler {
         Ok(())
     }
 
-    fn infer_expr_type(
-        expr: &Expr,
-        fn_sigs: &HashMap<String, FnSig>,
-        scope: &HashMap<String, ValType>,
-        structs: &HashMap<String, StructInfo>,
-        depth: usize,
-    ) -> Result<ValType, CodegenError> {
-        if depth > MAX_CODEGEN_DEPTH {
-            return Err(CodegenError::CompileError(
-                "Maximum nesting depth exceeded".to_string(),
-            ));
-        }
-        match expr {
-            Expr::Atom(Opcode::ConstI32(_)) => Ok(ValType::Int),
-            Expr::Atom(Opcode::ConstF64(_)) => Ok(ValType::Flt),
-            Expr::Atom(Opcode::ConstStr(_)) => Ok(ValType::Str),
-            Expr::Ident(name) => {
-                validate_ident(name)?;
-                Ok(scope.get(name).copied().unwrap_or(ValType::Int))
-            }
-            Expr::List(list) => {
-                if list.is_empty() {
-                    return Err(CodegenError::CompileError(
-                        "Empty expression list () is not valid".to_string(),
-                    ));
-                }
-                match &list[0] {
-                    Expr::Atom(
-                        Opcode::Cat
-                        | Opcode::Str
-                        | Opcode::JGet
-                        | Opcode::JEnc
-                        | Opcode::KVGet
-                        | Opcode::FileRead
-                        | Opcode::Http
-                        | Opcode::SQL
-                        | Opcode::ReqMethod
-                        | Opcode::ReqPath
-                        | Opcode::ReqBody
-                        | Opcode::ReqQuery
-                        | Opcode::ReqHeader
-                        | Opcode::ReqId
-                        | Opcode::HttpHeader
-                        | Opcode::ArgGet
-                        | Opcode::Param
-                        | Opcode::SubStr
-                        | Opcode::Trim
-                        | Opcode::Lower
-                        | Opcode::Upper
-                        | Opcode::Rep
-                        | Opcode::UrlEnc
-                        | Opcode::Join
-                        | Opcode::TFmt
-                        | Opcode::UUID
-                        | Opcode::B64Enc
-                        | Opcode::B64Dec
-                        | Opcode::Env
-                        | Opcode::Sh
-                        | Opcode::Err
-                        | Opcode::UIGet
-                        | Opcode::SHA256
-                        | Opcode::HMAC
-                        | Opcode::WSRecv
-                        | Opcode::RxRep
-                        | Opcode::CSVEnc
-                        | Opcode::GPUInfo,
-                    ) => Ok(ValType::Str),
-
-                    Expr::Atom(Opcode::MGet) => {
-                        if list.len() >= 2 {
-                            let mty = Self::infer_expr_type(
-                                &list[1],
-                                fn_sigs,
-                                scope,
-                                structs,
-                                depth + 1,
-                            )?;
-                            match mty {
-                                ValType::DynMap | ValType::Dyn => Ok(ValType::Dyn),
-                                _ => Ok(ValType::Str),
-                            }
-                        } else {
-                            Ok(ValType::Str)
-                        }
-                    }
-
-                    Expr::Atom(Opcode::JDec | Opcode::JPath) => Ok(ValType::Dyn),
-                    Expr::Atom(Opcode::Ok | Opcode::Fail) => Ok(ValType::Result),
-                    Expr::Atom(Opcode::IsOk) => Ok(ValType::Int),
-                    Expr::Atom(Opcode::ResultValue) => Ok(ValType::Dyn),
-                    Expr::Atom(Opcode::ResultError) => Ok(ValType::Str),
-                    Expr::Atom(
-                        Opcode::VecLit
-                        | Opcode::Split
-                        | Opcode::Words
-                        | Opcode::MKeys
-                        | Opcode::DirList
-                        | Opcode::RxFind
-                        | Opcode::CSVDec
-                        | Opcode::GPUAdd
-                        | Opcode::GPUMul
-                        | Opcode::GPUMatMul
-                        | Opcode::GPUKernel,
-                    ) => Ok(ValType::DynVec),
-                    Expr::Atom(Opcode::MapLit) => Ok(ValType::DynMap),
-                    Expr::Atom(Opcode::New) => {
-                        if list.len() < 2 {
-                            return Err(CodegenError::CompileError(
-                                "New requires a Struct name".to_string(),
-                            ));
-                        }
-                        let name = match &list[1] {
-                            Expr::Ident(name) => name,
-                            _ => {
-                                return Err(CodegenError::CompileError(
-                                    "New requires a Struct identifier".to_string(),
-                                ))
-                            }
-                        };
-                        let info = structs.get(name).ok_or_else(|| {
-                            CodegenError::CompileError(format!("Unknown Struct '{}'", name))
-                        })?;
-                        if list.len() != info.fields.len() + 2 {
-                            return Err(CodegenError::CompileError(format!(
-                                "New {} expects {} fields",
-                                name,
-                                info.fields.len()
-                            )));
-                        }
-                        for (arg, field) in list[2..].iter().zip(&info.fields) {
-                            let got =
-                                Self::infer_expr_type(arg, fn_sigs, scope, structs, depth + 1)?;
-                            if got != field.ty && !(field.ty == ValType::Flt && got == ValType::Int)
-                            {
-                                return Err(CodegenError::CompileError(format!(
-                                    "New {} field '{}' expects {:?}, got {:?}",
-                                    name, field.name, field.ty, got
-                                )));
-                            }
-                        }
-                        Ok(ValType::Struct(info.id))
-                    }
-                    Expr::Atom(Opcode::Field) => {
-                        if list.len() != 3 {
-                            return Err(CodegenError::CompileError(
-                                "Field expects (Field record name)".to_string(),
-                            ));
-                        }
-                        let rty =
-                            Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)?;
-                        let (sid, field_name) = match (rty, &list[2]) {
-                            (ValType::Struct(sid), Expr::Ident(name)) => (sid, name),
-                            _ => {
-                                return Err(CodegenError::CompileError(
-                                    "Field requires a typed Struct and field identifier"
-                                        .to_string(),
-                                ))
-                            }
-                        };
-                        structs
-                            .values()
-                            .find(|s| s.id == sid)
-                            .and_then(|s| s.fields.iter().find(|f| f.name == *field_name))
-                            .map(|f| f.ty)
-                            .ok_or_else(|| {
-                                CodegenError::CompileError(format!(
-                                    "Unknown field '{}'",
-                                    field_name
-                                ))
-                            })
-                    }
-
-                    Expr::Atom(Opcode::VGet) => {
-                        if list.len() >= 2 {
-                            let vty = Self::infer_expr_type(
-                                &list[1],
-                                fn_sigs,
-                                scope,
-                                structs,
-                                depth + 1,
-                            )?;
-                            match vty {
-                                ValType::DynVec | ValType::Dyn => Ok(ValType::Dyn),
-                                _ => Ok(ValType::Int),
-                            }
-                        } else {
-                            Ok(ValType::Int)
-                        }
-                    }
-
-                    Expr::Atom(Opcode::FltCast | Opcode::GPUDot) => Ok(ValType::Flt),
-                    Expr::Atom(Opcode::Round) => {
-                        if list.len() == 3 {
-                            Ok(ValType::Flt)
-                        } else {
-                            Ok(ValType::Int)
-                        }
-                    }
-
-                    Expr::Atom(Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div) => {
-                        let t1 = if list.len() > 1 {
-                            Self::infer_expr_type(&list[1], fn_sigs, scope, structs, depth + 1)?
-                        } else {
-                            ValType::Int
-                        };
-                        let t2 = if list.len() > 2 {
-                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?
-                        } else {
-                            ValType::Int
-                        };
-                        if t1 == ValType::Flt || t2 == ValType::Flt {
-                            Ok(ValType::Flt)
-                        } else {
-                            Ok(ValType::Int)
-                        }
-                    }
-
-                    Expr::Atom(Opcode::If) if list.len() == 4 => {
-                        let t1 =
-                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
-                        let t2 =
-                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
-                        Ok(merge_val_types(Some(t1), t2))
-                    }
-
-                    Expr::Atom(Opcode::Call) => {
-                        if list.len() < 2 {
-                            return Err(CodegenError::CompileError(
-                                "Call requires a function name".to_string(),
-                            ));
-                        }
-                        if let Expr::Ident(fname) = &list[1] {
-                            validate_ident(fname)?;
-                            if let Some(sig) = fn_sigs.get(fname) {
-                                Ok(sig.ret_type)
-                            } else {
-                                Err(CodegenError::CompileError(format!(
-                                    "Call to undefined function '{}'",
-                                    fname
-                                )))
-                            }
-                        } else {
-                            Err(CodegenError::CompileError(
-                                "Call target must be a function identifier".to_string(),
-                            ))
-                        }
-                    }
-
-                    Expr::Atom(
-                        Opcode::Mod
-                        | Opcode::Eq
-                        | Opcode::Neq
-                        | Opcode::Lt
-                        | Opcode::Lte
-                        | Opcode::Gt
-                        | Opcode::Gte
-                        | Opcode::And
-                        | Opcode::Or
-                        | Opcode::Not
-                        | Opcode::Get
-                        | Opcode::Len
-                        | Opcode::EqS
-                        | Opcode::EqSCT
-                        | Opcode::Has
-                        | Opcode::Starts
-                        | Opcode::Ends
-                        | Opcode::Idx
-                        | Opcode::VLen
-                        | Opcode::MHas
-                        | Opcode::IntCast
-                        | Opcode::Epoch
-                        | Opcode::FileExists
-                        | Opcode::Mkdir
-                        | Opcode::WSConnect
-                        | Opcode::WSSend
-                        | Opcode::WSPoll
-                        | Opcode::WSEof
-                        | Opcode::RxMatch
-                        | Opcode::GPUAvailable
-                        | Opcode::TParse
-                        | Opcode::HttpStatus
-                        | Opcode::SQLExec
-                        | Opcode::SQLId
-                        | Opcode::UIChecked
-                        | Opcode::ArgCount,
-                    ) => Ok(ValType::Int),
-
-                    _ => Err(CodegenError::CompileError(
-                        "Invalid expression in value context".to_string(),
-                    )),
-                }
-            }
-            _ => Err(CodegenError::CompileError(
-                "Invalid atom in expression position".to_string(),
-            )),
-        }
-    }
-
-    fn declare_var(
-        var_name: String,
-        ty: ValType,
-        scope: &mut HashMap<String, ValType>,
-        locals: &mut HashMap<String, ValType>,
-    ) -> Result<(), CodegenError> {
-        if let Some(&prev_ty) = scope.get(&var_name) {
-            if prev_ty == ty {
-                return Ok(());
-            }
-            if (prev_ty == ValType::Vec && ty == ValType::DynVec)
-                || (prev_ty == ValType::DynVec && ty == ValType::Vec)
-            {
-                scope.insert(var_name.clone(), ValType::DynVec);
-                if locals.contains_key(&var_name) {
-                    locals.insert(var_name, ValType::DynVec);
-                }
-                return Ok(());
-            }
-            if (prev_ty == ValType::Map && ty == ValType::DynMap)
-                || (prev_ty == ValType::DynMap && ty == ValType::Map)
-            {
-                scope.insert(var_name.clone(), ValType::DynMap);
-                if locals.contains_key(&var_name) {
-                    locals.insert(var_name, ValType::DynMap);
-                }
-                return Ok(());
-            }
-            return Err(CodegenError::CompileError(format!(
-                "Variable '{}' cannot change type from {:?} to {:?}",
-                var_name, prev_ty, ty
-            )));
-        }
-        scope.insert(var_name.clone(), ty);
-        locals.insert(var_name, ty);
-        Ok(())
-    }
-
-    fn collect_locals(
-        expr: &Expr,
-        fn_sigs: &HashMap<String, FnSig>,
-        structs: &HashMap<String, StructInfo>,
-        scope: &mut HashMap<String, ValType>,
-        locals: &mut HashMap<String, ValType>,
-        depth: usize,
-    ) -> Result<(), CodegenError> {
-        if depth > MAX_CODEGEN_DEPTH {
-            return Err(CodegenError::CompileError(
-                "Maximum nesting depth exceeded".to_string(),
-            ));
-        }
-        if let Expr::List(list) = expr {
-            if list.is_empty() {
-                return Ok(());
-            }
-            match &list[0] {
-                Expr::Atom(Opcode::Try) => return Ok(()),
-                Expr::Atom(Opcode::Set) => {
-                    if list.len() != 3 {
-                        return Err(CodegenError::CompileError(
-                            "Malformed Set: expected (Set var expr)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Set target must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    let val_ty =
-                        Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
-                    Self::declare_var(var_name, val_ty, scope, locals)?;
-                }
-                Expr::Atom(Opcode::Arr) => {
-                    if list.len() != 3 {
-                        return Err(CodegenError::CompileError(
-                            "Malformed Arr: expected (Arr name size)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Arr name must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Arr, scope, locals)?;
-                }
-                Expr::Atom(Opcode::VecNew) => {
-                    if list.len() != 2 {
-                        return Err(CodegenError::CompileError(
-                            "Malformed Vec: expected (Vec name)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Vec name must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    if let Some(&prev) = scope.get(&var_name) {
-                        if prev != ValType::Vec && prev != ValType::DynVec {
-                            scope.insert(var_name.clone(), ValType::Vec);
-                            locals.insert(var_name, ValType::Vec);
-                        }
-                    } else {
-                        scope.insert(var_name.clone(), ValType::Vec);
-                        locals.insert(var_name, ValType::Vec);
-                    }
-                }
-                Expr::Atom(Opcode::Push) if list.len() == 3 => {
-                    if let Expr::Ident(vname) = &list[1] {
-                        validate_ident(vname)?;
-                        let ety =
-                            Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
-                        if ety != ValType::Int && scope.get(vname) == Some(&ValType::Vec) {
-                            scope.insert(vname.clone(), ValType::DynVec);
-                            if locals.contains_key(vname) {
-                                locals.insert(vname.clone(), ValType::DynVec);
-                            }
-                        }
-                    }
-                }
-                Expr::Atom(Opcode::VSet) if list.len() == 4 => {
-                    if let Expr::Ident(vname) = &list[1] {
-                        validate_ident(vname)?;
-                        let ety =
-                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
-                        if ety != ValType::Int && scope.get(vname) == Some(&ValType::Vec) {
-                            scope.insert(vname.clone(), ValType::DynVec);
-                            if locals.contains_key(vname) {
-                                locals.insert(vname.clone(), ValType::DynVec);
-                            }
-                        }
-                    }
-                }
-                Expr::Atom(Opcode::MapNew) => {
-                    if list.len() != 2 {
-                        return Err(CodegenError::CompileError(
-                            "Malformed Map: expected (Map name)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Map name must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    if let Some(&prev) = scope.get(&var_name) {
-                        if prev != ValType::Map && prev != ValType::DynMap {
-                            scope.insert(var_name.clone(), ValType::Map);
-                            locals.insert(var_name, ValType::Map);
-                        }
-                    } else {
-                        scope.insert(var_name.clone(), ValType::Map);
-                        locals.insert(var_name, ValType::Map);
-                    }
-                }
-                Expr::Atom(Opcode::MSet) if list.len() == 4 => {
-                    if let Expr::Ident(mname) = &list[1] {
-                        validate_ident(mname)?;
-                        let vty =
-                            Self::infer_expr_type(&list[3], fn_sigs, scope, structs, depth + 1)?;
-                        if vty != ValType::Str && scope.get(mname) == Some(&ValType::Map) {
-                            scope.insert(mname.clone(), ValType::DynMap);
-                            if locals.contains_key(mname) {
-                                locals.insert(mname.clone(), ValType::DynMap);
-                            }
-                        }
-                    }
-                }
-                Expr::Atom(Opcode::Accept) => {
-                    if list.len() != 3 {
-                        return Err(CodegenError::CompileError(
-                            "Malformed A (Accept): expected (A sock var)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[2] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Accept target must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Int, scope, locals)?;
-                }
-                Expr::Atom(Opcode::UILabel) if list.len() == 7 => {
-                    if let Expr::Ident(s) = &list[1] {
-                        validate_ident(s)?;
-                        Self::declare_var(s.clone(), ValType::Int, scope, locals)?;
-                    }
-                }
-                Expr::Atom(Opcode::UIInput | Opcode::UIText) if list.len() == 7 => {
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "UI widget target must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Int, scope, locals)?;
-                }
-                Expr::Atom(Opcode::UICheck) if list.len() >= 8 => {
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "UICheck target must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Int, scope, locals)?;
-                }
-                Expr::Atom(Opcode::UIList) if list.len() >= 6 => {
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "UIList target must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Int, scope, locals)?;
-                }
-                Expr::Atom(Opcode::Each) => {
-                    if list.len() < 4 {
-                        return Err(CodegenError::CompileError(
-                            "Each expects (Each var collection body...)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Each variable must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    let cty = Self::infer_expr_type(&list[2], fn_sigs, scope, structs, depth + 1)?;
-                    let elem_ty = match cty {
-                        ValType::Vec => ValType::Int,
-                        ValType::Map | ValType::DynMap => ValType::Str,
-                        ValType::DynVec | ValType::Dyn => ValType::Dyn,
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "Each collection must be Vec, Map, or Dyn".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, elem_ty, scope, locals)?;
-                    for item in &list[3..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                Expr::Atom(Opcode::Thread | Opcode::UIButton) => {
-                    // Isolated callback / thread scope handles its own callback-only locals
-                }
-                Expr::Atom(Opcode::If) => {
-                    for item in &list[2..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                Expr::Atom(Opcode::While) => {
-                    for item in &list[2..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                Expr::Atom(Opcode::For) => {
-                    if list.len() < 5 {
-                        return Err(CodegenError::CompileError(
-                            "For expects (For var start end body...)".to_string(),
-                        ));
-                    }
-                    let var_name = match &list[1] {
-                        Expr::Ident(s) => {
-                            validate_ident(s)?;
-                            s.clone()
-                        }
-                        _ => {
-                            return Err(CodegenError::CompileError(
-                                "For variable must be an identifier".to_string(),
-                            ))
-                        }
-                    };
-                    Self::declare_var(var_name, ValType::Int, scope, locals)?;
-                    for item in &list[4..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                Expr::Atom(Opcode::Loop | Opcode::Do) => {
-                    for item in &list[1..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                Expr::Atom(Opcode::Serve | Opcode::ServeTLS | Opcode::Route) => {
-                    // Concurrent Serve workers & Routes manage isolated request/route scopes
-                }
-                Expr::Atom(Opcode::Win) if list.len() > 4 => {
-                    for item in &list[4..] {
-                        Self::collect_locals(item, fn_sigs, structs, scope, locals, depth + 1)?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
     fn lower_expr(
         expr: &Expr,
         ctx: &LoweringCtx,
@@ -4069,9 +1970,7 @@ impl Compiler {
                                 Opcode::Add => format!("(({}) + ({}))", lc, rc),
                                 Opcode::Sub => format!("(({}) - ({}))", lc, rc),
                                 Opcode::Mul => format!("(({}) * ({}))", lc, rc),
-                                Opcode::Div => {
-                                    format!("(({}) != 0.0 ? (({}) / ({})) : 0.0)", rc, lc, rc)
-                                }
+                                Opcode::Div => format!("llir_fdiv(({}), ({}))", lc, rc),
                                 _ => unreachable!(),
                             };
                             return Ok(LoweredExpr {
@@ -4765,22 +2664,22 @@ impl Compiler {
                         match v.ty {
                             ValType::Vec => Ok(LoweredExpr {
                                 code: format!(
-                                    "(int)llir_vec_get({}, (size_t)({} >= 0 ? {} : 0))",
-                                    v.code, idx.code, idx.code
+                                    "(int)llir_vec_get({}, llir_clamp_idx((int)({})))",
+                                    v.code, idx.code
                                 ),
                                 ty: ValType::Int,
                             }),
                             ValType::DynVec => Ok(LoweredExpr {
                                 code: format!(
-                                    "llir_dynvec_get({}, (size_t)({} >= 0 ? {} : 0))",
-                                    v.code, idx.code, idx.code
+                                    "llir_dynvec_get({}, llir_clamp_idx((int)({})))",
+                                    v.code, idx.code
                                 ),
                                 ty: ValType::Dyn,
                             }),
                             ValType::Dyn => Ok(LoweredExpr {
                                 code: format!(
-                                    "llir_dynvec_get(({}).v, (size_t)({} >= 0 ? {} : 0))",
-                                    v.code, idx.code, idx.code
+                                    "llir_dynvec_get(({}).v, llir_clamp_idx((int)({})))",
+                                    v.code, idx.code
                                 ),
                                 ty: ValType::Dyn,
                             }),
@@ -5638,6 +3537,197 @@ impl Compiler {
                         };
                         Ok(LoweredExpr { code, ty })
                     }
+                    Expr::Atom(Opcode::Try) => Err(CodegenError::CompileError(
+                        "Try expression must be used as a statement, (Set var (Try expr)), or (Ret (Try expr))"
+                            .to_string(),
+                    )),
+                    Expr::Atom(Opcode::UnwrapOr) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "UnwrapOr expects (UnwrapOr result fallback)".to_string(),
+                            ));
+                        }
+                        let result = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if !matches!(result.ty, ValType::Result | ValType::Dyn) {
+                            return Err(CodegenError::CompileError(
+                                "UnwrapOr requires Result or Dyn as first operand".to_string(),
+                            ));
+                        }
+                        let fallback = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if fallback.ty == ValType::Void || matches!(fallback.ty, ValType::Struct(_))
+                        {
+                            return Err(CodegenError::CompileError(
+                                "UnwrapOr fallback cannot be Void or typed Struct".to_string(),
+                            ));
+                        }
+                        let raw_call = format!(
+                            "llir_result_unwrap_or({}, {})",
+                            result.code,
+                            expr_to_val_code(&fallback)?
+                        );
+                        let code = match fallback.ty {
+                            ValType::Int => format!("llir_val_to_int({})", raw_call),
+                            ValType::Flt => format!("llir_val_to_flt({})", raw_call),
+                            ValType::Str => format!("llir_val_to_str({})", raw_call),
+                            _ => raw_call,
+                        };
+                        Ok(LoweredExpr {
+                            code,
+                            ty: fallback.ty,
+                        })
+                    }
+                    Expr::Atom(Opcode::Shared) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Shared expects (Shared value)".to_string(),
+                            ));
+                        }
+                        let v = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if v.ty == ValType::Void || matches!(v.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "Shared cannot wrap Void or typed Struct values".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_shared_new({})", expr_to_val_code(&v)?),
+                            ty: ValType::Dyn,
+                        })
+                    }
+                    Expr::Atom(op @ (Opcode::Share | Opcode::Weak | Opcode::Upgrade | Opcode::SharedGet | Opcode::Drop)) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Shared/Weak handle op expects 1 argument".to_string(),
+                            ));
+                        }
+                        let h = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if !matches!(h.ty, ValType::Dyn | ValType::Result) {
+                            return Err(CodegenError::CompileError(
+                                "Shared/Weak handle op requires Dyn handle".to_string(),
+                            ));
+                        }
+                        let (code, ty) = match op {
+                            Opcode::Share => (format!("llir_shared_clone({})", h.code), ValType::Dyn),
+                            Opcode::Weak => (format!("llir_shared_weak({})", h.code), ValType::Dyn),
+                            Opcode::Upgrade => (format!("llir_shared_upgrade({})", h.code), ValType::Result),
+                            Opcode::SharedGet => (format!("llir_shared_get({})", h.code), ValType::Dyn),
+                            _ => (format!("llir_shared_drop({})", h.code), ValType::Int),
+                        };
+                        Ok(LoweredExpr { code, ty })
+                    }
+                    Expr::Atom(Opcode::MutexNew) => {
+                        if list.len() != 1 {
+                            return Err(CodegenError::CompileError(
+                                "MutexNew takes no arguments".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: "llir_mutex_new()".to_string(),
+                            ty: ValType::Dyn,
+                        })
+                    }
+                    Expr::Atom(
+                        op @ (Opcode::MutexLock
+                        | Opcode::MutexUnlock
+                        | Opcode::MutexDrop
+                        | Opcode::ChanRecv
+                        | Opcode::ChanClose
+                        | Opcode::ChanDrop),
+                    ) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "Sync/Channel op expects 1 handle argument".to_string(),
+                            ));
+                        }
+                        let h = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if !matches!(h.ty, ValType::Dyn | ValType::Result) {
+                            return Err(CodegenError::CompileError(
+                                "Sync/Channel op requires Dyn handle".to_string(),
+                            ));
+                        }
+                        let (code, ty) = match op {
+                            Opcode::MutexLock => {
+                                (format!("llir_mutex_lock({})", h.code), ValType::Int)
+                            }
+                            Opcode::MutexUnlock => {
+                                (format!("llir_mutex_unlock({})", h.code), ValType::Int)
+                            }
+                            Opcode::MutexDrop => {
+                                (format!("llir_mutex_drop({})", h.code), ValType::Int)
+                            }
+                            Opcode::ChanRecv => {
+                                (format!("llir_chan_recv({})", h.code), ValType::Result)
+                            }
+                            Opcode::ChanClose => {
+                                (format!("llir_chan_close({})", h.code), ValType::Int)
+                            }
+                            _ => (format!("llir_chan_drop({})", h.code), ValType::Int),
+                        };
+                        Ok(LoweredExpr { code, ty })
+                    }
+                    Expr::Atom(Opcode::ChanNew) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "ChanNew expects (ChanNew capacity)".to_string(),
+                            ));
+                        }
+                        let cap = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if cap.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "ChanNew capacity must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_chan_new({})", cap.code),
+                            ty: ValType::Dyn,
+                        })
+                    }
+                    Expr::Atom(Opcode::ChanSend) => {
+                        if list.len() != 3 {
+                            return Err(CodegenError::CompileError(
+                                "ChanSend expects (ChanSend ch value)".to_string(),
+                            ));
+                        }
+                        let ch = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if !matches!(ch.ty, ValType::Dyn | ValType::Result) {
+                            return Err(CodegenError::CompileError(
+                                "ChanSend requires Dyn channel handle".to_string(),
+                            ));
+                        }
+                        let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if val.ty == ValType::Void || matches!(val.ty, ValType::Struct(_)) {
+                            return Err(CodegenError::CompileError(
+                                "ChanSend cannot send Void or typed Struct values".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_chan_send({}, {})", ch.code, expr_to_val_code(&val)?),
+                            ty: ValType::Result,
+                        })
+                    }
+                    Expr::Atom(
+                        op @ (Opcode::FFIOpen
+                        | Opcode::FFISym
+                        | Opcode::FFICall0
+                        | Opcode::FFICall1
+                        | Opcode::FFICall2
+                        | Opcode::FFIClose),
+                    ) => Self::lower_ffi_op(op, list, ctx, depth),
+                    Expr::Atom(
+                        op @ (Opcode::SdlOpen
+                        | Opcode::SdlPollQuit
+                        | Opcode::SdlClear
+                        | Opcode::SdlRect
+                        | Opcode::SdlPresent
+                        | Opcode::SdlClose
+                        | Opcode::SdlText
+                        | Opcode::SdlSetVsync
+                        | Opcode::SdlMouseX
+                        | Opcode::SdlMouseY
+                        | Opcode::SdlMouseDown
+                        | Opcode::SdlWheel
+                        | Opcode::SdlEdit
+                        | Opcode::SdlKeyDown),
+                    ) => Self::lower_sdl_op(op, list, ctx, depth),
                     Expr::Atom(Opcode::Result) => {
                         if list.len() != 2 {
                             return Err(CodegenError::CompileError(
@@ -6208,363 +4298,6 @@ impl Compiler {
         }
     }
 
-    fn lower_route_body_block(
-        header: &str,
-        body: &[Expr],
-        ctx: &mut LoweringCtx,
-        indent: usize,
-        depth: usize,
-        param_sync: Option<(&str, &str)>,
-    ) -> Result<String, CodegenError> {
-        let pad = " ".repeat(indent);
-        if let Some(fn_bodies) = ctx.fast_path_fn_bodies {
-            if !stmts_are_fast_path_safe(body, fn_bodies) {
-                return Ok(format!(
-                    "{}{} {{ llir_tls_set_req(NULL, -1); return 0; }}\n",
-                    pad, header
-                ));
-            }
-        }
-        let outer_keys: HashSet<String> = ctx.scope.keys().cloned().collect();
-        let mut route_scope = ctx.scope.clone();
-        let mut route_locals: HashMap<String, ValType> = HashMap::new();
-        for _ in 0..2 {
-            for item in body {
-                Self::collect_locals(
-                    item,
-                    ctx.fn_sigs,
-                    ctx.structs,
-                    &mut route_scope,
-                    &mut route_locals,
-                    depth + 1,
-                )?;
-            }
-        }
-        let mut s = format!("{}{} {{\n", pad, header);
-        if let Some((m_esc, p_esc)) = param_sync {
-            s.push_str(&format!(
-                "{}    (void)llir_route_match(llir_curr_req, {}, {});\n",
-                pad, m_esc, p_esc
-            ));
-        }
-        s.push_str(&format!("{}    llir_handled = 1;\n", pad));
-        let mut sorted_rl: Vec<String> = route_locals.keys().cloned().collect();
-        sorted_rl.sort();
-        for vname in &sorted_rl {
-            if !outer_keys.contains(vname) {
-                s.push_str(&Self::emit_local_decl(
-                    vname,
-                    route_locals[vname],
-                    indent + 4,
-                ));
-            }
-        }
-        let mut rctx = LoweringCtx {
-            fn_sigs: ctx.fn_sigs,
-            structs: ctx.structs,
-            promoted_globals: ctx.promoted_globals,
-            promoted_struct_globals: ctx.promoted_struct_globals,
-            scope: &mut route_scope,
-            thread_idx: ctx.thread_idx,
-            ui_cb_idx: ctx.ui_cb_idx,
-            serve_idx: ctx.serve_idx,
-            loop_idx: ctx.loop_idx,
-            loop_depth: 0,
-            loop_arena_active: false,
-            enclosing_body: None,
-            standalone: ctx.standalone,
-            allow_scratch_reset: ctx.allow_scratch_reset,
-            in_main: ctx.in_main,
-            has_curr_req: ctx.has_curr_req,
-            workers_started: ctx.workers_started,
-            serve_done_label: ctx.serve_done_label.clone(),
-            in_route: true,
-            fn_ret_type: ctx.fn_ret_type,
-            fast_path_fn_bodies: ctx.fast_path_fn_bodies,
-            serve_fast_ids: ctx.serve_fast_ids,
-        };
-        for item in body {
-            s.push_str(&Self::lower_stmt(item, &mut rctx, indent + 4, depth + 1)?);
-        }
-        if header.starts_with("case ") {
-            s.push_str(&format!("{}    break;\n", pad));
-        }
-        s.push_str(&format!("{}}}\n", pad));
-        Ok(s)
-    }
-
-    fn emit_route_method_checks(
-        out: &mut String,
-        route_indices: &[usize],
-        routes: &[RouteEntry],
-        pad: &str,
-    ) -> Result<(), CodegenError> {
-        for &idx in route_indices {
-            let m = &routes[idx].method;
-            if m == "*" {
-                out.push_str(&format!(
-                    "{}if (_best > {}) {{ _best = {}; }}\n",
-                    pad, idx, idx
-                ));
-            } else {
-                let m_esc = escape_c_string(m)?;
-                out.push_str(&format!(
-                    "{}if (_best > {} && llir_rt_streq(_rm, {})) {{ _best = {}; }}\n",
-                    pad, idx, m_esc, idx
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn emit_route_trie_node(
-        emit: &mut RouteTrieEmitCtx<'_, '_>,
-        node: &RouteTrieNode,
-        rp_var: &str,
-        can_terminate: bool,
-        can_wildcard: bool,
-        depth: usize,
-        indent: usize,
-    ) -> Result<(), CodegenError> {
-        let pad = " ".repeat(indent);
-        if can_wildcard && !node.wildcard_routes.is_empty() {
-            Self::emit_route_method_checks(emit.out, &node.wildcard_routes, emit.routes, &pad)?;
-        }
-        if can_terminate && !node.terminal_routes.is_empty() {
-            if depth == 0 {
-                emit.out
-                    .push_str(&format!("{}if (*{} == '\\0') {{\n", pad, rp_var));
-                Self::emit_route_method_checks(
-                    emit.out,
-                    &node.terminal_routes,
-                    emit.routes,
-                    &format!("{}    ", pad),
-                )?;
-                emit.out.push_str(&format!("{}}}\n", pad));
-            } else {
-                Self::emit_route_method_checks(emit.out, &node.terminal_routes, emit.routes, &pad)?;
-            }
-        }
-        if node.exact_children.is_empty() && node.param_child.is_none() {
-            return Ok(());
-        }
-        let guard_start = if depth == 0 {
-            format!(
-                "{}if (*{} != '\\0' && _best > {}) {{\n",
-                pad, rp_var, node.min_idx
-            )
-        } else {
-            format!("{}if (_best > {}) {{\n", pad, node.min_idx)
-        };
-        emit.out.push_str(&guard_start);
-        let ipad = format!("{}    ", pad);
-        let sl_var = format!("_sl_{}", depth);
-        let slen_var = format!("_slen_{}", depth);
-        let next_rp_var = format!("_nrp_{}", depth);
-        emit.out
-            .push_str(&format!("{}size_t {} = 0;\n", ipad, slen_var));
-        emit.out.push_str(&format!(
-            "{}const char* {} = llir_rt_seg_scan({}, &{});\n",
-            ipad, sl_var, rp_var, slen_var
-        ));
-        emit.out.push_str(&format!(
-            "{}const char* {} = {} ? ({} + 1) : \"\";\n{} (void){};\n",
-            ipad, next_rp_var, sl_var, sl_var, ipad, next_rp_var
-        ));
-
-        if !node.exact_children.is_empty() {
-            let mut by_len: std::collections::BTreeMap<usize, Vec<(&str, &RouteTrieNode)>> =
-                std::collections::BTreeMap::new();
-            for (seg, child) in &node.exact_children {
-                by_len
-                    .entry(seg.len())
-                    .or_default()
-                    .push((seg.as_str(), child));
-            }
-            emit.out
-                .push_str(&format!("{}switch ({}) {{\n", ipad, slen_var));
-            for (slen, entries) in by_len {
-                emit.out
-                    .push_str(&format!("{}    case {}: {{\n", ipad, slen));
-                for (i, (seg, child)) in entries.iter().enumerate() {
-                    let kw = if i == 0 { "if" } else { "else if" };
-                    let cond = if slen == 0 {
-                        format!("_best > {}", child.min_idx)
-                    } else {
-                        let seg_esc = escape_c_string(seg)?;
-                        format!(
-                            "_best > {} && llir_rt_memeq({}, {}, {})",
-                            child.min_idx, rp_var, seg_esc, slen
-                        )
-                    };
-                    emit.out
-                        .push_str(&format!("{}        {} ({}) {{\n", ipad, kw, cond));
-                    if !child.terminal_routes.is_empty() {
-                        emit.out
-                            .push_str(&format!("{}            if (!{}) {{\n", ipad, sl_var));
-                        Self::emit_route_method_checks(
-                            emit.out,
-                            &child.terminal_routes,
-                            emit.routes,
-                            &format!("{}                ", ipad),
-                        )?;
-                        emit.out.push_str(&format!("{}            }}\n", ipad));
-                    }
-                    if !child.wildcard_routes.is_empty()
-                        || !child.exact_children.is_empty()
-                        || child.param_child.is_some()
-                    {
-                        emit.out
-                            .push_str(&format!("{}            if ({}) {{\n", ipad, sl_var));
-                        Self::emit_route_trie_node(
-                            emit,
-                            child,
-                            &next_rp_var,
-                            false,
-                            true,
-                            depth + 1,
-                            indent + 16,
-                        )?;
-                        emit.out.push_str(&format!("{}            }}\n", ipad));
-                    }
-                    emit.out.push_str(&format!("{}        }}\n", ipad));
-                }
-                emit.out.push_str(&format!("{}        break;\n", ipad));
-                emit.out.push_str(&format!("{}    }}\n", ipad));
-            }
-            emit.out.push_str(&format!("{}    default: break;\n", ipad));
-            emit.out.push_str(&format!("{}}}\n", ipad));
-        }
-
-        if let Some(ref pchild) = node.param_child {
-            emit.out.push_str(&format!(
-                "{}if ({} > 0 && _best > {}) {{\n",
-                ipad, slen_var, pchild.min_idx
-            ));
-            if !pchild.terminal_routes.is_empty() {
-                emit.out
-                    .push_str(&format!("{}    if (!{}) {{\n", ipad, sl_var));
-                Self::emit_route_method_checks(
-                    emit.out,
-                    &pchild.terminal_routes,
-                    emit.routes,
-                    &format!("{}        ", ipad),
-                )?;
-                emit.out.push_str(&format!("{}    }}\n", ipad));
-            }
-            if !pchild.wildcard_routes.is_empty()
-                || !pchild.exact_children.is_empty()
-                || pchild.param_child.is_some()
-            {
-                emit.out
-                    .push_str(&format!("{}    if ({}) {{\n", ipad, sl_var));
-                Self::emit_route_trie_node(
-                    emit,
-                    pchild,
-                    &next_rp_var,
-                    false,
-                    true,
-                    depth + 1,
-                    indent + 12,
-                )?;
-                emit.out.push_str(&format!("{}    }}\n", ipad));
-            }
-            emit.out.push_str(&format!("{}}}\n", ipad));
-        }
-
-        emit.out.push_str(&format!("{}}}\n", pad));
-        Ok(())
-    }
-
-    fn lower_serve_body_with_route_trie(
-        items: &[Expr],
-        ctx: &mut LoweringCtx,
-        indent: usize,
-        out: &mut String,
-    ) -> Result<(), CodegenError> {
-        let pad = " ".repeat(indent);
-        let mut i = 0;
-        while i < items.len() {
-            let mut run: Vec<RouteEntry> = Vec::new();
-            let mut j = i;
-            while j < items.len() {
-                if let Expr::List(list) = &items[j] {
-                    if list.len() >= 4 && list[0] == Expr::Atom(Opcode::Route) {
-                        if let (Expr::Atom(Opcode::ConstStr(m)), Expr::Atom(Opcode::ConstStr(p))) =
-                            (&list[1], &list[2])
-                        {
-                            let stripped = p.strip_prefix('/').unwrap_or(p.as_str());
-                            let has_params = stripped.split('/').any(|seg| {
-                                seg.len() >= 3 && seg.starts_with('{') && seg.ends_with('}')
-                            });
-                            run.push(RouteEntry {
-                                idx: run.len(),
-                                method: m.clone(),
-                                pattern: p.clone(),
-                                has_params,
-                                body: &list[3..],
-                            });
-                            j += 1;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
-            if run.len() >= 2 {
-                let mut trie = RouteTrieNode::new();
-                for r in &run {
-                    let p = r.pattern.strip_prefix('/').unwrap_or(r.pattern.as_str());
-                    if p.is_empty() {
-                        trie.insert(&[], r.idx);
-                    } else {
-                        let segs: Vec<&str> = p.split('/').collect();
-                        trie.insert(&segs, r.idx);
-                    }
-                }
-                out.push_str(&format!("{}if (!llir_handled) {{\n", pad));
-                out.push_str(&format!("{}    int _best = {};\n", pad, run.len()));
-                out.push_str(&format!(
-                    "{}    const char* _rp = (llir_curr_req && llir_curr_req->path) ? llir_curr_req->path : \"\";\n",
-                    pad
-                ));
-                out.push_str(&format!("{}    if (*_rp == '/') _rp++;\n", pad));
-                out.push_str(&format!(
-                    "{}    const char* _rm = (llir_curr_req && llir_curr_req->method) ? llir_curr_req->method : \"\";\n",
-                    pad
-                ));
-                out.push_str(&format!("{}    (void)_rm; (void)_rp;\n", pad));
-                let mut emit = RouteTrieEmitCtx { out, routes: &run };
-                Self::emit_route_trie_node(&mut emit, &trie, "_rp", true, true, 0, indent + 4)?;
-                out.push_str(&format!("{}    switch (_best) {{\n", pad));
-                for r in &run {
-                    let sync = if r.has_params {
-                        Some((escape_c_string(&r.method)?, escape_c_string(&r.pattern)?))
-                    } else {
-                        None
-                    };
-                    let sync_ref = sync.as_ref().map(|(m, p)| (m.as_str(), p.as_str()));
-                    out.push_str(&Self::lower_route_body_block(
-                        &format!("case {}:", r.idx),
-                        r.body,
-                        ctx,
-                        indent + 8,
-                        0,
-                        sync_ref,
-                    )?);
-                }
-                out.push_str(&format!("{}        default: break;\n", pad));
-                out.push_str(&format!("{}    }}\n", pad));
-                out.push_str(&format!("{}}}\n", pad));
-                i = j;
-            } else {
-                out.push_str(&Self::lower_stmt(&items[i], ctx, indent, 0)?);
-                i += 1;
-            }
-        }
-        Ok(())
-    }
-
     fn lower_try_arm(
         name: &str,
         ty: ValType,
@@ -6653,16 +4386,17 @@ impl Compiler {
                 if let Some(ref lbl) = ctx.serve_done_label {
                     Ok(format!("{}{{ llir_handled = 1; goto {}; }}\n", pad, lbl))
                 } else if ctx.in_main {
+                    let leave = if ctx.loop_arena_active {
+                        "llir_req_arena_leave(); "
+                    } else {
+                        ""
+                    };
                     Ok(format!(
-                        "{}{{ llir_exit_cleanup(llir_v_last, llir_v_client); return 0; }}\n",
-                        pad
+                        "{}{{ {}llir_exit_cleanup(llir_v_last, llir_v_client); return 0; }}\n",
+                        pad, leave
                     ))
-                } else if ctx.fn_ret_type == Some(ValType::Void) {
-                    Ok(format!("{}return;\n", pad))
-                } else if ctx.fn_ret_type == Some(ValType::Result) {
-                    Ok(format!("{}return llir_val_nil();\n", pad))
                 } else {
-                    Ok(format!("{}return 0;\n", pad))
+                    Ok(Self::default_return_stmt(ctx.fn_ret_type, &pad))
                 }
             }
             Expr::List(list) => {
@@ -6767,6 +4501,39 @@ impl Compiler {
                             return Ok(format!("{}{{ llir_handled = 1; goto {}; }}\n", pad, lbl));
                         }
                         if list.len() == 2 {
+                            if let Expr::List(try_list) = &list[1] {
+                                if try_list.first() == Some(&Expr::Atom(Opcode::Try)) {
+                                    if try_list.len() != 2 {
+                                        return Err(CodegenError::CompileError(
+                                            "Try expression expects (Try expr)".to_string(),
+                                        ));
+                                    }
+                                    if ctx.fn_ret_type != Some(ValType::Result) {
+                                        return Err(CodegenError::CompileError(
+                                            "Try is only allowed in a Fn declared with -> Result"
+                                                .to_string(),
+                                        ));
+                                    }
+                                    let res = Self::lower_expr(&try_list[1], ctx, depth + 1)?;
+                                    if !matches!(res.ty, ValType::Result | ValType::Dyn) {
+                                        return Err(CodegenError::CompileError(
+                                            "Try expression expects Result or Dyn".to_string(),
+                                        ));
+                                    }
+                                    let id = *ctx.loop_idx;
+                                    *ctx.loop_idx += 1;
+                                    let tmp = format!("_llir_try_ret_{}", id);
+                                    let ret_expr = if ctx.loop_arena_active {
+                                        format!("llir_result_leave_loop_arena({})", tmp)
+                                    } else {
+                                        tmp.clone()
+                                    };
+                                    return Ok(format!(
+                                        "{}{{\n{}    LlirVal {} = {};\n{}    return {};\n{}}}\n",
+                                        pad, pad, tmp, res.code, pad, ret_expr, pad
+                                    ));
+                                }
+                            }
                             let val = Self::lower_expr(&list[1], ctx, depth + 1)?;
                             if ctx.in_main {
                                 if val.ty != ValType::Int {
@@ -6818,19 +4585,27 @@ impl Compiler {
                                         expected, val.ty
                                     )));
                                 };
-                                Ok(format!("{}return {};\n", pad, ret_code))
+                                if expected == ValType::Result && ctx.loop_arena_active {
+                                    Ok(format!(
+                                        "{}return llir_result_leave_loop_arena({});\n",
+                                        pad, ret_code
+                                    ))
+                                } else {
+                                    Ok(format!("{}return {};\n", pad, ret_code))
+                                }
                             }
                         } else if ctx.in_main {
+                            let leave = if ctx.loop_arena_active {
+                                "llir_req_arena_leave(); "
+                            } else {
+                                ""
+                            };
                             Ok(format!(
-                                "{}{{ llir_exit_cleanup(llir_v_last, llir_v_client); return 0; }}\n",
-                                pad
+                                "{}{{ {}llir_exit_cleanup(llir_v_last, llir_v_client); return 0; }}\n",
+                                pad, leave
                             ))
-                        } else if ctx.fn_ret_type == Some(ValType::Void) {
-                            Ok(format!("{}return;\n", pad))
-                        } else if ctx.fn_ret_type == Some(ValType::Result) {
-                            Ok(format!("{}return llir_val_nil();\n", pad))
                         } else {
-                            Ok(format!("{}return 0;\n", pad))
+                            Ok(Self::default_return_stmt(ctx.fn_ret_type, &pad))
                         }
                     }
                     Expr::Atom(Opcode::Do) => {
@@ -6841,15 +4616,35 @@ impl Compiler {
                         Ok(s)
                     }
                     Expr::Atom(Opcode::Try) => {
-                        if list.len() != 4 {
-                            return Err(CodegenError::CompileError(
-                                "Try expects (Try expr (Ok name body...) (Err name body...))"
-                                    .to_string(),
-                            ));
-                        }
                         if ctx.fn_ret_type != Some(ValType::Result) {
                             return Err(CodegenError::CompileError(
                                 "Try is only allowed in a Fn declared with -> Result".to_string(),
+                            ));
+                        }
+                        if list.len() == 2 {
+                            let res = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                            if !matches!(res.ty, ValType::Result | ValType::Dyn) {
+                                return Err(CodegenError::CompileError(
+                                    "Try expression expects Result or Dyn".to_string(),
+                                ));
+                            }
+                            let id = *ctx.loop_idx;
+                            *ctx.loop_idx += 1;
+                            let tmp = format!("_llir_try_stmt_{}", id);
+                            let fail_ret = if ctx.loop_arena_active {
+                                format!("llir_result_leave_loop_arena({})", tmp)
+                            } else {
+                                tmp.clone()
+                            };
+                            return Ok(format!(
+                                "{}{{\n{}    LlirVal {} = {};\n{}    if (!llir_result_is_ok({})) {{ return {}; }}\n{}}}\n",
+                                pad, pad, tmp, res.code, pad, tmp, fail_ret, pad
+                            ));
+                        }
+                        if list.len() != 4 {
+                            return Err(CodegenError::CompileError(
+                                "Try expects (Try expr) or (Try expr (Ok name body...) (Err name body...))"
+                                    .to_string(),
                             ));
                         }
                         let value = Self::lower_expr(&list[1], ctx, depth + 1)?;
@@ -6929,6 +4724,55 @@ impl Compiler {
                                         code
                                     ));
                                 }
+                            }
+                        }
+                        if let Expr::List(try_list) = &list[2] {
+                            if try_list.first() == Some(&Expr::Atom(Opcode::Try)) {
+                                if try_list.len() != 2 {
+                                    return Err(CodegenError::CompileError(
+                                        "Try expression expects (Try expr)".to_string(),
+                                    ));
+                                }
+                                if ctx.fn_ret_type != Some(ValType::Result) {
+                                    return Err(CodegenError::CompileError(
+                                        "Try is only allowed in a Fn declared with -> Result"
+                                            .to_string(),
+                                    ));
+                                }
+                                let res = Self::lower_expr(&try_list[1], ctx, depth + 1)?;
+                                if !matches!(res.ty, ValType::Result | ValType::Dyn) {
+                                    return Err(CodegenError::CompileError(
+                                        "Try expression expects Result or Dyn".to_string(),
+                                    ));
+                                }
+                                let id = *ctx.loop_idx;
+                                *ctx.loop_idx += 1;
+                                let tmp = format!("_llir_try_set_{}", id);
+                                let fail_ret = if ctx.loop_arena_active {
+                                    format!("llir_result_leave_loop_arena({})", tmp)
+                                } else {
+                                    tmp.clone()
+                                };
+                                let target_ty = ctx.scope.get(&var_name).copied().unwrap_or(ValType::Dyn);
+                                let ok_val = format!("llir_result_value({})", tmp);
+                                let assign_stmt = if target_ty == ValType::Str {
+                                    format!(
+                                        "llir_str_assign(&{}, &{}, llir_val_to_str({}));",
+                                        c_var_name(&var_name),
+                                        c_own_name(&var_name),
+                                        ok_val
+                                    )
+                                } else if target_ty == ValType::Int {
+                                    format!("{} = llir_val_to_int({});", c_var_name(&var_name), ok_val)
+                                } else if target_ty == ValType::Flt {
+                                    format!("{} = llir_val_to_flt({});", c_var_name(&var_name), ok_val)
+                                } else {
+                                    format!("{} = {};", c_var_name(&var_name), ok_val)
+                                };
+                                return Ok(format!(
+                                    "{}{{\n{}    LlirVal {} = {};\n{}    if (!llir_result_is_ok({})) {{ return {}; }}\n{}    {}\n{}}}\n",
+                                    pad, pad, tmp, res.code, pad, tmp, fail_ret, pad, assign_stmt, pad
+                                ));
                             }
                         }
                         let val = Self::lower_expr(&list[2], ctx, depth + 1)?;
@@ -7150,15 +4994,15 @@ impl Compiler {
                                     ));
                                 }
                                 Ok(format!(
-                                    "{}llir_vec_set({}, (size_t)({} >= 0 ? {} : 0), (int64_t){});\n",
-                                    pad, v.code, idx.code, idx.code, val.code
+                                    "{}llir_vec_set({}, llir_clamp_idx((int)({})), (int64_t){});\n",
+                                    pad, v.code, idx.code, val.code
                                 ))
                             }
                             ValType::DynVec => {
                                 let vc = expr_to_val_code(&val)?;
                                 Ok(format!(
-                                    "{}llir_dynvec_set({}, (size_t)({} >= 0 ? {} : 0), {});\n",
-                                    pad, v.code, idx.code, idx.code, vc
+                                    "{}llir_dynvec_set({}, llir_clamp_idx((int)({})), {});\n",
+                                    pad, v.code, idx.code, vc
                                 ))
                             }
                             _ => Err(CodegenError::CompileError(
@@ -7420,12 +5264,61 @@ impl Compiler {
                     }
                     Expr::Atom(Opcode::Call) => {
                         let e = Self::lower_expr(expr, ctx, depth + 1)?;
+                        if e.ty == ValType::Result {
+                            return Err(CodegenError::CompileError(
+                                "Unused Result from Call; handle it with Set, Ret, Try, IsOk, ResultValue, ResultError, or UnwrapOr".to_string(),
+                            ));
+                        }
                         if e.ty == ValType::Void {
                             Ok(format!("{}{};\n", pad, e.code))
                         } else {
                             Ok(format!("{}(void){};\n", pad, e.code))
                         }
                     }
+                    Expr::Atom(
+                        Opcode::Drop
+                        | Opcode::MutexLock
+                        | Opcode::MutexUnlock
+                        | Opcode::MutexDrop
+                        | Opcode::ChanClose
+                        | Opcode::ChanDrop
+                        | Opcode::FFIClose
+                        | Opcode::SdlPollQuit
+                        | Opcode::SdlClear
+                        | Opcode::SdlRect
+                        | Opcode::SdlPresent
+                        | Opcode::SdlClose
+                        | Opcode::SdlText
+                        | Opcode::SdlSetVsync,
+                    ) => {
+                        let e = Self::lower_expr(expr, ctx, depth + 1)?;
+                        Ok(format!("{}(void){};\n", pad, e.code))
+                    }
+                    Expr::Atom(Opcode::WaitTasks) => {
+                        if list.len() != 1 {
+                            return Err(CodegenError::CompileError(
+                                "WaitTasks takes no arguments".to_string(),
+                            ));
+                        }
+                        Ok(format!("{}llir_wait_threads();\n", pad))
+                    }
+                    Expr::Atom(
+                        Opcode::Ok
+                        | Opcode::Fail
+                        | Opcode::Result
+                        | Opcode::UnwrapOr
+                        | Opcode::Upgrade
+                        | Opcode::ChanSend
+                        | Opcode::ChanRecv
+                        | Opcode::FFIOpen
+                        | Opcode::FFISym
+                        | Opcode::FFICall0
+                        | Opcode::FFICall1
+                        | Opcode::FFICall2
+                        | Opcode::SdlOpen,
+                    ) => Err(CodegenError::CompileError(
+                        "Unused Result value; handle it with Set, Ret, Try, IsOk, ResultValue, ResultError, or UnwrapOr".to_string(),
+                    )),
                     Expr::Atom(Opcode::ErrClr) => {
                         if list.len() != 1 {
                             return Err(CodegenError::CompileError(
@@ -7475,7 +5368,10 @@ impl Compiler {
                                 "Exec requires a Str command".to_string(),
                             ));
                         }
-                        Ok(format!("{}(void)system({});\n", pad, cmd.code))
+                        Ok(format!(
+                            "{}{{ int _llir_sys_rc = system({}); (void)_llir_sys_rc; }}\n",
+                            pad, cmd.code
+                        ))
                     }
                     Expr::Atom(Opcode::Print) => {
                         if list.len() != 2 {
@@ -8504,267 +6400,5 @@ impl Compiler {
                 "Invalid top-level or statement atom".to_string(),
             )),
         }
-    }
-
-    fn ensure_cached_runtime_libs(compiler_cmd: &str) -> Result<Vec<PathBuf>, CodegenError> {
-        let cache_dir = std::env::temp_dir().join("llir_rt_cache");
-        let _ = fs::create_dir_all(&cache_dir);
-        let inc_hash = fnv1a_64_update(fnv1a_64(RUNTIME_FWD_H.as_bytes()), RT_PRELUDE_H.as_bytes());
-        let include_dir = cache_dir.join(format!("include_v2_{inc_hash:016x}"));
-        fs::create_dir_all(&include_dir)?;
-        for (name, content) in [
-            ("runtime_fwd.h", RUNTIME_FWD_H),
-            ("rt_prelude.h", RT_PRELUDE_H),
-        ] {
-            let path = include_dir.join(name);
-            if !path.exists() {
-                let (tmp, _guard) = create_unique_temp_file("h")?;
-                fs::write(&tmp, content)?;
-                if let Err(err) = fs::rename(&tmp, &path) {
-                    if !path.exists() {
-                        return Err(CodegenError::IoError(err));
-                    }
-                }
-            }
-        }
-
-        let modules: [(&str, &str); 5] = [
-            ("core", RT_CORE_C),
-            ("net_sql", RT_NET_SQL_C),
-            ("gpu", RT_GPU_C),
-            ("regex_csv", RT_REGEX_CSV_C),
-            ("ui", RT_UI_C),
-        ];
-
-        let mut obj_paths = Vec::with_capacity(modules.len());
-        let platform_key: &[u8] = if cfg!(windows) { b"true" } else { b"false" };
-        let inc_hash_hex = format!("{:016x}", inc_hash);
-        let mut archive_hash = fnv1a_64(compiler_cmd.as_bytes());
-        archive_hash = fnv1a_64_update(archive_hash, b":");
-        archive_hash = fnv1a_64_update(archive_hash, platform_key);
-        archive_hash = fnv1a_64_update(archive_hash, b":");
-        archive_hash = fnv1a_64_update(archive_hash, inc_hash_hex.as_bytes());
-
-        for (mod_name, mod_src) in &modules {
-            let mut hash = fnv1a_64(compiler_cmd.as_bytes());
-            hash = fnv1a_64_update(hash, b":");
-            hash = fnv1a_64_update(hash, platform_key);
-            hash = fnv1a_64_update(hash, b":");
-            hash = fnv1a_64_update(hash, inc_hash_hex.as_bytes());
-            hash = fnv1a_64_update(hash, b":");
-            hash = fnv1a_64_update(hash, mod_src.as_bytes());
-            archive_hash = fnv1a_64_update(archive_hash, b":");
-            let module_hash_hex = format!("{:016x}", hash);
-            archive_hash = fnv1a_64_update(archive_hash, module_hash_hex.as_bytes());
-            let obj_path = cache_dir.join(format!("llir_mod_v2_{}_{:016x}.o", mod_name, hash));
-
-            if !obj_path.exists() {
-                let (temp_c, _c_guard) = create_unique_temp_file("c")?;
-                let (temp_o, _o_guard) = create_unique_temp_file("o")?;
-                fs::write(&temp_c, mod_src)?;
-
-                let output = Command::new(compiler_cmd)
-                    .args([
-                        "-std=c11",
-                        "-O2",
-                        "-ffunction-sections",
-                        "-fdata-sections",
-                        "-DLLIR_OS_RUNTIME=1",
-                        "-DLLIR_RT_EXPORT=1",
-                        "-DLLIR_RT_FLAT_INC=1",
-                        "-I",
-                        include_dir.to_str().unwrap(),
-                        "-c",
-                        temp_c.to_str().unwrap(),
-                        "-o",
-                        temp_o.to_str().unwrap(),
-                    ])
-                    .output()?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(CodegenError::CompileError(format!(
-                        "Failed to compile runtime module '{}': {}",
-                        mod_name, stderr
-                    )));
-                }
-
-                if let Err(e) = fs::rename(&temp_o, &obj_path) {
-                    if !obj_path.exists() && fs::copy(&temp_o, &obj_path).is_err() {
-                        return Err(CodegenError::IoError(e));
-                    }
-                }
-            }
-            obj_paths.push(obj_path);
-        }
-
-        if let Some(ar_cmd) = find_archiver() {
-            let lib_path = cache_dir.join(format!("libllir_rt_v2_{:016x}.a", archive_hash));
-            if !lib_path.exists() {
-                let (temp_a, _a_guard) = create_unique_temp_file("a")?;
-                let _ = fs::remove_file(&temp_a);
-                let mut ar = Command::new(ar_cmd);
-                ar.arg("rcs").arg(&temp_a);
-                for op in &obj_paths {
-                    ar.arg(op);
-                }
-                let out = ar.output()?;
-                if out.status.success()
-                    && fs::rename(&temp_a, &lib_path).is_err()
-                    && !lib_path.exists()
-                {
-                    let _ = fs::copy(&temp_a, &lib_path);
-                }
-            }
-            if lib_path.exists() {
-                return Ok(vec![lib_path]);
-            }
-        }
-
-        Ok(obj_paths)
-    }
-
-    pub fn compile_to_binary(program: &Program, out_path: &Path) -> Result<(), CodegenError> {
-        Self::compile_to_binary_opts(program, out_path, OptLevel::Release, false)
-    }
-
-    pub fn compile_to_binary_with_opt(
-        program: &Program,
-        out_path: &Path,
-        opt: OptLevel,
-    ) -> Result<(), CodegenError> {
-        Self::compile_to_binary_opts(program, out_path, opt, false)
-    }
-
-    pub fn compile_to_binary_opts(
-        program: &Program,
-        out_path: &Path,
-        opt: OptLevel,
-        gui_subsystem: bool,
-    ) -> Result<(), CodegenError> {
-        Self::compile_to_binary_spanned(program, None, out_path, opt, gui_subsystem)
-    }
-
-    pub fn compile_to_binary_spanned(
-        program: &Program,
-        spans: Option<&[SpanNode]>,
-        out_path: &Path,
-        opt: OptLevel,
-        gui_subsystem: bool,
-    ) -> Result<(), CodegenError> {
-        Self::compile_to_binary_with_caps(
-            program,
-            spans,
-            out_path,
-            opt,
-            gui_subsystem,
-            Capabilities::all(),
-        )
-    }
-
-    pub fn compile_to_binary_with_caps(
-        program: &Program,
-        spans: Option<&[SpanNode]>,
-        out_path: &Path,
-        opt: OptLevel,
-        gui_subsystem: bool,
-        caps: Capabilities,
-    ) -> Result<(), CodegenError> {
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let c_src = Self::emit_thin_c_with_caps(program, spans, caps)?;
-        let use_tcc = opt == OptLevel::FastCompile
-            && has_tcc()
-            && (std::env::var("LLIR_FAST_TCC").ok().as_deref() == Some("1")
-                || std::env::var("LLIR_CC").ok().as_deref() == Some("tcc"));
-        let compiler_cmd = if use_tcc {
-            "tcc"
-        } else if cfg!(windows) {
-            "clang"
-        } else {
-            "gcc"
-        };
-        let rt_libs =
-            Self::ensure_cached_runtime_libs(if cfg!(windows) { "clang" } else { "gcc" })?;
-
-        let mut cmd = Command::new(compiler_cmd);
-        if !use_tcc {
-            cmd.arg("-std=c11")
-                .arg("-ffunction-sections")
-                .arg("-fdata-sections")
-                .arg("-s")
-                .arg("-Wl,--gc-sections");
-
-            match opt {
-                OptLevel::FastCompile => {
-                    cmd.arg("-O0").arg("-fno-asynchronous-unwind-tables");
-                    if !cfg!(windows) {
-                        cmd.arg("-pipe");
-                    }
-                }
-                OptLevel::Release => {
-                    cmd.arg("-O2");
-                }
-            }
-
-            if cfg!(windows) && has_fast_linker_lld() {
-                cmd.arg("-fuse-ld=lld");
-            } else if !cfg!(windows) && has_fast_linker_gold() {
-                cmd.arg("-fuse-ld=gold");
-            }
-        }
-
-        let _temp_guard: Option<TempFileGuard>;
-        let use_stdin = !use_tcc;
-        if use_stdin {
-            _temp_guard = None;
-            cmd.arg("-x")
-                .arg("c")
-                .arg("-")
-                .arg("-x")
-                .arg("none")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-        } else {
-            let (temp_c, guard) = create_unique_temp_file("c")?;
-            fs::write(&temp_c, &c_src)?;
-            _temp_guard = Some(guard);
-            cmd.arg(&temp_c);
-        }
-
-        for lib in &rt_libs {
-            cmd.arg(lib);
-        }
-        cmd.arg("-o").arg(out_path);
-
-        if cfg!(windows) {
-            if gui_subsystem {
-                cmd.arg("-Wl,--subsystem,windows");
-            }
-            cmd.arg("-lws2_32").arg("-luser32").arg("-lgdi32");
-        } else {
-            cmd.arg("-lpthread").arg("-ldl");
-        }
-
-        let output = if use_stdin {
-            let mut child = cmd.spawn()?;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(c_src.as_bytes());
-            }
-            child.wait_with_output()?
-        } else {
-            cmd.output()?
-        };
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(CodegenError::CompileError(stderr.to_string()));
-        }
-
-        Ok(())
     }
 }

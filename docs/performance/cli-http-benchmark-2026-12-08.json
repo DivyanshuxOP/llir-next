@@ -1,0 +1,113 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cli": [
+    {
+      "lang": "llir",
+      "output": "149995000",
+      "source_bytes": 97,
+      "binary_bytes": 53760,
+      "median_ms": 12.36,
+      "min_ms": 11.06,
+      "max_ms": 12.91
+    },
+    {
+      "lang": "rust",
+      "output": "149995000",
+      "source_bytes": 141,
+      "binary_bytes": 4493824,
+      "median_ms": 11.91,
+      "min_ms": 10.97,
+      "max_ms": 14.44
+    },
+    {
+      "lang": "node",
+      "output": "149995000",
+      "source_bytes": 87,
+      "binary_bytes": null,
+      "median_ms": 68.2,
+      "min_ms": 64.7,
+      "max_ms": 75.46
+    },
+    {
+      "lang": "python",
+      "output": "149995000",
+      "source_bytes": 63,
+      "binary_bytes": null,
+      "median_ms": 54.39,
+      "min_ms": 48.47,
+      "max_ms": 58.12
+    }
+  ],
+  "http": [
+    {
+      "lang": "llir",
+      "source_bytes": 212,
+      "binary_bytes": 90624,
+      "requests": 2000,
+      "rps": 2318.5,
+      "p50_us": 194.1,
+      "p95_us": 410.7
+    },
+    {
+      "lang": "rust",
+      "source_bytes": 1229,
+      "binary_bytes": 4535296,
+      "requests": 2000,
+      "rps": 3820.8,
+      "p50_us": 246.1,
+      "p95_us": 398.5
+    },
+    {
+      "lang": "node",
+      "source_bytes": 387,
+      "binary_bytes": null,
+      "requests": 2000,
+      "rps": 2492.6,
+      "p50_us": 378.3,
+      "p95_us": 654.8
+    },
+    {
+      "lang": "python",
+      "source_bytes": 707,
+      "binary_bytes": null,
+      "requests": 2000,
+      "rps": 2498.8,
+      "p50_us": 405.8,
+      "p95_us": 591.1
+    }
+  ],
+  "http_concurrent": [
+    {
+      "lang": "llir",
+      "threads": 16,
+      "requests": 8000,
+      "rps": 3668.2,
+      "p50_us": 3507.1,
+      "p95_us": 9058.4
+    },
+    {
+      "lang": "rust",
+      "threads": 16,
+      "requests": 8000,
+      "rps": 3771.2,
+      "p50_us": 3455.5,
+      "p95_us": 8490.0
+    },
+    {
+      "lang": "node",
+      "threads": 16,
+      "requests": 8000,
+      "rps": 3678.8,
+      "p50_us": 3563.5,
+      "p95_us": 8804.9
+    },
+    {
+      "lang": "python",
+      "threads": 16,
+      "requests": 8000,
+      "rps": 3501.3,
+      "p50_us": 3840.1,
+      "p95_us": 8728.3
+    }
+  ]
+}

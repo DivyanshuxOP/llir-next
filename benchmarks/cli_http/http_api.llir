@@ -1,0 +1,5 @@
+(Import "std/http.llir")
+(Set port (Int (Env "PORT" "18080")))
+(Serve "127.0.0.1" port
+    (Route "GET" "/health" (Call http_json_ok "{\"status\":\"ok\"}"))
+    (Route "GET" "/echo" (Call http_text_ok "hello")))

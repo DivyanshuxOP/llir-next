@@ -1,0 +1,14 @@
+; LLIR Standard Library: Structured Logging (std/log.llir)
+
+(Fn log_json ((level Str) (event Str) (fields Dyn)) -> Int
+    (P (Cat (JEnc (M "ts" (Epoch) "level" level "event" event "fields" fields)) "\n"))
+    (Ret 0))
+
+(Fn log_info ((event Str) (msg Str)) -> Int
+    (Ret (Call log_json "info" event (M "msg" msg))))
+
+(Fn log_warn ((event Str) (msg Str)) -> Int
+    (Ret (Call log_json "warn" event (M "msg" msg))))
+
+(Fn log_error ((event Str) (msg Str)) -> Int
+    (Ret (Call log_json "error" event (M "msg" msg))))

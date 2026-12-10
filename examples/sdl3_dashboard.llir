@@ -1,0 +1,58 @@
+; LLIR M4 Interactive SDL3 Desktop Dashboard (std/ui.llir)
+; Compile: llirc examples/sdl3_dashboard.llir --cap=ffi -o sdl3_dashboard.exe
+; Optional env: LLIR_SDL3_PATH=/path/to/SDL3.dll, LLIR_SDL3_MAX_FRAMES=60, LLIR_SDL3_HIDDEN=1
+
+(Import "std/ui.llir")
+(Import "std/env.llir")
+
+(Fn run_dashboard () -> Result
+    (Set win (Try (Call sdl_open "LLIR M4 Desktop Dashboard" 640 420)))
+    (Call sdl_set_vsync win 1)
+    (Set max_frames (Call env_int_or "LLIR_SDL3_MAX_FRAMES" 0))
+    (Set progress 25)
+    (Set auto_step 1)
+    (Set prev_down 0)
+    (Set frame 0)
+
+    (While (Or (== max_frames 0) (< frame max_frames))
+        (If (== (Call sdl_poll_quit win) 1)
+            (Break))
+        ; SDL_SCANCODE_ESCAPE = 41
+        (If (== (Call sdl_key_down win 41) 1)
+            (Break))
+
+        (Call sdl_clear win 16 20 28)
+        (Call ui_panel win 24 24 592 372 26 31 44)
+        (Call ui_label win "LLIR M4 Interactive SDL3 Dashboard" 44 42 235 240 250)
+        (Call ui_label win (Cat "Progress: " (Str progress) "%  |  Press ESC to quit") 44 72 160 175 200)
+        (Call ui_progress win 44 104 552 22 progress)
+
+        (Set bx0 (Call ui_row_x 44 0 140 16))
+        (Set bx1 (Call ui_row_x 44 1 140 16))
+        (Set by (Call ui_col_y 148 0 36 12))
+        (If (== (Call ui_button win "+10%" bx0 by 140 36 prev_down) 1)
+            (Set progress (+ progress 10)))
+        (If (== (Call ui_button win "Reset" bx1 by 140 36 prev_down) 1)
+            (Set progress 0))
+
+        (Set auto_step (Call ui_checkbox win "Auto-advance" 44 204 auto_step prev_down))
+        (If (And (== auto_step 1) (== (% frame 15) 14))
+            (Set progress (+ progress 5)))
+        (If (> progress 100)
+            (Set progress 0))
+
+        (Set prev_down (Call sdl_mouse_down win))
+        (Call sdl_present win)
+        (Call ui_frame_pace 8)
+        (Set frame (+ frame 1)))
+
+    (Call sdl_close win)
+    (Ret (Ok frame)))
+
+(Set res (Call run_dashboard))
+(If (Not (IsOk res))
+    (Do
+        (P (Cat "SDL3_UNAVAILABLE: " (ResultError res) "\n"))
+        (Ret 0)))
+(P (Cat "SDL3_DASHBOARD_OK frames=" (Str (Int (ResultValue res))) "\n"))
+(Ret 0)

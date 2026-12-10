@@ -1,4 +1,5 @@
 /target/
+crates/*/target/
 dist/
 **/target_*/
 **/*.rs.bk

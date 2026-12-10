@@ -1,0 +1,5 @@
+(Set acc 0)
+(For i 0 10000
+    (Set acc (+ acc (+ (* i 3) 1))))
+(P (Cat (Str acc) "\n"))
+(Ret 0)

@@ -1,0 +1,16 @@
+; LLIR Standard Library: String Helpers (std/strings.llir)
+
+(Fn str_trim_prefix ((s Str) (prefix Str)) -> Str
+    (If (== (Starts s prefix) 1)
+        (Ret (Sub s (Len prefix) (- (Len s) (Len prefix)))))
+    (Ret s))
+
+(Fn str_trim_suffix ((s Str) (suffix Str)) -> Str
+    (If (== (Ends s suffix) 1)
+        (Ret (Sub s 0 (- (Len s) (Len suffix)))))
+    (Ret s))
+
+(Fn str_non_empty ((s Str) (name Str)) -> Result
+    (If (== (Len s) 0)
+        (Ret (Fail (Cat "empty string: " name))))
+    (Ret (Ok s)))

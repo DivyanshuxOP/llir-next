@@ -24,6 +24,10 @@ static void llir_test_free(void* ptr);
 #define malloc llir_test_malloc
 #define free llir_test_free
 #include "rt_core.c"
+#include "rt_ffi.c"
+#include "rt_base64.c"
+#include "rt_fs.c"
+#include "rt_json.c"
 #include "rt_net_sql.c"
 #include "rt_gpu.c"
 #include "rt_regex_csv.c"

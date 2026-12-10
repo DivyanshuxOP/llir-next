@@ -8,7 +8,11 @@ LLIR v1.0.0 is the first stable release. LLIR is a language and runtime, not a f
 
 ## Try LLIR
 
-Install Rust/Cargo and a C compiler (`gcc` on Linux, `clang` on Windows), then build the compiler:
+To build LLIR from source, install Rust/Cargo. To compile LLIR programs to native executables, install a C compiler (`gcc` on Linux or Clang from llvm-mingw on Windows).
+
+You can also install a prebuilt compiler from a platform release archive; Rust/Cargo is not required for that. The compiler is installed under `~/.local/bin` on Linux or `%USERPROFILE%\.local\bin` on Windows. Add that directory to your `PATH` if needed. See the [release installation notes](docs/releases/v1.0.0-release-notes.md).
+
+Build the compiler from source with:
 
 ```sh
 cargo build --release --bin llirc
@@ -26,13 +30,15 @@ Run it through Cargo:
 cargo run --release -p llirc -- run hello.llir
 ```
 
+Use `llirc inspect --ast hello.llir` to inspect the parsed program after import resolution. It prints one top-level expression per line without type checking, linking, or executing the program. The debug format may change between releases.
+
 Compile a native executable:
 
 ```sh
 cargo run --release -p llirc -- hello.llir -o hello
 ```
 
-For a native HTTP service, filesystem capabilities, standalone C emission, or the full opcode guide, start at [ABOUT.md](ABOUT.md) and browse [`examples/`](examples/).
+For native HTTP services, filesystem capabilities, or standalone C emission, read the [technical guide](docs/LLIR_TECHNICAL_GUIDE.md) and browse [`examples/`](examples/).
 
 ## Build and test
 
@@ -46,6 +52,7 @@ Windows and Linux are the primary tested targets. Some features link to system l
 ## Documentation
 
 - [Project overview, architecture, source tree, security model, research and benchmarks](ABOUT.md)
+- [Full technical guide, parser/runtime limits, pipelining and library strategy](docs/LLIR_TECHNICAL_GUIDE.md)
 - [Documentation index](docs/README.md)
 - [Performance research and code audit](docs/performance/llir-performance-research-2026-12-03.md)
 - [Windows IOCP/Rust/Go/Node comparison](docs/performance/windows-iocp-comparison-2026-12-03.md)

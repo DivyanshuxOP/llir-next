@@ -1,0 +1,35 @@
+; M4.2 Prototype Gate — Candidate B: SDL3 120-Frame Moving Rectangle + Text + Input
+; Compile with: llirc benchmarks/desktop_m4/candidate_b_sdl3.llir --cap=ffi -o candidate_b.exe
+; Optional env: LLIR_SDL3_PATH=/path/to/SDL3.dll (or libSDL3.so.0), LLIR_SDL3_HIDDEN=1, LLIR_SDL3_BENCH=1
+
+(Import "std/ui_sdl3.llir")
+
+(Fn run_120_frames () -> Result
+    (Set win (Try (Call sdl_open "LLIR M4.2 SDL3" 640 480)))
+    (Call sdl_set_vsync win 0)
+    (Set x 20)
+    (Set frame 0)
+    (While (< frame 120)
+        (If (== (Call sdl_poll_quit win) 1)
+            (Break))
+        ; SDL_SCANCODE_ESCAPE = 41
+        (If (== (Call sdl_key_down win 41) 1)
+            (Break))
+        (Call sdl_clear win 18 22 30)
+        (Call sdl_rect win x 200 64 64 80 180 255)
+        (Call sdl_text win "LLIR M4.2 SDL3" 20 20 230 235 245)
+        (Call sdl_present win)
+        (Set x (+ x 4))
+        (If (> x 560)
+            (Set x 20))
+        (Set frame (+ frame 1)))
+    (Call sdl_close win)
+    (Ret (Ok frame)))
+
+(Set res (Call run_120_frames))
+(If (Not (IsOk res))
+    (Do
+        (P (Cat "SDL3_UNAVAILABLE: " (ResultError res) "\n"))
+        (Ret 0)))
+(P (Cat "SDL3_120_OK frames=" (Str (Int (ResultValue res))) "\n"))
+(Ret 0)

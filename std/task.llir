@@ -1,0 +1,5 @@
+; LLIR Standard Library: Structured Task Helpers (std/task.llir)
+
+(Fn task_wait_all () -> Int
+    (WaitTasks)
+    (Ret 0))

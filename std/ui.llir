@@ -1,0 +1,135 @@
+; LLIR Standard Library: Declarative Immediate-Mode UI Widgets (std/ui.llir)
+; Built on std/ui_sdl3.llir (requires --cap=ffi)
+
+(Import "std/ui_sdl3.llir")
+
+(Fn ui_hit ((mx Int) (my Int) (x Int) (y Int) (w Int) (h Int)) -> Int
+    (If (And (And (>= mx x) (< mx (+ x w)))
+             (And (>= my y) (< my (+ y h))))
+        (Ret 1))
+    (Ret 0))
+
+(Fn ui_panel ((win Dyn) (x Int) (y Int) (w Int) (h Int) (r Int) (g Int) (b Int)) -> Int
+    (Call sdl_rect win x y w h r g b)
+    (Ret 0))
+
+(Fn ui_label ((win Dyn) (text Str) (x Int) (y Int) (r Int) (g Int) (b Int)) -> Int
+    (Ret (Call sdl_text win text x y r g b)))
+
+(Fn ui_button ((win Dyn) (label Str) (x Int) (y Int) (w Int) (h Int) (prev_down Int)) -> Int
+    (Set mx (Call sdl_mouse_x win))
+    (Set my (Call sdl_mouse_y win))
+    (Set down (Call sdl_mouse_down win))
+    (Set hovered (Call ui_hit mx my x y w h))
+    (Set r 54)
+    (Set g 63)
+    (Set b 82)
+    (If hovered
+        (Do
+            (Set r 72)
+            (Set g 88)
+            (Set b 118)
+            (If down
+                (Do
+                    (Set r 44)
+                    (Set g 120)
+                    (Set b 210)))))
+    (Call sdl_rect win x y w h r g b)
+    (Call sdl_text win label (+ x 10) (+ y 10) 240 245 255)
+    (If (And (== hovered 1) (And (== down 1) (== prev_down 0)))
+        (Ret 1))
+    (Ret 0))
+
+(Fn ui_checkbox ((win Dyn) (label Str) (x Int) (y Int) (checked Int) (prev_down Int)) -> Int
+    (Set mx (Call sdl_mouse_x win))
+    (Set my (Call sdl_mouse_y win))
+    (Set down (Call sdl_mouse_down win))
+    (Set hovered (Call ui_hit mx my x y 18 18))
+    (Call sdl_rect win x y 18 18 58 66 84)
+    (Set next_checked checked)
+    (If (And (== hovered 1) (And (== down 1) (== prev_down 0)))
+        (Set next_checked (If (== checked 1) 0 1)))
+    (If next_checked
+        (Call sdl_rect win (+ x 4) (+ y 4) 10 10 80 180 255))
+    (Call sdl_text win label (+ x 26) (+ y 5) 230 235 245)
+    (Ret next_checked))
+
+(Fn ui_progress ((win Dyn) (x Int) (y Int) (w Int) (h Int) (pct Int)) -> Int
+    (Set clamped pct)
+    (If (< clamped 0) (Set clamped 0))
+    (If (> clamped 100) (Set clamped 100))
+    (Call sdl_rect win x y w h 38 44 58)
+    (Set fill_w (/ (* w clamped) 100))
+    (If (> fill_w 0)
+        (Call sdl_rect win x y fill_w h 80 180 255))
+    (Ret 0))
+
+(Fn ui_row_x ((base_x Int) (idx Int) (w Int) (gap Int)) -> Int
+    (Ret (+ base_x (* idx (+ w gap)))))
+
+(Fn ui_col_y ((base_y Int) (idx Int) (h Int) (gap Int)) -> Int
+    (Ret (+ base_y (* idx (+ h gap)))))
+
+(Fn ui_frame_pace ((ms Int)) -> Int
+    (If (> ms 0) (Sleep ms))
+    (Ret 0))
+
+; Each glyph has seven base-32 rows, five pixels per row, high bit on the left.
+(Fn ui_atlas_text ((win Dyn) (text Str) (alphabet Str) (atlas Str) (x Int) (y Int) (scale Int) (r Int) (g Int) (b Int)) -> Int
+    (If (Or (< scale 1) (!= (Len atlas) (* 7 (Len alphabet)))) (Ret 0))
+    (For i 0 (Len text)
+        (Set glyph (Idx alphabet (Sub text i 1)))
+        (If (< glyph 0) (Ret 0))
+        (For row 0 7
+            (Set bits (Idx "0123456789ABCDEFGHIJKLMNOPQRSTUV" (Sub atlas (+ (* glyph 7) row) 1)))
+            (If (< bits 0) (Ret 0))
+            (For col 0 5
+                (If (% bits 2)
+                    (If (Not (Call sdl_rect win (+ x (* scale (+ (* i 6) (- 4 col)))) (+ y (* scale row)) scale scale r g b))
+                        (Ret 0)))
+                (Set bits (/ bits 2)))))
+    (Ret 1))
+
+(Fn ui_text_input ((win Dyn) (value Str) (focused Int) (x Int) (y Int) (w Int)) -> Str
+    (Set next_value value)
+    (Set limit (/ (- w 24) 8))
+    (If (< limit 1) (Ret value))
+    (If focused
+        (Do
+            (Call sdl_rect win (- x 2) (- y 2) (+ w 4) 36 86 199 183)
+            (Set next_value (Call sdl_edit win value limit))))
+    (Call sdl_rect win x y w 32 37 46 62)
+    (Call sdl_text win (Sub next_value 0 limit) (+ x 10) (+ y 12) 243 248 255)
+    (If (And focused (<= (Len next_value) limit))
+        (Call sdl_rect win (+ (+ x 11) (* 8 (Len next_value))) (+ y 9) 1 14 86 199 183))
+    (Ret next_value))
+
+(Fn ui_scroll_offset ((first Int) (steps Int) (count Int) (visible Int)) -> Int
+    (If (Or (<= visible 0) (<= count visible)) (Ret 0))
+    (Set pos (- first steps))
+    (If (< pos 0) (Ret 0))
+    (If (> pos (- count visible)) (Ret (- count visible)))
+    (Ret pos))
+
+; Rows are 28px high. Only the visible slice is rendered.
+(Fn ui_scroll_list ((win Dyn) (items Dyn) (first Int) (visible Int) (x Int) (y Int) (w Int)) -> Int
+    (If (Or (<= visible 0) (< w 32)) (Ret 0))
+    (Set count (VLen items))
+    (Set height (* visible 28))
+    (Set steps 0)
+    (If (Call ui_hit (Call sdl_mouse_x win) (Call sdl_mouse_y win) x y w height)
+        (Set steps (Call sdl_wheel win)))
+    (Set pos (Call ui_scroll_offset first steps count visible))
+    (Call sdl_rect win x y w height 29 37 51)
+    (For i 0 visible
+        (Set idx (+ pos i))
+        (If (>= idx count) (Break))
+        (Set top (+ y (* i 28)))
+        (If (% idx 2) (Call sdl_rect win x top w 28 34 43 58))
+        (Call sdl_text win (Sub (Str (VGet items idx)) 0 (/ (- w 24) 8)) (+ x 10) (+ top 10) 220 230 245))
+    (If (> count visible)
+        (Do
+            (Set thumb (/ (* height visible) count))
+            (If (< thumb 3) (Set thumb 3))
+            (Call sdl_rect win (- (+ x w) 5) (+ y (/ (* pos (- height thumb)) (- count visible))) 4 thumb 86 199 183)))
+    (Ret pos))

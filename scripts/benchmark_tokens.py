@@ -48,16 +48,13 @@ fn main() {
     rust_tokens = len(enc.encode(rust_code))
     llir_tokens = len(enc.encode(llir_code))
 
-    print(f"Token counts under o200k_base:")
-    print(f"  Python: {py_tokens} tokens")
-    print(f"  Rust:   {rust_tokens} tokens")
-    print(f"  LLIR:   {llir_tokens} tokens")
-    print(f"  LLIR is {llir_tokens / py_tokens * 100:.1f}% of Python size")
-    print(f"  LLIR is {llir_tokens / rust_tokens * 100:.1f}% of Rust size")
-
-    assert llir_tokens < py_tokens * 0.4, f"LLIR tokens ({llir_tokens}) not < 40% of Python ({py_tokens})"
-
-    print("Benchmark assertion PASSED!")
+    print("LLM-token counts for these exact snippets using o200k_base:")
+    print(f"  Python: {py_tokens}")
+    print(f"  Rust:   {rust_tokens}")
+    print(f"  LLIR:   {llir_tokens}")
+    print(f"  LLIR/Python snippet ratio: {llir_tokens / py_tokens:.1%}")
+    print(f"  LLIR/Rust snippet ratio:   {llir_tokens / rust_tokens:.1%}")
+    print("These counts measure prompt text size only, not parser speed or runtime performance.")
 
 if __name__ == "__main__":
     run_benchmark()

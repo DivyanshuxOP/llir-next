@@ -1,0 +1,19 @@
+; LLIR Standard Library: Native C FFI (std/ffi.llir)
+
+(Fn ffi_open ((path Str)) -> Result
+    (Ret (FFIOpen path)))
+
+(Fn ffi_sym ((lib Dyn) (name Str)) -> Result
+    (Ret (FFISym lib name)))
+
+(Fn ffi_call0 ((fn_handle Dyn)) -> Result
+    (Ret (FFICall0 fn_handle)))
+
+(Fn ffi_call1 ((fn_handle Dyn) (a1 Dyn)) -> Result
+    (Ret (FFICall1 fn_handle a1)))
+
+(Fn ffi_call2 ((fn_handle Dyn) (a1 Dyn) (a2 Dyn)) -> Result
+    (Ret (FFICall2 fn_handle a1 a2)))
+
+(Fn ffi_close ((lib Dyn)) -> Int
+    (Ret (FFIClose lib)))

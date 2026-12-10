@@ -1,0 +1,1225 @@
+{
+  "compiler": "D:\\Projects\\APP DEV\\llir\\target\\release\\llirc.exe",
+  "compiler_version": "llirc 1.0.0",
+  "corpus": "synthetic+examples",
+  "logical_cpu_count": 16,
+  "mode": "compile",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+  "python": "3.12.10",
+  "runs": 5,
+  "schema_version": 1,
+  "source_revision": "2110c663d52f6c8a5ec00b1f70a61305ba016172",
+  "warmups": 1,
+  "working_tree_dirty": true,
+  "workloads": {
+    "example_script_demo": {
+      "generated_c_bytes": 14375,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        51712,
+        51712,
+        51712,
+        51712,
+        51712
+      ],
+      "peak_rss_bytes_samples": [
+        5595136,
+        5599232,
+        5632000,
+        5595136,
+        5599232
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 124900,
+          "p95_ns": 129300,
+          "samples_ns": [
+            129300,
+            124900,
+            122900,
+            121700,
+            129300
+          ]
+        },
+        "codegen": {
+          "median_ns": 252200,
+          "p95_ns": 266300,
+          "samples_ns": [
+            264300,
+            252200,
+            248500,
+            245600,
+            266300
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 45200,
+          "p95_ns": 46500,
+          "samples_ns": [
+            45200,
+            46400,
+            44300,
+            44600,
+            46500
+          ]
+        },
+        "import": {
+          "median_ns": 358700,
+          "p95_ns": 364600,
+          "samples_ns": [
+            360000,
+            364600,
+            353800,
+            358700,
+            351800
+          ]
+        },
+        "lex": {
+          "median_ns": 14600,
+          "p95_ns": 15300,
+          "samples_ns": [
+            14600,
+            14300,
+            15300,
+            14700,
+            14000
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 120500,
+          "p95_ns": 130800,
+          "samples_ns": [
+            129000,
+            120500,
+            119400,
+            117500,
+            130800
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 230848000,
+          "p95_ns": 241364100,
+          "samples_ns": [
+            236803900,
+            230848000,
+            226937700,
+            241364100,
+            224297300
+          ]
+        },
+        "parse": {
+          "median_ns": 26000,
+          "p95_ns": 32600,
+          "samples_ns": [
+            26200,
+            32600,
+            22700,
+            26000,
+            25800
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3249800,
+          "p95_ns": 3279700,
+          "samples_ns": [
+            3119100,
+            3263900,
+            3249800,
+            3223200,
+            3279700
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 17600,
+          "p95_ns": 18900,
+          "samples_ns": [
+            18600,
+            17300,
+            17600,
+            17600,
+            18900
+          ]
+        },
+        "type_inference": {
+          "median_ns": 61100,
+          "p95_ns": 65400,
+          "samples_ns": [
+            65400,
+            61100,
+            60900,
+            59500,
+            63800
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 405,
+      "tokens": 76
+    },
+    "example_sqlite_dashboard": {
+      "generated_c_bytes": 23581,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        123392,
+        123392,
+        123392,
+        123392,
+        123392
+      ],
+      "peak_rss_bytes_samples": [
+        5734400,
+        5746688,
+        5730304,
+        5754880,
+        5734400
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 176600,
+          "p95_ns": 185900,
+          "samples_ns": [
+            173900,
+            182200,
+            176600,
+            174100,
+            185900
+          ]
+        },
+        "codegen": {
+          "median_ns": 499600,
+          "p95_ns": 513400,
+          "samples_ns": [
+            495400,
+            504200,
+            499600,
+            491300,
+            513400
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 42900,
+          "p95_ns": 44100,
+          "samples_ns": [
+            42700,
+            33100,
+            44100,
+            42900,
+            44000
+          ]
+        },
+        "import": {
+          "median_ns": 382300,
+          "p95_ns": 394800,
+          "samples_ns": [
+            387700,
+            382300,
+            379400,
+            394800,
+            374500
+          ]
+        },
+        "lex": {
+          "median_ns": 60800,
+          "p95_ns": 72600,
+          "samples_ns": [
+            60400,
+            60000,
+            60900,
+            72600,
+            60800
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 310200,
+          "p95_ns": 314800,
+          "samples_ns": [
+            309700,
+            310200,
+            311600,
+            305300,
+            314800
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 293299800,
+          "p95_ns": 295153500,
+          "samples_ns": [
+            286936300,
+            293592500,
+            293234500,
+            293299800,
+            295153500
+          ]
+        },
+        "parse": {
+          "median_ns": 50100,
+          "p95_ns": 52200,
+          "samples_ns": [
+            50600,
+            52200,
+            49400,
+            49600,
+            50100
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3206200,
+          "p95_ns": 3788900,
+          "samples_ns": [
+            3108500,
+            3788900,
+            3206200,
+            3148900,
+            3752700
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 33900,
+          "p95_ns": 40900,
+          "samples_ns": [
+            33800,
+            40900,
+            33900,
+            33500,
+            36500
+          ]
+        },
+        "type_inference": {
+          "median_ns": 98500,
+          "p95_ns": 108200,
+          "samples_ns": [
+            97400,
+            108200,
+            98500,
+            97600,
+            105400
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 2095,
+      "tokens": 311
+    },
+    "example_web_server": {
+      "generated_c_bytes": 14403,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        54272,
+        54272,
+        54272,
+        54272,
+        54272
+      ],
+      "peak_rss_bytes_samples": [
+        5558272,
+        5537792,
+        5537792,
+        5537792,
+        5537792
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 99700,
+          "p95_ns": 119300,
+          "samples_ns": [
+            93500,
+            95000,
+            119300,
+            99700,
+            104700
+          ]
+        },
+        "codegen": {
+          "median_ns": 178000,
+          "p95_ns": 237300,
+          "samples_ns": [
+            167500,
+            168500,
+            194300,
+            178000,
+            237300
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 48600,
+          "p95_ns": 67000,
+          "samples_ns": [
+            43800,
+            47300,
+            67000,
+            48600,
+            53600
+          ]
+        },
+        "import": {
+          "median_ns": 376100,
+          "p95_ns": 380000,
+          "samples_ns": [
+            376100,
+            366400,
+            379200,
+            367000,
+            380000
+          ]
+        },
+        "lex": {
+          "median_ns": 14000,
+          "p95_ns": 27100,
+          "samples_ns": [
+            13400,
+            14000,
+            14700,
+            13700,
+            27100
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 70200,
+          "p95_ns": 127300,
+          "samples_ns": [
+            69100,
+            68600,
+            70200,
+            73200,
+            127300
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 231731700,
+          "p95_ns": 237133500,
+          "samples_ns": [
+            231731700,
+            221199900,
+            237133500,
+            236406600,
+            221992600
+          ]
+        },
+        "parse": {
+          "median_ns": 14900,
+          "p95_ns": 19600,
+          "samples_ns": [
+            19600,
+            14800,
+            15000,
+            14500,
+            14900
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3320600,
+          "p95_ns": 3569700,
+          "samples_ns": [
+            3320600,
+            3569700,
+            3176400,
+            3246500,
+            3324000
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 14800,
+          "p95_ns": 14900,
+          "samples_ns": [
+            14200,
+            13800,
+            14900,
+            14800,
+            14800
+          ]
+        },
+        "type_inference": {
+          "median_ns": 36100,
+          "p95_ns": 37300,
+          "samples_ns": [
+            35500,
+            33800,
+            37300,
+            36100,
+            36300
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 364,
+      "tokens": 47
+    },
+    "example_webhook_relay": {
+      "generated_c_bytes": 23238,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        121344,
+        121344,
+        121344,
+        121344,
+        121344
+      ],
+      "peak_rss_bytes_samples": [
+        5693440,
+        5697536,
+        5697536,
+        5697536,
+        5705728
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 131200,
+          "p95_ns": 137700,
+          "samples_ns": [
+            130700,
+            137700,
+            131200,
+            135000,
+            125500
+          ]
+        },
+        "codegen": {
+          "median_ns": 423100,
+          "p95_ns": 461500,
+          "samples_ns": [
+            422900,
+            436100,
+            423100,
+            461500,
+            418300
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 47100,
+          "p95_ns": 48700,
+          "samples_ns": [
+            45000,
+            48700,
+            46100,
+            48700,
+            47100
+          ]
+        },
+        "import": {
+          "median_ns": 377800,
+          "p95_ns": 413700,
+          "samples_ns": [
+            361600,
+            413700,
+            360300,
+            393700,
+            377800
+          ]
+        },
+        "lex": {
+          "median_ns": 37100,
+          "p95_ns": 41000,
+          "samples_ns": [
+            37100,
+            39000,
+            36500,
+            41000,
+            36600
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 283700,
+          "p95_ns": 317500,
+          "samples_ns": [
+            282900,
+            289300,
+            282500,
+            317500,
+            283700
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 298802600,
+          "p95_ns": 301079900,
+          "samples_ns": [
+            300686500,
+            278633500,
+            294262900,
+            298802600,
+            301079900
+          ]
+        },
+        "parse": {
+          "median_ns": 41000,
+          "p95_ns": 42500,
+          "samples_ns": [
+            41000,
+            41600,
+            40800,
+            42500,
+            40200
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3201700,
+          "p95_ns": 3306400,
+          "samples_ns": [
+            3306400,
+            3201700,
+            3135900,
+            3246900,
+            3159100
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 31600,
+          "p95_ns": 32800,
+          "samples_ns": [
+            31500,
+            32800,
+            31600,
+            32100,
+            29200
+          ]
+        },
+        "type_inference": {
+          "median_ns": 54100,
+          "p95_ns": 56100,
+          "samples_ns": [
+            54200,
+            56100,
+            53400,
+            54100,
+            49100
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 1046,
+      "tokens": 189
+    },
+    "imports": {
+      "generated_c_bytes": 92757,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        51712,
+        51712,
+        51712,
+        51712,
+        51712
+      ],
+      "peak_rss_bytes_samples": [
+        6529024,
+        6529024,
+        6541312,
+        6529024,
+        6533120
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 1344700,
+          "p95_ns": 1481600,
+          "samples_ns": [
+            1369800,
+            1481600,
+            1317000,
+            1288900,
+            1344700
+          ]
+        },
+        "codegen": {
+          "median_ns": 3136800,
+          "p95_ns": 3266900,
+          "samples_ns": [
+            3176200,
+            3266900,
+            3127700,
+            3027800,
+            3136800
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 67700,
+          "p95_ns": 71200,
+          "samples_ns": [
+            70300,
+            71200,
+            67700,
+            67500,
+            66100
+          ]
+        },
+        "import": {
+          "median_ns": 2299600,
+          "p95_ns": 2732900,
+          "samples_ns": [
+            2387400,
+            2263500,
+            2299600,
+            2732900,
+            2053700
+          ]
+        },
+        "lex": {
+          "median_ns": 771900,
+          "p95_ns": 900800,
+          "samples_ns": [
+            771900,
+            900800,
+            719200,
+            866500,
+            739000
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 1654400,
+          "p95_ns": 1674900,
+          "samples_ns": [
+            1657100,
+            1636700,
+            1674900,
+            1605000,
+            1654400
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 237981100,
+          "p95_ns": 250696500,
+          "samples_ns": [
+            250696500,
+            240547700,
+            229199300,
+            231371200,
+            237981100
+          ]
+        },
+        "parse": {
+          "median_ns": 562100,
+          "p95_ns": 659900,
+          "samples_ns": [
+            553900,
+            614400,
+            543000,
+            659900,
+            562100
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3313600,
+          "p95_ns": 3834800,
+          "samples_ns": [
+            3313600,
+            3219900,
+            3574200,
+            3834800,
+            3230300
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 668900,
+          "p95_ns": 681200,
+          "samples_ns": [
+            681200,
+            671300,
+            656900,
+            648700,
+            668900
+          ]
+        },
+        "type_inference": {
+          "median_ns": 609700,
+          "p95_ns": 739000,
+          "samples_ns": [
+            618200,
+            739000,
+            592400,
+            572600,
+            609700
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 30048,
+      "tokens": 5156
+    },
+    "large": {
+      "generated_c_bytes": 141679,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        51712,
+        51712,
+        51712,
+        51712,
+        51712
+      ],
+      "peak_rss_bytes_samples": [
+        6803456,
+        6807552,
+        6787072,
+        6787072,
+        6803456
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 2369900,
+          "p95_ns": 2686900,
+          "samples_ns": [
+            2328200,
+            2592800,
+            2686900,
+            2369900,
+            2354000
+          ]
+        },
+        "codegen": {
+          "median_ns": 5796700,
+          "p95_ns": 6034500,
+          "samples_ns": [
+            5847400,
+            5767400,
+            6034500,
+            5796700,
+            5519400
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 107900,
+          "p95_ns": 120100,
+          "samples_ns": [
+            106600,
+            98100,
+            107900,
+            112400,
+            120100
+          ]
+        },
+        "import": {
+          "median_ns": 742500,
+          "p95_ns": 815700,
+          "samples_ns": [
+            742500,
+            697000,
+            763000,
+            815700,
+            690100
+          ]
+        },
+        "lex": {
+          "median_ns": 970400,
+          "p95_ns": 1048600,
+          "samples_ns": [
+            1048600,
+            939800,
+            972100,
+            970400,
+            968800
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 3101300,
+          "p95_ns": 3267000,
+          "samples_ns": [
+            3267000,
+            2954800,
+            3101300,
+            3176800,
+            2941800
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 250699900,
+          "p95_ns": 262098800,
+          "samples_ns": [
+            250699900,
+            256401400,
+            242662600,
+            240432800,
+            262098800
+          ]
+        },
+        "parse": {
+          "median_ns": 892000,
+          "p95_ns": 1067600,
+          "samples_ns": [
+            1067600,
+            877400,
+            904300,
+            892000,
+            878900
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3369700,
+          "p95_ns": 3748500,
+          "samples_ns": [
+            3295100,
+            3370700,
+            3346000,
+            3369700,
+            3748500
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 1206600,
+          "p95_ns": 1389900,
+          "samples_ns": [
+            1193700,
+            1240500,
+            1389900,
+            1197300,
+            1206600
+          ]
+        },
+        "type_inference": {
+          "median_ns": 1060100,
+          "p95_ns": 1254100,
+          "samples_ns": [
+            1027700,
+            1254100,
+            1189000,
+            1060100,
+            1027100
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 46002,
+      "tokens": 10244
+    },
+    "medium": {
+      "generated_c_bytes": 29527,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        51712,
+        51712,
+        51712,
+        51712,
+        51712
+      ],
+      "peak_rss_bytes_samples": [
+        5742592,
+        5742592,
+        5746688,
+        5750784,
+        5750784
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 390600,
+          "p95_ns": 400200,
+          "samples_ns": [
+            389900,
+            390600,
+            391300,
+            400200,
+            390200
+          ]
+        },
+        "codegen": {
+          "median_ns": 1221600,
+          "p95_ns": 1223700,
+          "samples_ns": [
+            1216900,
+            1213600,
+            1222600,
+            1223700,
+            1221600
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 52400,
+          "p95_ns": 53200,
+          "samples_ns": [
+            52400,
+            51800,
+            53200,
+            52500,
+            51100
+          ]
+        },
+        "import": {
+          "median_ns": 399800,
+          "p95_ns": 403400,
+          "samples_ns": [
+            381100,
+            399800,
+            403100,
+            403400,
+            394400
+          ]
+        },
+        "lex": {
+          "median_ns": 174300,
+          "p95_ns": 175900,
+          "samples_ns": [
+            173900,
+            174300,
+            175900,
+            174700,
+            170300
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 787800,
+          "p95_ns": 791000,
+          "samples_ns": [
+            787800,
+            784100,
+            791000,
+            784300,
+            790700
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 229907900,
+          "p95_ns": 239454300,
+          "samples_ns": [
+            239454300,
+            229907900,
+            231951900,
+            227589300,
+            221175200
+          ]
+        },
+        "parse": {
+          "median_ns": 125600,
+          "p95_ns": 127700,
+          "samples_ns": [
+            124300,
+            125600,
+            127700,
+            127300,
+            124900
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3325600,
+          "p95_ns": 3829800,
+          "samples_ns": [
+            3379800,
+            3829800,
+            3245200,
+            3325600,
+            3271300
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 165500,
+          "p95_ns": 168100,
+          "samples_ns": [
+            164100,
+            167400,
+            164200,
+            165500,
+            168100
+          ]
+        },
+        "type_inference": {
+          "median_ns": 173400,
+          "p95_ns": 182100,
+          "samples_ns": [
+            173400,
+            171300,
+            173900,
+            182100,
+            171000
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 5530,
+      "tokens": 1284
+    },
+    "small": {
+      "generated_c_bytes": 13765,
+      "native_compiler": "clang",
+      "native_linker": "lld",
+      "output_binary_bytes_samples": [
+        51712,
+        51712,
+        51712,
+        51712,
+        51712
+      ],
+      "peak_rss_bytes_samples": [
+        5484544,
+        5468160,
+        5509120,
+        5468160,
+        5468160
+      ],
+      "phases": {
+        "analysis": {
+          "median_ns": 80800,
+          "p95_ns": 90400,
+          "samples_ns": [
+            90400,
+            80800,
+            80900,
+            79600,
+            79900
+          ]
+        },
+        "codegen": {
+          "median_ns": 126200,
+          "p95_ns": 135700,
+          "samples_ns": [
+            135700,
+            126200,
+            127300,
+            124600,
+            126100
+          ]
+        },
+        "codegen_setup": {
+          "median_ns": 39100,
+          "p95_ns": 49900,
+          "samples_ns": [
+            49900,
+            39600,
+            39000,
+            39100,
+            39000
+          ]
+        },
+        "import": {
+          "median_ns": 340400,
+          "p95_ns": 385800,
+          "samples_ns": [
+            356600,
+            337500,
+            385800,
+            340400,
+            320000
+          ]
+        },
+        "lex": {
+          "median_ns": 4000,
+          "p95_ns": 4200,
+          "samples_ns": [
+            4000,
+            4200,
+            4200,
+            3800,
+            3600
+          ]
+        },
+        "lower_emit": {
+          "median_ns": 40200,
+          "p95_ns": 41000,
+          "samples_ns": [
+            39400,
+            40200,
+            41000,
+            39600,
+            40900
+          ]
+        },
+        "native_compile_link": {
+          "median_ns": 228686600,
+          "p95_ns": 231238800,
+          "samples_ns": [
+            231238800,
+            228686600,
+            229043500,
+            227333700,
+            220979800
+          ]
+        },
+        "parse": {
+          "median_ns": 5400,
+          "p95_ns": 5800,
+          "samples_ns": [
+            5800,
+            5400,
+            5600,
+            5400,
+            5300
+          ]
+        },
+        "runtime_cache": {
+          "median_ns": 3211500,
+          "p95_ns": 3471600,
+          "samples_ns": [
+            3471600,
+            3202400,
+            3152800,
+            3211500,
+            3304800
+          ]
+        },
+        "symbol_analysis": {
+          "median_ns": 13100,
+          "p95_ns": 13500,
+          "samples_ns": [
+            12700,
+            13100,
+            13500,
+            12900,
+            13300
+          ]
+        },
+        "type_inference": {
+          "median_ns": 27600,
+          "p95_ns": 28400,
+          "samples_ns": [
+            27600,
+            28000,
+            28400,
+            27500,
+            27500
+          ]
+        }
+      },
+      "runtime_cache_hit_samples": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "source_bytes": 8,
+      "tokens": 4
+    }
+  }
+}

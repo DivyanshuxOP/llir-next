@@ -1,0 +1,21 @@
+; LLIR Standard Library: JSON Helpers (std/json.llir)
+
+(Fn json_ok (data_json)
+    (Ret (Cat "{\"ok\":true,\"data\":" (Str data_json) "}")))
+
+(Fn json_err (msg)
+    (Ret (JEnc (M "ok" 0 "error" (Str msg)))))
+
+(Fn json_get_or (obj key fallback)
+    (Set val (JGet (Str obj) (Str key)))
+    (If (== (Len val) 0) (Ret (Str fallback)))
+    (Ret val))
+
+(Fn json_parse_res ((raw Str)) -> Result
+    (Ret (Result (JDec raw))))
+
+(Fn json_get_res ((obj Str) (key Str)) -> Result
+    (Set val (JGet obj key))
+    (If (== (Len val) 0)
+        (Ret (Fail (Cat "missing json key: " key))))
+    (Ret (Ok val)))

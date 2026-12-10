@@ -15,6 +15,10 @@ fn sqlite_worker_read_reuse_and_fresh_write() {
 #define LLIR_RT_EXPORT 1
 #include "rt_prelude.h"
 #include "rt_core.c"
+#include "rt_ffi.c"
+#include "rt_base64.c"
+#include "rt_fs.c"
+#include "rt_json.c"
 #include "rt_net_sql.c"
 #include "rt_gpu.c"
 #include "rt_regex_csv.c"
@@ -36,8 +40,8 @@ int main(int argc, char** argv) {
     if (strcmp(llir_sql_exec_params(path, "SELECT value FROM notes", 0, NULL),
                "[{\"value\":9}]") != 0 || llir_sql_worker_read_db != cached) return 9;
     sqlite3_stmt* stmt = NULL;
-    if (llir_sql_prepare_worker_read(path, "DELETE FROM notes", &stmt) || stmt) return 10;
-    if (llir_sql_prepare_worker_read(path, "PRAGMA cache_size=9", &stmt) || stmt) return 11;
+    if (llir_sql_prepare_worker_read_ex(path, "DELETE FROM notes", &stmt, NULL, NULL) || stmt) return 10;
+    if (llir_sql_prepare_worker_read_ex(path, "PRAGMA cache_size=9", &stmt, NULL, NULL) || stmt) return 11;
 
     /* Statement cache hit, reset + clear_bindings with varying params */
     const char* sc_env = getenv("LLIR_SQL_STMT_CACHE");

@@ -1,0 +1,29 @@
+; LLIR Standard Library: SQLite Helpers (std/sqlite.llir)
+
+(Fn db_exec_ok (db_path sql_stmt)
+    (ErrClr)
+    (SQLExec (Str db_path) (Str sql_stmt))
+    (If (> (Len (Err)) 0) (Ret 0))
+    (Ret 1))
+
+(Fn db_query_rows (db_path sql_stmt)
+    (ErrClr)
+    (Set raw (SQL (Str db_path) (Str sql_stmt)))
+    (If (> (Len (Err)) 0) (Ret (V)))
+    (Ret (JDec raw)))
+
+(Fn db_exec_res ((db_path Str) (sql_stmt Str)) -> Result
+    (ErrClr)
+    (SQLExec db_path sql_stmt)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok 1)))
+
+(Fn db_query_res ((db_path Str) (sql_stmt Str)) -> Result
+    (ErrClr)
+    (Set raw (SQL db_path sql_stmt))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Result (JDec raw))))

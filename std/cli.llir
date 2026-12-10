@@ -1,0 +1,28 @@
+; LLIR Standard Library: CLI Helpers (std/cli.llir)
+
+(Fn cli_has_flag (flag)
+    (Set n (ArgCount))
+    (For i 1 n
+        (If (EqS (ArgGet i) (Str flag)) (Ret 1)))
+    (Ret 0))
+
+(Fn cli_arg_or (idx fallback)
+    (If (< (Int idx) (ArgCount))
+        (Ret (ArgGet (Int idx))))
+    (Ret (Str fallback)))
+
+(Fn cli_req_arg ((idx Int) (name Str)) -> Result
+    (If (Or (< idx 0) (>= idx (ArgCount)))
+        (Ret (Fail (Cat "missing argument: " name))))
+    (Ret (Ok (ArgGet idx))))
+
+(Fn cli_flag_val ((flag Str)) -> Result
+    (Set n (ArgCount))
+    (Set eq_prefix (Cat flag "="))
+    (For i 1 n
+        (Set a (ArgGet i))
+        (If (== (Starts a eq_prefix) 1)
+            (Ret (Ok (Sub a (Len eq_prefix) (- (Len a) (Len eq_prefix))))))
+        (If (And (== (EqS a flag) 1) (< (+ i 1) n))
+            (Ret (Ok (ArgGet (+ i 1))))))
+    (Ret (Fail (Cat "missing flag: " flag))))

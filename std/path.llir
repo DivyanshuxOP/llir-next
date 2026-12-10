@@ -1,0 +1,25 @@
+; LLIR Standard Library: Path Helpers (std/path.llir)
+
+(Fn path_join ((a Str) (b Str)) -> Str
+    (If (== (Len a) 0) (Ret b))
+    (If (== (Len b) 0) (Ret a))
+    (Set clean_b b)
+    (If (== (Starts clean_b "/") 1)
+        (Set clean_b (Sub clean_b 1 (- (Len clean_b) 1))))
+    (If (== (Ends a "/") 1)
+        (Ret (Cat a clean_b)))
+    (Ret (Cat a "/" clean_b)))
+
+(Fn path_basename ((p Str)) -> Str
+    (Set norm (Rep p "\\" "/"))
+    (Set parts (Split norm "/"))
+    (Set n (VLen parts))
+    (If (== n 0) (Ret ""))
+    (Ret (Str (VGet parts (- n 1)))))
+
+(Fn path_ext ((p Str)) -> Str
+    (Set base (Call path_basename p))
+    (Set parts (Split base "."))
+    (Set n (VLen parts))
+    (If (< n 2) (Ret ""))
+    (Ret (Str (VGet parts (- n 1)))))

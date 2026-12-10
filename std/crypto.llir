@@ -1,0 +1,21 @@
+; LLIR Standard Library: Cryptography Helpers (std/crypto.llir)
+
+(Fn crypto_sha256 ((data Str)) -> Str
+    (Ret (SHA256 data)))
+
+(Fn crypto_hmac_sha256 ((key Str) (data Str)) -> Result
+    (If (== (Len key) 0)
+        (Ret (Fail "empty hmac key")))
+    (Ret (Ok (HMAC key data))))
+
+(Fn crypto_b64_enc ((data Str)) -> Result
+    (Ret (Result (B64Enc data))))
+
+(Fn crypto_b64_dec ((encoded Str)) -> Result
+    (Ret (Result (B64Dec encoded))))
+
+(Fn crypto_uuid_v4 () -> Result
+    (Ret (Result (UUID))))
+
+(Fn crypto_ct_eq ((a Str) (b Str)) -> Int
+    (Ret (EqSCT a b)))

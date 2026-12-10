@@ -73,6 +73,33 @@ fn test_parse_without_spans_matches_span_aware_ast() {
 }
 
 #[test]
+fn test_parser_moves_owned_string_tokens_into_ast() {
+    let source = r#"(Set greeting "hello\nworld") (P greeting) (Set greeting "again")"#;
+    let plain = parse(source).expect("plain parser failed");
+    let (spanned, spans) =
+        llir_syntax::parser::parse_with_spans(source).expect("span-aware parser failed");
+
+    assert_eq!(plain, spanned);
+    assert_eq!(spans.len(), 3);
+    assert_eq!(
+        plain.exprs[0],
+        Expr::List(vec![
+            Expr::Atom(Opcode::Set),
+            Expr::Ident("greeting".into()),
+            Expr::Atom(Opcode::ConstStr("hello\nworld".into())),
+        ])
+    );
+    assert_eq!(
+        plain.exprs[2],
+        Expr::List(vec![
+            Expr::Atom(Opcode::Set),
+            Expr::Ident("greeting".into()),
+            Expr::Atom(Opcode::ConstStr("again".into())),
+        ])
+    );
+}
+
+#[test]
 fn test_parse_file_gui_and_thread_primitives() {
     let src = r#"
         (FW "data.txt" "hello world")
@@ -183,4 +210,128 @@ fn test_imports_share_one_cumulative_source_byte_budget() {
         Err(llir_syntax::parser::ParseError::ImportError(message))
             if message.contains("source and imported files exceed 16 MiB limit")
     ));
+}
+
+#[test]
+fn test_timed_file_parse_counts_imported_sources_and_tokens() {
+    let import_dir = std::env::temp_dir().join(format!(
+        "llir_parser_timing_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&import_dir).expect("create parser timing directory");
+    let root = "(Import \"child.llir\")\n(Ret 0)";
+    let child = "(Set imported 7)";
+    let root_path = import_dir.join("root.llir");
+    std::fs::write(&root_path, root).expect("write root source");
+    std::fs::write(import_dir.join("child.llir"), child).expect("write imported source");
+
+    let result = llir_syntax::parser::parse_file_with_spans_timed(&root_path);
+    let _ = std::fs::remove_dir_all(&import_dir);
+    let (program, _, measurements) = result.expect("timed parse failed");
+
+    assert_eq!(measurements.source_bytes, root.len() + child.len());
+    assert!(measurements.token_count > 0);
+    assert!(measurements.lex_ns > 0);
+    assert!(measurements.parse_ns > 0);
+    assert_eq!(program.exprs.len(), 2);
+}
+
+#[test]
+fn test_bare_filename_import_blocks_parent_traversal() {
+    let tmp = std::env::temp_dir().join(format!("llir_bare_root_{}", std::process::id()));
+    let sub = tmp.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(tmp.join("outside.llir"), "(Ret 0)\n").unwrap();
+    std::fs::write(sub.join("main.llir"), "(Import \"../outside.llir\")\n").unwrap();
+
+    let prev = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&sub).unwrap();
+    let res = llir_syntax::parser::parse_file_with_spans(std::path::Path::new("main.llir"));
+    std::env::set_current_dir(prev).unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let err = res.expect_err("bare filename must confine Import to current directory");
+    assert!(
+        err.to_string().contains("escapes project root directory"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_format_source_preserves_header_comment_newline() {
+    let src = "(If 1 ; keep header comment separate\n(P \"ok\"))\n";
+    let formatted = llir_syntax::formatter::format_source(src).expect("format_source");
+    assert!(
+        formatted.contains("; keep header comment separate\n"),
+        "comment must end with a newline before the body: {formatted:?}"
+    );
+    assert!(
+        !formatted.contains("; keep header comment separate (P"),
+        "body must not be commented out onto the comment line: {formatted:?}"
+    );
+    let formatted_twice =
+        llir_syntax::formatter::format_source(&formatted).expect("format_source idempotent");
+    assert_eq!(formatted, formatted_twice);
+}
+
+#[test]
+fn test_parser_and_formatter_fuzz_corpus_no_panic() {
+    let seeds = [
+        "",
+        "(",
+        ")",
+        "(()))(((",
+        "\"unterminated",
+        "\"escape\\",
+        "; comment only",
+        "(If 1 ; hdr\n(P \"a\"))\n",
+        "(Fn f (x y) (Ret (+ x y)))",
+        "(Set a (- 0 2147483648))",
+        "(Import \"\")",
+        "(Import \"../etc/passwd\")",
+    ];
+    for s in seeds {
+        let _ = llir_syntax::parser::parse(s);
+        let _ = llir_syntax::parser::parse_with_spans(s);
+        if let Ok(fmt1) = llir_syntax::formatter::format_source(s) {
+            let fmt2 = llir_syntax::formatter::format_source(&fmt1).expect("idempotent format");
+            assert_eq!(fmt1, fmt2);
+        }
+    }
+
+    // Deterministic xorshift64 mutation corpus over LLIR alphabet (500 cases)
+    let alphabet = b"() \n\t;\"\\abcdefghijklmnopqrstuvwxyz0123456789+-*/!=<>";
+    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+    for case_idx in 0..500usize {
+        let len = (case_idx * 7) % 192 + 1;
+        let mut buf = String::with_capacity(len);
+        for _ in 0..len {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let ch = alphabet[(rng as usize) % alphabet.len()] as char;
+            buf.push(ch);
+        }
+        let _ = llir_syntax::parser::parse(&buf);
+        let _ = llir_syntax::parser::parse_with_spans(&buf);
+        if let Ok(fmt1) = llir_syntax::formatter::format_source(&buf) {
+            let fmt2 =
+                llir_syntax::formatter::format_source(&fmt1).expect("idempotent fuzz format");
+            assert_eq!(fmt1, fmt2);
+        }
+    }
+}
+
+#[test]
+fn import_root_must_resolve() {
+    use llir_syntax::parser::parse_with_imports;
+    use std::path::Path;
+    assert!(parse_with_imports("(Ret 0)", Some(Path::new(""))).is_ok());
+    let missing = std::env::temp_dir().join(format!("llir-missing-root-{}", std::process::id()));
+    let err = parse_with_imports("(Ret 0)", Some(&missing)).unwrap_err();
+    assert!(err.to_string().contains("Cannot resolve import root"));
 }

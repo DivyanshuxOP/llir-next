@@ -1,0 +1,61 @@
+; LLIR Standard Library: HTTP Server Request & Response Helpers (std/http.llir)
+
+(Fn http_method () -> Str
+    (Ret (ReqMethod)))
+
+(Fn http_path () -> Str
+    (Ret (ReqPath)))
+
+(Fn http_body () -> Str
+    (Ret (ReqBody)))
+
+(Fn http_query ((name Str)) -> Str
+    (Ret (ReqQuery name)))
+
+(Fn http_header ((name Str)) -> Str
+    (Ret (ReqHeader name)))
+
+(Fn http_req_id () -> Str
+    (Ret (ReqId)))
+
+(Fn http_resp ((status Int) (ctype Str) (body Str)) -> Int
+    (Resp status ctype body)
+    (Ret 0))
+
+(Fn http_json_ok (body_json)
+    (Resp 200 "application/json" (Str body_json))
+    (Ret 0))
+
+(Fn http_json_val ((status Int) (val Dyn)) -> Int
+    (Resp status "application/json" (JEnc val))
+    (Ret 0))
+
+(Fn http_json_err (status msg)
+    (Resp (Int status) "application/json" (JEnc (M "error" (Str msg))))
+    (Ret 0))
+
+(Fn http_text_ok (text)
+    (Resp 200 "text/plain" (Str text))
+    (Ret 0))
+
+(Fn http_bad_request ((msg Str)) -> Int
+    (Resp 400 "application/json" (JEnc (M "error" msg)))
+    (Ret 0))
+
+(Fn http_unauthorized ((msg Str)) -> Int
+    (Resp 401 "application/json" (JEnc (M "error" msg)))
+    (Ret 0))
+
+(Fn http_not_found (msg)
+    (Resp 404 "application/json" (JEnc (M "error" (Str msg))))
+    (Ret 0))
+
+(Fn http_internal_err ((msg Str)) -> Int
+    (Resp 500 "application/json" (JEnc (M "error" msg)))
+    (Ret 0))
+
+(Fn http_body_json () -> Result
+    (Set body (ReqBody))
+    (If (== (Len body) 0)
+        (Ret (Fail "empty request body")))
+    (Ret (Result (JDec body))))

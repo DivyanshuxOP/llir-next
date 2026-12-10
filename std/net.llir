@@ -1,0 +1,34 @@
+; LLIR Standard Library: TCP Networking Helpers (std/net.llir)
+
+(Fn net_tcp_bind_listen ((sock Int) (port Int)) -> Result
+    (ErrClr)
+    (If (< sock 0)
+        (Ret (Fail "invalid socket")))
+    (B sock "127.0.0.1" port)
+    (L sock)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Do
+            (C sock)
+            (Ret (Fail err_msg))))
+    (Ret (Ok sock)))
+
+(Fn net_tcp_accept ((server_fd Int)) -> Result
+    (ErrClr)
+    (A server_fd client_fd)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok client_fd)))
+
+(Fn net_tcp_send ((fd Int) (data Str)) -> Result
+    (ErrClr)
+    (W fd data)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok 1)))
+
+(Fn net_close ((fd Int)) -> Int
+    (C fd)
+    (Ret 0))

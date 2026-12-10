@@ -1,0 +1,12 @@
+; LLIR Standard Library: HTTP Client Helpers (std/http_client.llir)
+
+(Fn http_get_body (url)
+    (Ret (Http "GET" (Str url) "" "")))
+
+(Fn http_post_json (url body_json)
+    (Ret (Http "POST" (Str url) "Content-Type: application/json" (Str body_json))))
+
+(Fn http_last_ok ()
+    (Set st (HttpStatus))
+    (If (And (>= st 200) (< st 300)) (Ret 1))
+    (Ret 0))

@@ -1,0 +1,42 @@
+; LLIR Standard Library: Filesystem Helpers (std/fs.llir)
+
+(Fn fs_exists (path)
+    (Ret (FE (Str path))))
+
+(Fn fs_read_or (path fallback)
+    (If (== (FE (Str path)) 1)
+        (Ret (FR (Str path))))
+    (Ret (Str fallback)))
+
+(Fn fs_write_ok (path content)
+    (ErrClr)
+    (FW (Str path) (Str content))
+    (If (> (Len (Err)) 0) (Ret 0))
+    (Ret 1))
+
+(Fn fs_append_ok (path content)
+    (ErrClr)
+    (FA (Str path) (Str content))
+    (If (> (Len (Err)) 0) (Ret 0))
+    (Ret 1))
+
+(Fn fs_ensure_dir (path)
+    (Ret (Mkdir (Str path))))
+
+(Fn fs_read_res ((path Str)) -> Result
+    (If (!= (FE path) 1)
+        (Ret (Fail (Cat "file not found: " path))))
+    (ErrClr)
+    (Set content (FR path))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok content)))
+
+(Fn fs_write_res ((path Str) (content Str)) -> Result
+    (ErrClr)
+    (FW path content)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok 1)))
