@@ -71,5 +71,53 @@ fn test_m6_json_and_matrix_benchmarks_compile_and_verify() {
         "unexpected matrix_mul stdout: {mat_stdout}"
     );
 
+    let mat_simd_src = root.join("benchmarks/m6/matrix_mul_simd.llir");
+    let mat_simd_bin = abs_out.join(format!("matrix_mul_simd{ext}"));
+    compile_release(&mat_simd_src, &mat_simd_bin);
+
+    let mat_simd_out = Command::new(&mat_simd_bin)
+        .env("M6_MAT_N", "16")
+        .output()
+        .expect("run matrix_mul_simd");
+    let mat_simd_stdout = String::from_utf8_lossy(&mat_simd_out.stdout);
+    assert!(
+        mat_simd_out.status.success(),
+        "matrix_mul_simd failed: stdout={mat_simd_stdout}, stderr={}",
+        String::from_utf8_lossy(&mat_simd_out.stderr)
+    );
+    assert!(
+        mat_simd_stdout.contains("MATRIX_SIMD_OK n=16 sum="),
+        "unexpected matrix_mul_simd stdout: {mat_simd_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn test_m6_ui_shadow_panel_and_gradient_compile() {
+    let out_dir = PathBuf::from(format!("target/test_m6_ui_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).expect("create temp ui test dir");
+    let abs_out = fs::canonicalize(&out_dir).expect("canonicalize ui out_dir");
+
+    let src_path = abs_out.join("ui_m6.llir");
+    let bin_path = abs_out.join(if cfg!(windows) { "ui_m6.exe" } else { "ui_m6" });
+    fs::write(
+        &src_path,
+        r#"(Import "std/ui.llir")
+(Fn draw ((win Dyn)) -> Int
+    (Call ui_shadow_panel win 10 10 200 120 30 40 55)
+    (Call ui_gradient_v win 12 12 196 32 40 80 140 20 40 80 8)
+    (Ret 0))
+(P "UI_M6_COMPILED\n")
+(Ret 0)
+"#,
+    )
+    .expect("write ui_m6.llir");
+
+    compile_release(&src_path, &bin_path);
+    let out = Command::new(&bin_path).output().expect("run ui_m6");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("UI_M6_COMPILED"));
     let _ = fs::remove_dir_all(&out_dir);
 }

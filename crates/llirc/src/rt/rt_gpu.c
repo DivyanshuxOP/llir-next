@@ -311,11 +311,60 @@ LLIR_FN LlirDynVec* llir_gpu_vec_op(const LlirDynVec* a, const LlirDynVec* b, in
 
 
 
+static void llir_cpu_matmul_f32(const float* fa, const float* fb, float* fc, size_t m, size_t k, size_t n) {
+    const size_t tile = 32;
+    for (size_t r0 = 0; r0 < m; r0 += tile) {
+        size_t r_end = (r0 + tile < m) ? (r0 + tile) : m;
+        for (size_t t0 = 0; t0 < k; t0 += tile) {
+            size_t t_end = (t0 + tile < k) ? (t0 + tile) : k;
+            for (size_t c0 = 0; c0 < n; c0 += tile) {
+                size_t c_end = (c0 + tile < n) ? (c0 + tile) : n;
+                for (size_t r = r0; r < r_end; r++) {
+                    float* crow = fc + r * n;
+                    const float* arow = fa + r * k;
+                    for (size_t t = t0; t < t_end; t++) {
+                        float av = arow[t];
+                        const float* brow = fb + t * n;
+                        size_t col = c0;
+                        for (; col + 4 <= c_end; col += 4) {
+                            crow[col]     += av * brow[col];
+                            crow[col + 1] += av * brow[col + 1];
+                            crow[col + 2] += av * brow[col + 2];
+                            crow[col + 3] += av * brow[col + 3];
+                        }
+                        for (; col < c_end; col++) {
+                            crow[col] += av * brow[col];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 LLIR_FN double llir_gpu_dot(const LlirDynVec* a, const LlirDynVec* b) {
-    LlirDynVec* prod = llir_gpu_vec_op(a, b, 1);
-    double sum = 0.0;
-    if (prod) {
-        for (size_t i = 0; i < prod->len; i++) sum += llir_val_to_flt(prod->items[i]);
+    if (!a || !b) return 0.0;
+    size_t n = a->len < b->len ? a->len : b->len;
+    if (n == 0) return 0.0;
+    if (n >= 4096 && llir_gpu_available()) {
+        LlirDynVec* prod = llir_gpu_vec_op(a, b, 1);
+        double sum = 0.0;
+        if (prod) {
+            for (size_t i = 0; i < prod->len; i++) sum += llir_val_to_flt(prod->items[i]);
+        }
+        return sum;
+    }
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        s0 += llir_val_to_flt(a->items[i])     * llir_val_to_flt(b->items[i]);
+        s1 += llir_val_to_flt(a->items[i + 1]) * llir_val_to_flt(b->items[i + 1]);
+        s2 += llir_val_to_flt(a->items[i + 2]) * llir_val_to_flt(b->items[i + 2]);
+        s3 += llir_val_to_flt(a->items[i + 3]) * llir_val_to_flt(b->items[i + 3]);
+    }
+    double sum = (s0 + s1) + (s2 + s3);
+    for (; i < n; i++) {
+        sum += llir_val_to_flt(a->items[i]) * llir_val_to_flt(b->items[i]);
     }
     return sum;
 }
@@ -349,15 +398,9 @@ LLIR_FN LlirDynVec* llir_gpu_matmul(const LlirDynVec* a, const LlirDynVec* b, in
         "  uint r = get_global_id(0); uint col = get_global_id(1);"
         "  if (r < M && col < N) { float acc = 0.0f; for (uint t = 0; t < K; t++) acc += a[r*K+t]*b[t*N+col]; c[r*N+col] = acc; }"
         "}";
-    if (!llir_gpu_exec_f32(mm_src, "llir_mm", fa, need_a, fb, need_b, fc, need_c, 1, (llir_cl_uint)m, (llir_cl_uint)k, (llir_cl_uint)n)) {
-        for (int r = 0; r < m; r++) {
-            for (int t = 0; t < k; t++) {
-                float av = fa[(size_t)r * uk + (size_t)t];
-                for (int col = 0; col < n; col++) {
-                    fc[(size_t)r * un + (size_t)col] += av * fb[(size_t)t * un + (size_t)col];
-                }
-            }
-        }
+    int use_gpu = ((double)um * (double)uk * (double)un >= 4194304.0);
+    if (!use_gpu || !llir_gpu_exec_f32(mm_src, "llir_mm", fa, need_a, fb, need_b, fc, need_c, 1, (llir_cl_uint)m, (llir_cl_uint)k, (llir_cl_uint)n)) {
+        llir_cpu_matmul_f32(fa, fb, fc, um, uk, un);
     }
     LlirDynVec* res = llir_f32_to_dynvec(fc, need_c);
     free(fa); free(fb); free(fc);

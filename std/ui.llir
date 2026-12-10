@@ -133,3 +133,29 @@
             (If (< thumb 3) (Set thumb 3))
             (Call sdl_rect win (- (+ x w) 5) (+ y (/ (* pos (- height thumb)) (- count visible))) 4 thumb 86 199 183)))
     (Ret pos))
+
+(Fn ui_shadow_panel ((win Dyn) (x Int) (y Int) (w Int) (h Int) (r Int) (g Int) (b Int)) -> Int
+    (If (Or (<= w 0) (<= h 0)) (Ret 0))
+    (Call sdl_rect win (+ x 4) (+ y 4) w h 10 13 20)
+    (Call sdl_rect win (+ x 2) (+ y 2) w h 16 21 31)
+    (Call sdl_rect win (- x 1) (- y 1) (+ w 2) (+ h 2) 64 78 104)
+    (Call sdl_rect win x y w h r g b)
+    (Ret 0))
+
+(Fn ui_gradient_v ((win Dyn) (x Int) (y Int) (w Int) (h Int) (r1 Int) (g1 Int) (b1 Int) (r2 Int) (g2 Int) (b2 Int) (steps Int)) -> Int
+    (If (Or (<= w 0) (<= h 0)) (Ret 0))
+    (Set n steps)
+    (If (< n 1) (Set n 1))
+    (If (> n h) (Set n h))
+    (Set band (/ h n))
+    (If (< band 1) (Set band 1))
+    (Set denom (If (> n 1) (- n 1) 1))
+    (For i 0 n
+        (Set sy (+ y (* i band)))
+        (Set sh band)
+        (If (>= (+ i 1) n) (Set sh (- (+ y h) sy)))
+        (Set r (+ r1 (/ (* (- r2 r1) i) denom)))
+        (Set g (+ g1 (/ (* (- g2 g1) i) denom)))
+        (Set b (+ b1 (/ (* (- b2 b1) i) denom)))
+        (Call sdl_rect win x sy w sh r g b))
+    (Ret 0))

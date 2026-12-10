@@ -365,6 +365,12 @@ def main() -> int:
             mat_bin, {"M6_MAT_N": mat_n}, runs=runs, expected_prefix=f"MATRIX_OK n={mat_n}"
         )
 
+        mat_simd_bin = tmp_dir / f"matrix_mul_simd{ext}"
+        mat_simd_build = compile_llir(llirc, ROOT / "benchmarks" / "m6" / "matrix_mul_simd.llir", mat_simd_bin)
+        mat_simd_run = bench_cpu_binary(
+            mat_simd_bin, {"M6_MAT_N": mat_n}, runs=runs, expected_prefix=f"MATRIX_SIMD_OK n={mat_n}"
+        )
+
         http_bin = tmp_dir / f"http_api{ext}"
         http_build = compile_llir(llirc, ROOT / "benchmarks" / "cli_http" / "http_api.llir", http_bin)
         http_run = bench_http(http_bin, total_requests=http_reqs, concurrency=http_conc)
@@ -383,6 +389,7 @@ def main() -> int:
         "workloads": {
             "json_parse": {"build": json_build, "run": json_run},
             "matrix_mul": {"build": mat_build, "run": mat_run},
+            "matrix_mul_simd": {"build": mat_simd_build, "run": mat_simd_run},
             "http_api": {"build": http_build, "run": http_run},
             "desktop_m5": {"build": desk_build, "run": desk_run},
         },

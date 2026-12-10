@@ -8,24 +8,24 @@
   "workloads": {
     "json_parse": {
       "build": {
-        "compile_wall_ms": 563.06,
+        "compile_wall_ms": 254.16,
         "binary_bytes": 35216,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 7046399,
-            "lex": 26366,
-            "parse": 11338,
-            "codegen": 4271299,
-            "analysis": 3008093,
-            "codegen_setup": 1999589,
-            "type_inference": 769800,
-            "symbol_analysis": 238643,
-            "lower_emit": 849921,
-            "runtime_cache": 5031786,
-            "native_compile_link": 454412200
+            "import": 3828037,
+            "lex": 21876,
+            "parse": 7590,
+            "codegen": 2045389,
+            "analysis": 1263001,
+            "codegen_setup": 787216,
+            "type_inference": 367549,
+            "symbol_analysis": 108151,
+            "lower_emit": 608867,
+            "runtime_cache": 2317377,
+            "native_compile_link": 238666156
           },
           "runtime_cache_hit": true,
           "native_compiler": "gcc",
@@ -36,39 +36,39 @@
             "generated_c_bytes": 18959
           },
           "peak_rss_bytes": 3670016,
-          "total_ns": 475781124
+          "total_ns": 249160362
         }
       },
       "run": {
         "runs": 5,
-        "min_ms": 10.85,
-        "median_ms": 10.89,
-        "p95_ms": 11.13,
-        "max_ms": 11.13,
-        "peak_rss_bytes": 262144,
+        "min_ms": 10.65,
+        "median_ms": 10.8,
+        "p95_ms": 10.87,
+        "max_ms": 10.87,
+        "peak_rss_bytes": 393216,
         "sample_output": "JSON_OK iters=2000 checksum=3070000"
       }
     },
     "matrix_mul": {
       "build": {
-        "compile_wall_ms": 476.96,
+        "compile_wall_ms": 434.25,
         "binary_bytes": 18832,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 8836203,
-            "lex": 44169,
-            "parse": 18143,
-            "codegen": 3601869,
-            "analysis": 2269274,
-            "codegen_setup": 1559752,
-            "type_inference": 512627,
-            "symbol_analysis": 196780,
-            "lower_emit": 1055721,
-            "runtime_cache": 3727843,
-            "native_compile_link": 447256999
+            "import": 6384521,
+            "lex": 34357,
+            "parse": 14258,
+            "codegen": 1881410,
+            "analysis": 1262392,
+            "codegen_setup": 856743,
+            "type_inference": 320542,
+            "symbol_analysis": 85064,
+            "lower_emit": 401586,
+            "runtime_cache": 1965456,
+            "native_compile_link": 409929906
           },
           "runtime_cache_hit": true,
           "native_compiler": "gcc",
@@ -79,39 +79,82 @@
             "generated_c_bytes": 18988
           },
           "peak_rss_bytes": 3670016,
-          "total_ns": 468174782
+          "total_ns": 422490605
         }
       },
       "run": {
         "runs": 5,
-        "min_ms": 10.69,
-        "median_ms": 10.85,
-        "p95_ms": 10.86,
-        "max_ms": 10.86,
-        "peak_rss_bytes": 262144,
+        "min_ms": 10.86,
+        "median_ms": 10.89,
+        "p95_ms": 10.96,
+        "max_ms": 10.96,
+        "peak_rss_bytes": 786432,
         "sample_output": "MATRIX_OK n=96 sum=42455248"
+      }
+    },
+    "matrix_mul_simd": {
+      "build": {
+        "compile_wall_ms": 456.71,
+        "binary_bytes": 35216,
+        "timings": {
+          "schema_version": 1,
+          "status": "ok",
+          "mode": "compile",
+          "phases_ns": {
+            "import": 10136602,
+            "lex": 28235,
+            "parse": 13927,
+            "codegen": 5913955,
+            "analysis": 4059691,
+            "codegen_setup": 3219539,
+            "type_inference": 640178,
+            "symbol_analysis": 199782,
+            "lower_emit": 1562038,
+            "runtime_cache": 3416870,
+            "native_compile_link": 425077126
+          },
+          "runtime_cache_hit": true,
+          "native_compiler": "gcc",
+          "native_linker": "gold",
+          "counts": {
+            "source_bytes": 545,
+            "tokens": 163,
+            "generated_c_bytes": 18029
+          },
+          "peak_rss_bytes": 3670016,
+          "total_ns": 448664330
+        }
+      },
+      "run": {
+        "runs": 5,
+        "min_ms": 10.8,
+        "median_ms": 10.89,
+        "p95_ms": 11.11,
+        "max_ms": 11.11,
+        "peak_rss_bytes": 1179648,
+        "sample_output": "MATRIX_SIMD_OK n=96 sum=42455248"
       }
     },
     "http_api": {
       "build": {
-        "compile_wall_ms": 320.79,
+        "compile_wall_ms": 369.18,
         "binary_bytes": 51688,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 5227970,
-            "lex": 42156,
-            "parse": 28503,
-            "codegen": 3480529,
-            "analysis": 1720234,
-            "codegen_setup": 1155406,
-            "type_inference": 444414,
-            "symbol_analysis": 120341,
-            "lower_emit": 1569604,
-            "runtime_cache": 3515517,
-            "native_compile_link": 297937003
+            "import": 7161888,
+            "lex": 51359,
+            "parse": 28584,
+            "codegen": 3537434,
+            "analysis": 2032852,
+            "codegen_setup": 1143801,
+            "type_inference": 638106,
+            "symbol_analysis": 250905,
+            "lower_emit": 1168026,
+            "runtime_cache": 2935464,
+            "native_compile_link": 344266799
           },
           "runtime_cache_hit": true,
           "native_compiler": "gcc",
@@ -121,52 +164,52 @@
             "tokens": 422,
             "generated_c_bytes": 25922
           },
-          "peak_rss_bytes": 3801088,
-          "total_ns": 312585377
+          "peak_rss_bytes": 3670016,
+          "total_ns": 361674928
         }
       },
       "run": {
         "requests": 2000,
         "concurrency": 8,
-        "total_ms": 421.89,
-        "throughput_rps": 4740.6,
-        "p50_ms": 1.325,
-        "p95_ms": 3.607,
-        "p99_ms": 5.388,
+        "total_ms": 363.94,
+        "throughput_rps": 5495.5,
+        "p50_ms": 1.166,
+        "p95_ms": 3.22,
+        "p99_ms": 4.495,
         "peak_rss_bytes": 1966080
       }
     },
     "desktop_m5": {
       "build": {
-        "compile_wall_ms": 639.19,
+        "compile_wall_ms": 620.0,
         "binary_bytes": 51600,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 9438229,
-            "lex": 226617,
-            "parse": 203507,
-            "codegen": 5187368,
-            "analysis": 3651550,
-            "codegen_setup": 1761730,
-            "type_inference": 1427310,
-            "symbol_analysis": 462214,
-            "lower_emit": 1182167,
-            "runtime_cache": 3719192,
-            "native_compile_link": 606950812
+            "import": 5837634,
+            "lex": 134593,
+            "parse": 191848,
+            "codegen": 3619966,
+            "analysis": 2404808,
+            "codegen_setup": 1118756,
+            "type_inference": 932130,
+            "symbol_analysis": 353839,
+            "lower_emit": 973060,
+            "runtime_cache": 2522268,
+            "native_compile_link": 598601833
           },
           "runtime_cache_hit": true,
           "native_compiler": "gcc",
           "native_linker": "gold",
           "counts": {
-            "source_bytes": 8703,
-            "tokens": 2430,
-            "generated_c_bytes": 36921
+            "source_bytes": 9732,
+            "tokens": 2849,
+            "generated_c_bytes": 39762
           },
-          "peak_rss_bytes": 4063232,
-          "total_ns": 629757183
+          "peak_rss_bytes": 4194304,
+          "total_ns": 613691874
         }
       },
       "run": {

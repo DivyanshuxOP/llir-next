@@ -59,7 +59,13 @@ typedef struct LlirSdlCtx {
     bool (*sdl_set_draw_color)(void* ren, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     bool (*sdl_render_clear)(void* ren);
     bool (*sdl_render_fill_rect)(void* ren, const LlirSdlFRect* rect);
+    bool (*sdl_render_fill_rects)(void* ren, const LlirSdlFRect* rects, int count);
     bool (*sdl_render_present)(void* ren);
+    LlirSdlFRect batch_rects[256];
+    int batch_count;
+    uint8_t batch_r;
+    uint8_t batch_g;
+    uint8_t batch_b;
     bool (*sdl_render_debug_text)(void* ren, float x, float y, const char* str);
     bool (*sdl_set_render_vsync)(void* ren, int vsync);
     uint32_t (*sdl_get_mouse_state)(float* x, float* y);
@@ -225,6 +231,7 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     (void)llir_sdl_load_sym(lib, "SDL_WasInit", &ctx->sdl_was_init, sizeof(ctx->sdl_was_init));
     (void)llir_sdl_load_sym(lib, "SDL_GetWindowID", &ctx->sdl_get_window_id, sizeof(ctx->sdl_get_window_id));
     (void)llir_sdl_load_sym(lib, "SDL_GetRendererName", &ctx->sdl_get_renderer_name, sizeof(ctx->sdl_get_renderer_name));
+    (void)llir_sdl_load_sym(lib, "SDL_RenderFillRects", &ctx->sdl_render_fill_rects, sizeof(ctx->sdl_render_fill_rects));
     (void)llir_sdl_load_sym(lib, "SDL_RenderDebugText", &ctx->sdl_render_debug_text, sizeof(ctx->sdl_render_debug_text));
     (void)llir_sdl_load_sym(lib, "SDL_SetRenderVSync", &ctx->sdl_set_render_vsync, sizeof(ctx->sdl_set_render_vsync));
     (void)llir_sdl_load_sym(lib, "SDL_GetMouseState", &ctx->sdl_get_mouse_state, sizeof(ctx->sdl_get_mouse_state));
@@ -387,6 +394,21 @@ LLIR_FN const char* llir_sdl_edit(LlirVal handle, const char* value, int limit) 
     return out ? out : value;
 }
 
+static int llir_sdl_flush_batch(LlirSdlCtx* ctx) {
+    if (!ctx || !ctx->ren || ctx->batch_count <= 0) return 1;
+    ctx->sdl_set_draw_color(ctx->ren, ctx->batch_r, ctx->batch_g, ctx->batch_b, 255);
+    int ok = 1;
+    if (ctx->sdl_render_fill_rects) {
+        ok = ctx->sdl_render_fill_rects(ctx->ren, ctx->batch_rects, ctx->batch_count) ? 1 : 0;
+    } else {
+        for (int i = 0; i < ctx->batch_count; i++) {
+            if (!ctx->sdl_render_fill_rect(ctx->ren, &ctx->batch_rects[i])) ok = 0;
+        }
+    }
+    ctx->batch_count = 0;
+    return ok;
+}
+
 LLIR_FN int llir_sdl_clear(LlirVal handle, int r, int g, int b) {
     llir_sdl_lock();
     LlirSdlCtx* ctx = llir_sdl_lookup_locked(handle);
@@ -394,6 +416,7 @@ LLIR_FN int llir_sdl_clear(LlirVal handle, int r, int g, int b) {
         llir_sdl_unlock();
         return 0;
     }
+    ctx->batch_count = 0;
     ctx->sdl_set_draw_color(ctx->ren, llir_sdl_clamp_u8(r), llir_sdl_clamp_u8(g), llir_sdl_clamp_u8(b), 255);
     int ok = ctx->sdl_render_clear(ctx->ren) ? 1 : 0;
     llir_sdl_unlock();
@@ -407,9 +430,25 @@ LLIR_FN int llir_sdl_rect(LlirVal handle, int x, int y, int w, int h, int r, int
         llir_sdl_unlock();
         return 0;
     }
-    ctx->sdl_set_draw_color(ctx->ren, llir_sdl_clamp_u8(r), llir_sdl_clamp_u8(g), llir_sdl_clamp_u8(b), 255);
+    if (w <= 0 || h <= 0) {
+        llir_sdl_unlock();
+        return 1;
+    }
+    uint8_t r8 = llir_sdl_clamp_u8(r);
+    uint8_t g8 = llir_sdl_clamp_u8(g);
+    uint8_t b8 = llir_sdl_clamp_u8(b);
+    int ok = 1;
+    if (ctx->batch_count > 0 &&
+        (ctx->batch_count >= 256 || ctx->batch_r != r8 || ctx->batch_g != g8 || ctx->batch_b != b8)) {
+        ok = llir_sdl_flush_batch(ctx);
+    }
+    if (ctx->batch_count == 0) {
+        ctx->batch_r = r8;
+        ctx->batch_g = g8;
+        ctx->batch_b = b8;
+    }
     LlirSdlFRect rect = { (float)x, (float)y, (float)w, (float)h };
-    int ok = ctx->sdl_render_fill_rect(ctx->ren, &rect) ? 1 : 0;
+    ctx->batch_rects[ctx->batch_count++] = rect;
     llir_sdl_unlock();
     return ok;
 }
@@ -424,6 +463,7 @@ LLIR_FN int llir_sdl_present(LlirVal handle) {
     if (ctx->frame_count == 0) {
         ctx->first_frame_ns = llir_sdl_now_ns();
     }
+    llir_sdl_flush_batch(ctx);
     int ok = ctx->sdl_render_present(ctx->ren) ? 1 : 0;
     ctx->last_frame_ns = llir_sdl_now_ns();
     ctx->frame_count++;
@@ -481,6 +521,7 @@ LLIR_FN int llir_sdl_text(LlirVal handle, const char* text, int x, int y, int r,
         llir_sdl_unlock();
         return 0;
     }
+    llir_sdl_flush_batch(ctx);
     ctx->sdl_set_draw_color(ctx->ren, llir_sdl_clamp_u8(r), llir_sdl_clamp_u8(g), llir_sdl_clamp_u8(b), 255);
     int ok = ctx->sdl_render_debug_text(ctx->ren, (float)x, (float)y, text) ? 1 : 0;
     llir_sdl_unlock();

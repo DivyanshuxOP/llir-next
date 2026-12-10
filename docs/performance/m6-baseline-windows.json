@@ -8,24 +8,24 @@
   "workloads": {
     "json_parse": {
       "build": {
-        "compile_wall_ms": 582.07,
+        "compile_wall_ms": 189.85,
         "binary_bytes": 69120,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 677600,
-            "lex": 61700,
-            "parse": 45500,
-            "codegen": 508500,
-            "analysis": 196800,
-            "codegen_setup": 99500,
-            "type_inference": 60300,
-            "symbol_analysis": 36700,
-            "lower_emit": 301600,
-            "runtime_cache": 1795500,
-            "native_compile_link": 337123800
+            "import": 223500,
+            "lex": 25100,
+            "parse": 23900,
+            "codegen": 295000,
+            "analysis": 113300,
+            "codegen_setup": 44100,
+            "type_inference": 44800,
+            "symbol_analysis": 24300,
+            "lower_emit": 176000,
+            "runtime_cache": 837000,
+            "native_compile_link": 156130700
           },
           "runtime_cache_hit": true,
           "native_compiler": "clang",
@@ -35,40 +35,40 @@
             "tokens": 153,
             "generated_c_bytes": 18959
           },
-          "peak_rss_bytes": 5894144,
-          "total_ns": 349772500
+          "peak_rss_bytes": 5885952,
+          "total_ns": 159786000
         }
       },
       "run": {
         "runs": 5,
-        "min_ms": 32.52,
-        "median_ms": 38.05,
-        "p95_ms": 56.77,
-        "max_ms": 56.77,
-        "peak_rss_bytes": 4689920,
+        "min_ms": 11.68,
+        "median_ms": 12.12,
+        "p95_ms": 34.76,
+        "max_ms": 34.76,
+        "peak_rss_bytes": 4694016,
         "sample_output": "JSON_OK iters=2000 checksum=3070000"
       }
     },
     "matrix_mul": {
       "build": {
-        "compile_wall_ms": 388.09,
+        "compile_wall_ms": 155.56,
         "binary_bytes": 57344,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 603500,
-            "lex": 83100,
-            "parse": 65500,
-            "codegen": 564300,
-            "analysis": 190900,
-            "codegen_setup": 73500,
-            "type_inference": 69500,
-            "symbol_analysis": 47700,
-            "lower_emit": 361400,
-            "runtime_cache": 2122400,
-            "native_compile_link": 355141800
+            "import": 189500,
+            "lex": 26400,
+            "parse": 30800,
+            "codegen": 239800,
+            "analysis": 80400,
+            "codegen_setup": 28100,
+            "type_inference": 31200,
+            "symbol_analysis": 20900,
+            "lower_emit": 154000,
+            "runtime_cache": 765800,
+            "native_compile_link": 142166000
           },
           "runtime_cache_hit": true,
           "native_compiler": "clang",
@@ -78,40 +78,83 @@
             "tokens": 293,
             "generated_c_bytes": 18988
           },
-          "peak_rss_bytes": 5910528,
-          "total_ns": 367926800
+          "peak_rss_bytes": 5894144,
+          "total_ns": 146175000
         }
       },
       "run": {
         "runs": 5,
-        "min_ms": 20.68,
-        "median_ms": 21.78,
-        "p95_ms": 48.02,
-        "max_ms": 48.02,
-        "peak_rss_bytes": 4886528,
+        "min_ms": 9.3,
+        "median_ms": 9.69,
+        "p95_ms": 27.49,
+        "max_ms": 27.49,
+        "peak_rss_bytes": 4870144,
         "sample_output": "MATRIX_OK n=96 sum=42455248"
+      }
+    },
+    "matrix_mul_simd": {
+      "build": {
+        "compile_wall_ms": 187.27,
+        "binary_bytes": 69120,
+        "timings": {
+          "schema_version": 1,
+          "status": "ok",
+          "mode": "compile",
+          "phases_ns": {
+            "import": 199800,
+            "lex": 21300,
+            "parse": 20600,
+            "codegen": 203800,
+            "analysis": 73700,
+            "codegen_setup": 31200,
+            "type_inference": 26900,
+            "symbol_analysis": 15600,
+            "lower_emit": 125300,
+            "runtime_cache": 683500,
+            "native_compile_link": 173230800
+          },
+          "runtime_cache_hit": true,
+          "native_compiler": "clang",
+          "native_linker": "lld",
+          "counts": {
+            "source_bytes": 545,
+            "tokens": 163,
+            "generated_c_bytes": 18029
+          },
+          "peak_rss_bytes": 5885952,
+          "total_ns": 176543900
+        }
+      },
+      "run": {
+        "runs": 5,
+        "min_ms": 10.72,
+        "median_ms": 12.47,
+        "p95_ms": 39.24,
+        "max_ms": 39.24,
+        "peak_rss_bytes": 7860224,
+        "sample_output": "MATRIX_SIMD_OK n=96 sum=42455248"
       }
     },
     "http_api": {
       "build": {
-        "compile_wall_ms": 350.48,
+        "compile_wall_ms": 220.36,
         "binary_bytes": 90624,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 688400,
-            "lex": 79100,
-            "parse": 77600,
-            "codegen": 728600,
-            "analysis": 307700,
-            "codegen_setup": 59600,
-            "type_inference": 211100,
-            "symbol_analysis": 36900,
-            "lower_emit": 406600,
-            "runtime_cache": 1646600,
-            "native_compile_link": 325963900
+            "import": 399000,
+            "lex": 44500,
+            "parse": 45100,
+            "codegen": 436000,
+            "analysis": 180500,
+            "codegen_setup": 34300,
+            "type_inference": 125600,
+            "symbol_analysis": 20600,
+            "lower_emit": 231600,
+            "runtime_cache": 1132000,
+            "native_compile_link": 201963500
           },
           "runtime_cache_hit": true,
           "native_compiler": "clang",
@@ -121,65 +164,65 @@
             "tokens": 422,
             "generated_c_bytes": 25922
           },
-          "peak_rss_bytes": 6021120,
-          "total_ns": 335543800
+          "peak_rss_bytes": 5992448,
+          "total_ns": 208031800
         }
       },
       "run": {
         "requests": 2000,
         "concurrency": 8,
-        "total_ms": 516.66,
-        "throughput_rps": 3871.0,
-        "p50_ms": 1.747,
-        "p95_ms": 4.01,
-        "p99_ms": 5.551,
-        "peak_rss_bytes": 6098944
+        "total_ms": 168.54,
+        "throughput_rps": 11866.3,
+        "p50_ms": 0.535,
+        "p95_ms": 1.32,
+        "p99_ms": 2.093,
+        "peak_rss_bytes": 6041600
       }
     },
     "desktop_m5": {
       "build": {
-        "compile_wall_ms": 364.82,
-        "binary_bytes": 83456,
+        "compile_wall_ms": 184.06,
+        "binary_bytes": 84480,
         "timings": {
           "schema_version": 1,
           "status": "ok",
           "mode": "compile",
           "phases_ns": {
-            "import": 713800,
-            "lex": 301400,
-            "parse": 350300,
-            "codegen": 2661300,
-            "analysis": 1528800,
-            "codegen_setup": 77800,
-            "type_inference": 1247600,
-            "symbol_analysis": 203200,
-            "lower_emit": 1089800,
-            "runtime_cache": 1798500,
-            "native_compile_link": 338118500
+            "import": 261800,
+            "lex": 165200,
+            "parse": 207000,
+            "codegen": 1387100,
+            "analysis": 796300,
+            "codegen_setup": 49200,
+            "type_inference": 627200,
+            "symbol_analysis": 120000,
+            "lower_emit": 578500,
+            "runtime_cache": 746200,
+            "native_compile_link": 170960500
           },
           "runtime_cache_hit": true,
           "native_compiler": "clang",
           "native_linker": "lld",
           "counts": {
-            "source_bytes": 8703,
-            "tokens": 2430,
-            "generated_c_bytes": 36921
+            "source_bytes": 9732,
+            "tokens": 2849,
+            "generated_c_bytes": 39762
           },
           "peak_rss_bytes": 6348800,
-          "total_ns": 350067600
+          "total_ns": 176016100
         }
       },
       "run": {
         "runs": 5,
-        "min_ms": 2129.71,
-        "median_ms": 2217.26,
-        "p95_ms": 2258.01,
-        "max_ms": 2258.01,
-        "peak_rss_bytes": 60694528,
+        "min_ms": 2114.64,
+        "median_ms": 2140.67,
+        "p95_ms": 2166.42,
+        "max_ms": 2166.42,
+        "peak_rss_bytes": 58368000,
         "sample_output": "M5_DESKTOP_OK frames=120",
         "frames": 120,
-        "median_avg_frame_ms": 18.477,
-        "effective_fps": 54.1
+        "median_avg_frame_ms": 17.839,
+        "effective_fps": 56.1
       }
     }
   }
