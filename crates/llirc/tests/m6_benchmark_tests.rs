@@ -121,3 +121,60 @@ fn test_m6_ui_shadow_panel_and_gradient_compile() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("UI_M6_COMPILED"));
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn test_pc_showcase_desktop_app_compiles_and_runs_headless() {
+    let root = repo_root();
+    let out_dir = PathBuf::from(format!("target/test_pc_showcase_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).expect("create showcase test dir");
+    let abs_out = fs::canonicalize(&out_dir).expect("canonicalize showcase out_dir");
+
+    let src_path = root.join("examples/pc_showcase.llir");
+    let bin_path = abs_out.join(if cfg!(windows) {
+        "pc_showcase.exe"
+    } else {
+        "pc_showcase"
+    });
+    compile_release(&src_path, &bin_path);
+
+    let sdl_path = if cfg!(windows) {
+        [
+            "C:/msys64/ucrt64/bin/SDL3.dll",
+            "C:/msys64/mingw64/bin/SDL3.dll",
+            "C:/Program Files (x86)/Steam/SDL3.dll",
+        ]
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .copied()
+    } else {
+        [
+            "/usr/lib/x86_64-linux-gnu/libSDL3.so.0",
+            "/usr/local/lib/libSDL3.so.0",
+        ]
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .copied()
+    };
+
+    if let Some(sdl) = sdl_path {
+        let run = Command::new(&bin_path)
+            .env("LLIR_SDL3_PATH", sdl)
+            .env("LLIR_SDL3_HIDDEN", "1")
+            .env("LLIR_SDL3_MAX_FRAMES", "5")
+            .output()
+            .expect("run pc_showcase");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "pc_showcase failed: stdout={stdout}, stderr={}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            stdout.contains("PC_SHOWCASE_OK frames=5"),
+            "unexpected pc_showcase stdout: {stdout}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&out_dir);
+}

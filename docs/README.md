@@ -13,6 +13,8 @@ Use this page to find the document that answers the question. Reports are tied t
 - [M2.2 memory & ownership model](M2_MEMORY_MODEL.md): scoped arenas, automatic promotion, `Shared`/`Weak` RC, and deterministic cleanup.
 - [M1–M3 completion summary](M1_M3_COMPLETION_SUMMARY.md): implemented M1–M3 modules, opcodes, CLI/LSP tooling, and cross-platform test/sanitizer evidence.
 - [M4 desktop prototype gate](M4_DESKTOP_PROTOTYPE_GATE.md): 2-candidate evaluation criteria and fixtures for native OS widgets vs. SDL3 + GPU.
+- [M5 packaging & distribution](M5_PACKAGING.md): packaged web/desktop app build, install, uninstall, and signing workflow.
+- [M4–M6 & PC desktop completion summary](M4_M6_COMPLETION_SUMMARY.md): SDL3 desktop stack, M6 benchmarks/optimizations, PC UI theme/layout widgets, and 7-cycle verification evidence.
 - [End-to-end execution plan](superpowers/plans/2026-12-08-llir-universal-language.md): ordered workstreams, exact verification gates, and the live baseline task ledger.
 - [First implementation slice: `llirc check`](superpowers/plans/2026-12-08-llirc-check-command.md): test-first plan for check-only compiler feedback.
 - [CLI typo-safety slice](superpowers/plans/2026-12-08-cli-unknown-options.md): reject unsupported flags instead of silently continuing.
@@ -25,6 +27,7 @@ Use this page to find the document that answers the question. Reports are tied t
 ## Performance
 
 - [Compiler timing output](performance/compiler-timings.md): opt-in phase JSON, platform behavior, and workload-harness usage.
+- [M6 Windows benchmark baseline](performance/m6-baseline-windows.md) and [M6 Linux benchmark baseline](performance/m6-baseline-linux.md): reproducible JSON, matrix, SIMD/GPU, HTTP, and SDL3 desktop measurements.
 - [Initial compiler frontend baseline, Dec. 8, 2026](performance/compiler-baseline-2026-12-08.md): three-run Windows/WSL2 smoke measurements with raw JSON and explicit limits.
 - [Performance, memory, and ecosystem roadmap](LLIR_PERFORMANCE_MATURITY_ROADMAP.md): goals, parser/HTTP measurement plan, resource bounds, implementation priorities, and dependency-selection gates.
 - [External library evaluation, Dec. 8, 2026](performance/library-evaluation-2026-12-08.md): source-backed shortlist with integration, licensing, footprint, and verification tradeoffs.

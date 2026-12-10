@@ -159,3 +159,145 @@
         (Set b (+ b1 (/ (* (- b2 b1) i) denom)))
         (Call sdl_rect win x sy w sh r g b))
     (Ret 0))
+
+; --- Theme Tokens (Dark / Light) ---
+
+(Fn ui_theme_dark () -> Dyn
+    (Ret (M
+        "bg_r" 16 "bg_g" 23 "bg_b" 35
+        "card_r" 28 "card_g" 37 "card_b" 54
+        "ctrl_r" 46 "ctrl_g" 56 "ctrl_b" 78
+        "hover_r" 68 "hover_g" 84 "hover_b" 114
+        "accent_r" 86 "accent_g" 199 "accent_b" 183
+        "text_r" 236 "text_g" 242 "text_b" 252
+        "muted_r" 152 "muted_g" 170 "muted_b" 196)))
+
+(Fn ui_theme_light () -> Dyn
+    (Ret (M
+        "bg_r" 238 "bg_g" 242 "bg_b" 248
+        "card_r" 255 "card_g" 255 "card_b" 255
+        "ctrl_r" 218 "ctrl_g" 226 "ctrl_b" 238
+        "hover_r" 196 "hover_g" 208 "hover_b" 226
+        "accent_r" 36 "accent_g" 132 "accent_b" 206
+        "text_r" 24 "text_g" 32 "text_b" 48
+        "muted_r" 94 "muted_g" 108 "muted_b" 130)))
+
+(Fn ui_themed_clear ((win Dyn) (theme Dyn)) -> Int
+    (Ret (Call sdl_clear win (Int (MGet theme "bg_r")) (Int (MGet theme "bg_g")) (Int (MGet theme "bg_b")))))
+
+(Fn ui_themed_card ((win Dyn) (theme Dyn) (x Int) (y Int) (w Int) (h Int)) -> Int
+    (Ret (Call ui_shadow_panel win x y w h (Int (MGet theme "card_r")) (Int (MGet theme "card_g")) (Int (MGet theme "card_b")))))
+
+(Fn ui_themed_label ((win Dyn) (theme Dyn) (text Str) (x Int) (y Int)) -> Int
+    (Ret (Call sdl_text win text x y (Int (MGet theme "text_r")) (Int (MGet theme "text_g")) (Int (MGet theme "text_b")))))
+
+(Fn ui_themed_muted ((win Dyn) (theme Dyn) (text Str) (x Int) (y Int)) -> Int
+    (Ret (Call sdl_text win text x y (Int (MGet theme "muted_r")) (Int (MGet theme "muted_g")) (Int (MGet theme "muted_b")))))
+
+(Fn ui_themed_button ((win Dyn) (theme Dyn) (label Str) (x Int) (y Int) (w Int) (h Int) (prev_down Int)) -> Int
+    (Set mx (Call sdl_mouse_x win))
+    (Set my (Call sdl_mouse_y win))
+    (Set down (Call sdl_mouse_down win))
+    (Set hovered (Call ui_hit mx my x y w h))
+    (Set r (Int (MGet theme "ctrl_r")))
+    (Set g (Int (MGet theme "ctrl_g")))
+    (Set b (Int (MGet theme "ctrl_b")))
+    (If hovered
+        (Do
+            (Set r (Int (MGet theme "hover_r")))
+            (Set g (Int (MGet theme "hover_g")))
+            (Set b (Int (MGet theme "hover_b")))
+            (If down
+                (Do
+                    (Set r (Int (MGet theme "accent_r")))
+                    (Set g (Int (MGet theme "accent_g")))
+                    (Set b (Int (MGet theme "accent_b")))))))
+    (Call sdl_rect win x y w h r g b)
+    (Call sdl_text win label (+ x 10) (+ y (/ (- h 8) 2)) (Int (MGet theme "text_r")) (Int (MGet theme "text_g")) (Int (MGet theme "text_b")))
+    (If (And (== hovered 1) (And (== down 1) (== prev_down 0)))
+        (Ret 1))
+    (Ret 0))
+
+(Fn ui_themed_progress ((win Dyn) (theme Dyn) (x Int) (y Int) (w Int) (h Int) (pct Int)) -> Int
+    (Set clamped pct)
+    (If (< clamped 0) (Set clamped 0))
+    (If (> clamped 100) (Set clamped 100))
+    (Call sdl_rect win x y w h (Int (MGet theme "ctrl_r")) (Int (MGet theme "ctrl_g")) (Int (MGet theme "ctrl_b")))
+    (Set fill_w (/ (* w clamped) 100))
+    (If (> fill_w 0)
+        (Call sdl_rect win x y fill_w h (Int (MGet theme "accent_r")) (Int (MGet theme "accent_g")) (Int (MGet theme "accent_b"))))
+    (Ret 0))
+
+; --- Layout & Reactive Tween Helpers ---
+
+(Fn ui_split_left_w ((total_w Int) (pct Int) (gap Int)) -> Int
+    (Set avail (- total_w gap))
+    (If (< avail 0) (Ret 0))
+    (Ret (/ (* avail pct) 100)))
+
+(Fn ui_split_right_x ((x Int) (total_w Int) (pct Int) (gap Int)) -> Int
+    (Ret (+ (+ x (Call ui_split_left_w total_w pct gap)) gap)))
+
+(Fn ui_split_right_w ((total_w Int) (pct Int) (gap Int)) -> Int
+    (Set left_w (Call ui_split_left_w total_w pct gap))
+    (Set rem (- (- total_w left_w) gap))
+    (If (< rem 0) (Ret 0))
+    (Ret rem))
+
+(Fn ui_center_x ((cx Int) (cw Int) (child_w Int)) -> Int
+    (Ret (+ cx (/ (- cw child_w) 2))))
+
+(Fn ui_lerp_i ((cur Int) (target Int) (num Int) (den Int)) -> Int
+    (If (<= den 0) (Ret target))
+    (Set diff (- target cur))
+    (If (And (>= diff -1) (<= diff 1)) (Ret target))
+    (Set step (/ (* diff num) den))
+    (If (And (>= step 0) (<= step 0))
+        (Ret (+ cur (If (> diff 0) 1 -1))))
+    (Ret (+ cur step)))
+
+(Fn ui_badge ((win Dyn) (text Str) (x Int) (y Int) (r Int) (g Int) (b Int)) -> Int
+    (Set bw (+ (* (Len text) 8) 14))
+    (Call sdl_rect win x y bw 22 r g b)
+    (Call sdl_text win text (+ x 7) (+ y 7) 245 250 255)
+    (Ret bw))
+
+(Fn ui_tabs ((win Dyn) (theme Dyn) (labels Dyn) (active Int) (x Int) (y Int) (tab_w Int) (h Int) (prev_down Int)) -> Int
+    (Set count (VLen labels))
+    (Set next_active active)
+    (Set mx (Call sdl_mouse_x win))
+    (Set my (Call sdl_mouse_y win))
+    (Set down (Call sdl_mouse_down win))
+    (For i 0 count
+        (Set tx (Call ui_row_x x i tab_w 6))
+        (Set is_active (And (>= i active) (<= i active)))
+        (Set bg_r (Int (MGet theme (If is_active "card_r" "ctrl_r"))))
+        (Set bg_g (Int (MGet theme (If is_active "card_g" "ctrl_g"))))
+        (Set bg_b (Int (MGet theme (If is_active "card_b" "ctrl_b"))))
+        (Call sdl_rect win tx y tab_w h bg_r bg_g bg_b)
+        (If is_active
+            (Call sdl_rect win tx (- (+ y h) 3) tab_w 3 (Int (MGet theme "accent_r")) (Int (MGet theme "accent_g")) (Int (MGet theme "accent_b"))))
+        (Call sdl_text win (Str (VGet labels i)) (+ tx 10) (+ y (/ (- h 8) 2)) (Int (MGet theme "text_r")) (Int (MGet theme "text_g")) (Int (MGet theme "text_b")))
+        (If (And (Call ui_hit mx my tx y tab_w h) (And (== down 1) (== prev_down 0)))
+            (Set next_active i)))
+    (Ret next_active))
+
+(Fn ui_slider ((win Dyn) (theme Dyn) (value Int) (min_v Int) (max_v Int) (x Int) (y Int) (w Int)) -> Int
+    (If (Or (<= w 16) (<= max_v min_v)) (Ret value))
+    (Set next_val value)
+    (If (< next_val min_v) (Set next_val min_v))
+    (If (> next_val max_v) (Set next_val max_v))
+    (Set mx (Call sdl_mouse_x win))
+    (Set my (Call sdl_mouse_y win))
+    (Set down (Call sdl_mouse_down win))
+    (If (And (== down 1) (Call ui_hit mx my x (- y 6) w 24))
+        (Do
+            (Set rel (- mx x))
+            (If (< rel 0) (Set rel 0))
+            (If (> rel w) (Set rel w))
+            (Set next_val (+ min_v (/ (* rel (- max_v min_v)) w)))))
+    (Set pct (/ (* (- next_val min_v) 100) (- max_v min_v)))
+    (Call ui_themed_progress win theme x (+ y 4) w 8 pct)
+    (Set knob_x (- (+ x (/ (* (- next_val min_v) (- w 12)) (- max_v min_v))) 0))
+    (Call sdl_rect win knob_x y 12 16 (Int (MGet theme "text_r")) (Int (MGet theme "text_g")) (Int (MGet theme "text_b")))
+    (Ret next_val))

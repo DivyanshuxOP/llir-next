@@ -1,0 +1,105 @@
+; LLIR PC Desktop Showcase (Run with LLIR_SDL3_MAX_FRAMES=0 for interactive use)
+(Import "std/ui.llir")
+(Import "std/env.llir")
+
+(Fn showcase () -> Result
+    (Set win (Try (Call sdl_open "LLIR / PC Desktop Showcase" 720 480)))
+    (Set limit (Call env_int_or "LLIR_SDL3_MAX_FRAMES" 3))
+    (Set dark_theme (Call ui_theme_dark))
+    (Set light_theme (Call ui_theme_light))
+    (Set use_dark 1)
+    (Set tab_labels (V "Overview" "Tasks" "Settings"))
+    (Set active_tab 0)
+    (Set tasks (V
+        "01  Compiler C11 codegen"
+        "02  Loop arena reclamation"
+        "03  Inline Vec accessors"
+        "04  SDL3 256-rect batching"
+        "05  Theme tokens & split layout"
+        "06  Interactive slider & tabs"
+        "07  Virtualized scroll list"
+        "08  Packaged app distribution"))
+    (Set first 0)
+    (Set note "M6 PC Ecosystem")
+    (Set focused 0)
+    (Set target_pct 78)
+    (Set anim_pct 12)
+    (Set auto_pace 1)
+    (Set prev_down 0)
+    (Set frame 0)
+
+    (While (Or (And (>= limit 0) (<= limit 0)) (< frame limit))
+        (If (Or (Call sdl_poll_quit win) (Call sdl_key_down win 41)) (Break))
+        (Set theme (If use_dark dark_theme light_theme))
+        (Set down (Call sdl_mouse_down win))
+        (Set mx (Call sdl_mouse_x win))
+        (Set my (Call sdl_mouse_y win))
+
+        (Call ui_themed_clear win theme)
+        (Call ui_gradient_v win 0 0 720 4 86 199 183 36 132 206 4)
+
+        ; Header bar
+        (If (Not (Call ui_atlas_text win "LLIR" "LIR" "GGGGGGVV44444VUHHUKIH" 24 20 3 86 199 183)) (Break))
+        (Call ui_themed_label win theme "PC DESKTOP SHOWCASE" 110 26)
+        (Call ui_badge win (If use_dark "DARK" "LIGHT") 290 20 56 128 190)
+        (If (Call ui_themed_button win theme "Toggle Theme" 560 16 136 30 prev_down)
+            (Set use_dark (If use_dark 0 1)))
+
+        ; Tabs
+        (Set active_tab (Call ui_tabs win theme tab_labels active_tab 24 64 120 32 prev_down))
+
+        ; 2-pane responsive split layout
+        (Set content_w 672)
+        (Set left_w (Call ui_split_left_w content_w 34 16))
+        (Set right_x (Call ui_split_right_x 24 content_w 34 16))
+        (Set right_w (Call ui_split_right_w content_w 34 16))
+
+        ; Left sidebar card
+        (Call ui_themed_card win theme 24 112 left_w 320)
+        (Call ui_themed_label win theme "Runtime Metrics" 40 128)
+        (Set anim_pct (Call ui_lerp_i anim_pct target_pct 1 4))
+        (Call ui_themed_muted win theme (Cat "Load: " (Str anim_pct) "%") 40 156)
+        (Call ui_themed_progress win theme 40 176 (- left_w 32) 12 anim_pct)
+        (Call ui_themed_muted win theme "Target (%)" 40 206)
+        (Set target_pct (Call ui_slider win theme target_pct 0 100 40 226 (- left_w 32)))
+        (Set auto_pace (Call ui_checkbox win "60 FPS pacing" 40 264 auto_pace prev_down))
+        (If (Call ui_themed_button win theme "Boost +10%" 40 304 (- left_w 32) 32 prev_down)
+            (Do
+                (Set target_pct (+ target_pct 10))
+                (If (> target_pct 100) (Set target_pct 100))))
+
+        ; Right main card
+        (Call ui_themed_card win theme right_x 112 right_w 320)
+        (If (And (>= active_tab 0) (<= active_tab 0))
+            (Do
+                (Call ui_themed_label win theme "Overview & Filter" (+ right_x 16) 128)
+                (If (And (== down 1) (== prev_down 0))
+                    (Set focused (Call ui_hit mx my (+ right_x 16) 152 (- right_w 32) 32)))
+                (Set note (Call ui_text_input win note focused (+ right_x 16) 152 (- right_w 32)))
+                (Set first (Call ui_scroll_list win tasks first 7 (+ right_x 16) 200 (- right_w 32)))))
+        (If (And (>= active_tab 1) (<= active_tab 1))
+            (Do
+                (Call ui_themed_label win theme "Virtualized Task Queue" (+ right_x 16) 128)
+                (Set first (Call ui_scroll_list win tasks first 9 (+ right_x 16) 158 (- right_w 32)))))
+        (If (>= active_tab 2)
+            (Do
+                (Call ui_themed_label win theme "Display & Theme Settings" (+ right_x 16) 128)
+                (Call ui_themed_muted win theme "Renderer: SDL3 256-rect batching" (+ right_x 16) 160)
+                (Call ui_themed_muted win theme "Esc or window close to exit" (+ right_x 16) 184)
+                (Call ui_gradient_v win (+ right_x 16) 220 (- right_w 32) 80 36 132 206 86 199 183 12)))
+
+        (Call ui_themed_muted win theme "Esc to close   /   Tabs & Slider interactive" 24 448)
+        (If (Not (Call sdl_present win)) (Break))
+        (Set prev_down down)
+        (Set frame (+ frame 1))
+        (If auto_pace (Call ui_frame_pace 16)))
+
+    (Call sdl_close win)
+    (If (And (>= frame 0) (<= frame 0)) (Ret (Fail "No frame rendered")))
+    (Ret (Ok frame)))
+
+(Set result (Call showcase))
+(If (Not (IsOk result))
+    (Do (P (Cat "SDL3_UNAVAILABLE: " (ResultError result) "\n")) (Ret 1)))
+(P (Cat "PC_SHOWCASE_OK frames=" (Str (Int (ResultValue result))) "\n"))
+(Ret 0)
