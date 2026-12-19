@@ -1,6 +1,91 @@
 use super::*;
 
 impl Compiler {
+    #[inline(never)]
+    pub(super) fn lower_variant_expr(
+        list: &[Expr],
+        ctx: &LoweringCtx,
+        depth: usize,
+    ) -> Result<LoweredExpr, CodegenError> {
+        if list.len() < 3 {
+            return Err(CodegenError::CompileError(
+                "Variant expects (Variant EnumName VariantName [args...])".to_string(),
+            ));
+        }
+        let ename = match &list[1] {
+            Expr::Ident(n) => n,
+            _ => {
+                return Err(CodegenError::CompileError(
+                    "Variant enum name must be an identifier".to_string(),
+                ))
+            }
+        };
+        let vname = match &list[2] {
+            Expr::Ident(n) => n,
+            _ => {
+                return Err(CodegenError::CompileError(
+                    "Variant name must be an identifier".to_string(),
+                ))
+            }
+        };
+        let einfo = ctx
+            .enums
+            .get(ename)
+            .ok_or_else(|| CodegenError::CompileError(format!("Unknown Enum '{}'", ename)))?;
+        let vinfo = einfo.variants.get(vname).ok_or_else(|| {
+            CodegenError::CompileError(format!("Unknown variant '{}' in Enum '{}'", vname, ename))
+        })?;
+        if list.len() - 3 != vinfo.fields.len() {
+            return Err(CodegenError::CompileError(format!(
+                "Variant '{}.{}' expects {} argument(s), got {}",
+                ename,
+                vname,
+                vinfo.fields.len(),
+                list.len() - 3
+            )));
+        }
+        let mut args_code = Vec::with_capacity(vinfo.fields.len());
+        for (arg_expr, expected_ty) in list[3..].iter().zip(&vinfo.fields) {
+            let lowered = Self::lower_expr(arg_expr, ctx, depth + 1)?;
+            if lowered.ty != *expected_ty
+                && !matches!(expected_ty, ValType::Dyn)
+                && !matches!(lowered.ty, ValType::Dyn)
+            {
+                return Err(CodegenError::CompileError(format!(
+                    "Variant '{}.{}' expected {:?}, got {:?}",
+                    ename, vname, expected_ty, lowered.ty
+                )));
+            }
+            let code = if matches!(expected_ty, ValType::Dyn) {
+                match lowered.ty {
+                    ValType::Dyn | ValType::Result => lowered.code,
+                    ValType::Int => format!("llir_val_int({})", lowered.code),
+                    ValType::Flt => format!("llir_val_flt({})", lowered.code),
+                    ValType::Str => format!("llir_val_str({})", lowered.code),
+                    ValType::DynVec => format!("llir_val_vec({})", lowered.code),
+                    ValType::DynMap | ValType::Struct(_) => {
+                        format!("llir_val_map({})", lowered.code)
+                    }
+                    _ => lowered.code,
+                }
+            } else if matches!(lowered.ty, ValType::Dyn | ValType::Result) {
+                match expected_ty {
+                    ValType::Int => format!("llir_val_to_int({})", lowered.code),
+                    ValType::Flt => format!("llir_val_to_flt({})", lowered.code),
+                    ValType::Str => format!("llir_val_to_str({})", lowered.code),
+                    _ => lowered.code,
+                }
+            } else {
+                lowered.code
+            };
+            args_code.push(code);
+        }
+        Ok(LoweredExpr {
+            code: format!("llir_enum_{}_{}({})", ename, vname, args_code.join(", ")),
+            ty: ValType::DynMap,
+        })
+    }
+
     pub(super) fn lower_expr(
         expr: &Expr,
         ctx: &LoweringCtx,
@@ -2115,88 +2200,7 @@ impl Compiler {
                             ty: ValType::Result,
                         })
                     }
-                    Expr::Atom(Opcode::Variant) => {
-                        if list.len() < 3 {
-                            return Err(CodegenError::CompileError(
-                                "Variant expects (Variant EnumName VariantName [args...])"
-                                    .to_string(),
-                            ));
-                        }
-                        let ename = match &list[1] {
-                            Expr::Ident(n) => n,
-                            _ => {
-                                return Err(CodegenError::CompileError(
-                                    "Variant enum name must be an identifier".to_string(),
-                                ))
-                            }
-                        };
-                        let vname = match &list[2] {
-                            Expr::Ident(n) => n,
-                            _ => {
-                                return Err(CodegenError::CompileError(
-                                    "Variant name must be an identifier".to_string(),
-                                ))
-                            }
-                        };
-                        let einfo = ctx.enums.get(ename).ok_or_else(|| {
-                            CodegenError::CompileError(format!("Unknown Enum '{}'", ename))
-                        })?;
-                        let vinfo = einfo.variants.get(vname).ok_or_else(|| {
-                            CodegenError::CompileError(format!(
-                                "Unknown variant '{}' in Enum '{}'",
-                                vname, ename
-                            ))
-                        })?;
-                        if list.len() - 3 != vinfo.fields.len() {
-                            return Err(CodegenError::CompileError(format!(
-                                "Variant '{}.{}' expects {} argument(s), got {}",
-                                ename,
-                                vname,
-                                vinfo.fields.len(),
-                                list.len() - 3
-                            )));
-                        }
-                        let mut args_code = Vec::with_capacity(vinfo.fields.len());
-                        for (arg_expr, expected_ty) in list[3..].iter().zip(&vinfo.fields) {
-                            let lowered = Self::lower_expr(arg_expr, ctx, depth + 1)?;
-                            if lowered.ty != *expected_ty
-                                && !matches!(expected_ty, ValType::Dyn)
-                                && !matches!(lowered.ty, ValType::Dyn)
-                            {
-                                return Err(CodegenError::CompileError(format!(
-                                    "Variant '{}.{}' expected {:?}, got {:?}",
-                                    ename, vname, expected_ty, lowered.ty
-                                )));
-                            }
-                            let code = if matches!(expected_ty, ValType::Dyn) {
-                                match lowered.ty {
-                                    ValType::Dyn | ValType::Result => lowered.code,
-                                    ValType::Int => format!("llir_val_int({})", lowered.code),
-                                    ValType::Flt => format!("llir_val_flt({})", lowered.code),
-                                    ValType::Str => format!("llir_val_str({})", lowered.code),
-                                    ValType::DynVec => format!("llir_val_vec({})", lowered.code),
-                                    ValType::DynMap | ValType::Struct(_) => {
-                                        format!("llir_val_map({})", lowered.code)
-                                    }
-                                    _ => lowered.code,
-                                }
-                            } else if matches!(lowered.ty, ValType::Dyn | ValType::Result) {
-                                match expected_ty {
-                                    ValType::Int => format!("llir_val_to_int({})", lowered.code),
-                                    ValType::Flt => format!("llir_val_to_flt({})", lowered.code),
-                                    ValType::Str => format!("llir_val_to_str({})", lowered.code),
-                                    _ => lowered.code,
-                                }
-                            } else {
-                                lowered.code
-                            };
-                            args_code.push(code);
-                        }
-                        Ok(LoweredExpr {
-                            code: format!("llir_enum_{}_{}({})", ename, vname, args_code.join(", ")),
-                            ty: ValType::DynMap,
-                        })
-                    }
+                    Expr::Atom(Opcode::Variant) => Self::lower_variant_expr(list, ctx, depth),
                     Expr::Atom(Opcode::Mkdir) => {
                         if list.len() != 2 {
                             return Err(CodegenError::CompileError(

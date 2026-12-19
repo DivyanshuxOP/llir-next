@@ -92,6 +92,180 @@ fn append_simple_flt_operand(
 }
 
 impl Compiler {
+    #[inline(never)]
+    pub(super) fn lower_match_stmt(
+        list: &[Expr],
+        ctx: &mut LoweringCtx,
+        pad: &str,
+        indent: usize,
+        depth: usize,
+    ) -> Result<String, CodegenError> {
+        if list.len() < 4 {
+            return Err(CodegenError::CompileError(
+                "Match expects (Match EnumName expr (Variant [binds...] body) ...)".to_string(),
+            ));
+        }
+        let ename = match &list[1] {
+            Expr::Ident(n) => n,
+            _ => {
+                return Err(CodegenError::CompileError(
+                    "Match enum name must be an identifier".to_string(),
+                ))
+            }
+        };
+        let einfo = ctx
+            .enums
+            .get(ename)
+            .ok_or_else(|| CodegenError::CompileError(format!("Unknown Enum '{}'", ename)))?;
+        let scrutinee = Self::lower_expr(&list[2], ctx, depth + 1)?;
+        let scrutinee_map_code = match scrutinee.ty {
+            ValType::Dyn | ValType::Result => {
+                format!(
+                    "(({}).tag == LLIR_VAL_MAP ? ({}).m : NULL)",
+                    scrutinee.code, scrutinee.code
+                )
+            }
+            _ => scrutinee.code,
+        };
+        let tmp_id = *ctx.loop_idx;
+        *ctx.loop_idx += 1;
+        let tmp_map = format!("_llir_m_{}", tmp_id);
+        let tmp_tag = format!("_llir_mt_{}", tmp_id);
+        let mut s = format!(
+            "{}{{\n{}    LlirDynMap* {} = {};\n{}    int {} = llir_val_to_int(llir_dynmap_get({}, \"__tag\"));\n",
+            pad, pad, tmp_map, scrutinee_map_code, pad, tmp_tag, tmp_map
+        );
+        let mut covered = HashSet::new();
+        let mut has_else = false;
+        let mut first_arm = true;
+        for arm in &list[3..] {
+            let Expr::List(arm_items) = arm else {
+                return Err(CodegenError::CompileError(
+                    "Match arm must be a list".to_string(),
+                ));
+            };
+            if arm_items.len() < 2 {
+                return Err(CodegenError::CompileError(
+                    "Match arm requires a variant/Else and a body".to_string(),
+                ));
+            }
+            let arm_name = match &arm_items[0] {
+                Expr::Ident(n) => n.as_str(),
+                _ => {
+                    return Err(CodegenError::CompileError(
+                        "Match arm name must be a variant identifier or Else".to_string(),
+                    ))
+                }
+            };
+            if arm_name == "Else" {
+                if has_else {
+                    return Err(CodegenError::CompileError(
+                        "Duplicate Else arm in Match".to_string(),
+                    ));
+                }
+                has_else = true;
+                if first_arm {
+                    s.push_str(&format!("{}    {{\n", pad));
+                } else {
+                    s.push_str(&format!("{}    else {{\n", pad));
+                }
+                Self::append_lowered_stmt(&mut s, &arm_items[1], ctx, indent + 8, depth + 1)?;
+                s.push_str(&format!("{}    }}\n", pad));
+                first_arm = false;
+                continue;
+            }
+            let vinfo = einfo.variants.get(arm_name).ok_or_else(|| {
+                CodegenError::CompileError(format!(
+                    "Unknown variant '{}' in Match on Enum '{}'",
+                    arm_name, ename
+                ))
+            })?;
+            if !covered.insert(arm_name.to_string()) {
+                return Err(CodegenError::CompileError(format!(
+                    "Duplicate Match arm '{}' for Enum '{}'",
+                    arm_name, ename
+                )));
+            }
+            let expected_len = 1 + vinfo.fields.len() + 1;
+            if arm_items.len() != expected_len {
+                return Err(CodegenError::CompileError(format!(
+                    "Match arm '{}.{}' expects {} binding(s) and 1 body",
+                    ename,
+                    arm_name,
+                    vinfo.fields.len()
+                )));
+            }
+            let kw = if first_arm { "if" } else { "else if" };
+            s.push_str(&format!(
+                "{}    {} ({} == {}) {{\n",
+                pad, kw, tmp_tag, vinfo.tag
+            ));
+            let mut saved_vars: Vec<(String, Option<ValType>)> = Vec::new();
+            for (idx, ty) in vinfo.fields.iter().enumerate() {
+                let bname = match &arm_items[1 + idx] {
+                    Expr::Ident(n) => {
+                        validate_ident(n)?;
+                        n.clone()
+                    }
+                    _ => {
+                        return Err(CodegenError::CompileError(format!(
+                            "Match binding #{} must be an identifier",
+                            idx
+                        )))
+                    }
+                };
+                let extract = match ty {
+                    ValType::Int => {
+                        format!("llir_val_to_int(llir_dynmap_get({}, \"{}\"))", tmp_map, idx)
+                    }
+                    ValType::Flt => {
+                        format!("llir_val_to_flt(llir_dynmap_get({}, \"{}\"))", tmp_map, idx)
+                    }
+                    ValType::Str => {
+                        format!("llir_val_to_str(llir_dynmap_get({}, \"{}\"))", tmp_map, idx)
+                    }
+                    _ => format!("llir_dynmap_get({}, \"{}\")", tmp_map, idx),
+                };
+                s.push_str(&format!(
+                    "{}        {} llir_v_{} = {};\n",
+                    pad,
+                    ty.c_type(),
+                    bname,
+                    extract
+                ));
+                let prev = ctx.scope.insert(bname.clone(), *ty);
+                saved_vars.push((bname, prev));
+            }
+            Self::append_lowered_stmt(
+                &mut s,
+                &arm_items[1 + vinfo.fields.len()],
+                ctx,
+                indent + 8,
+                depth + 1,
+            )?;
+            for (bname, prev) in saved_vars {
+                match prev {
+                    Some(t) => {
+                        ctx.scope.insert(bname, t);
+                    }
+                    None => {
+                        ctx.scope.remove(&bname);
+                    }
+                }
+            }
+            s.push_str(&format!("{}    }}\n", pad));
+            first_arm = false;
+        }
+        if !has_else && covered.len() != einfo.variants.len() {
+            return Err(CodegenError::CompileError(format!(
+                "Non-exhaustive Match on Enum '{}' (cover all variants or add Else)",
+                ename
+            )));
+        }
+        s.push_str(&format!("{}}}\n", pad));
+        Ok(s)
+    }
+
     pub(super) fn lower_try_arm(
         name: &str,
         ty: ValType,
@@ -362,164 +536,7 @@ impl Compiler {
                 match &list[0] {
                     Expr::Atom(Opcode::Struct | Opcode::Enum) => Ok(String::new()),
                     Expr::Atom(Opcode::Match) => {
-                        if list.len() < 4 {
-                            return Err(CodegenError::CompileError(
-                                "Match expects (Match EnumName expr (Variant [binds...] body) ...)".to_string(),
-                            ));
-                        }
-                        let ename = match &list[1] {
-                            Expr::Ident(n) => n,
-                            _ => {
-                                return Err(CodegenError::CompileError(
-                                    "Match enum name must be an identifier".to_string(),
-                                ))
-                            }
-                        };
-                        let einfo = ctx.enums.get(ename).ok_or_else(|| {
-                            CodegenError::CompileError(format!("Unknown Enum '{}'", ename))
-                        })?;
-                        let scrutinee = Self::lower_expr(&list[2], ctx, depth + 1)?;
-                        let scrutinee_map_code = match scrutinee.ty {
-                            ValType::Dyn | ValType::Result => {
-                                format!("(({}).tag == LLIR_VAL_MAP ? ({}).m : NULL)", scrutinee.code, scrutinee.code)
-                            }
-                            _ => scrutinee.code,
-                        };
-                        let tmp_id = *ctx.loop_idx;
-                        *ctx.loop_idx += 1;
-                        let tmp_map = format!("_llir_m_{}", tmp_id);
-                        let tmp_tag = format!("_llir_mt_{}", tmp_id);
-                        let mut s = format!(
-                            "{}{{\n{}    LlirDynMap* {} = {};\n{}    int {} = llir_val_to_int(llir_dynmap_get({}, \"__tag\"));\n",
-                            pad, pad, tmp_map, scrutinee_map_code, pad, tmp_tag, tmp_map
-                        );
-                        let mut covered = HashSet::new();
-                        let mut has_else = false;
-                        let mut first_arm = true;
-                        for arm in &list[3..] {
-                            let Expr::List(arm_items) = arm else {
-                                return Err(CodegenError::CompileError(
-                                    "Match arm must be a list".to_string(),
-                                ));
-                            };
-                            if arm_items.len() < 2 {
-                                return Err(CodegenError::CompileError(
-                                    "Match arm requires a variant/Else and a body".to_string(),
-                                ));
-                            }
-                            let arm_name = match &arm_items[0] {
-                                Expr::Ident(n) => n.as_str(),
-                                _ => {
-                                    return Err(CodegenError::CompileError(
-                                        "Match arm name must be a variant identifier or Else"
-                                            .to_string(),
-                                    ))
-                                }
-                            };
-                            if arm_name == "Else" {
-                                if has_else {
-                                    return Err(CodegenError::CompileError(
-                                        "Duplicate Else arm in Match".to_string(),
-                                    ));
-                                }
-                                has_else = true;
-                                if first_arm {
-                                    s.push_str(&format!("{}    {{\n", pad));
-                                } else {
-                                    s.push_str(&format!("{}    else {{\n", pad));
-                                }
-                                Self::append_lowered_stmt(
-                                    &mut s,
-                                    &arm_items[1],
-                                    ctx,
-                                    indent + 8,
-                                    depth + 1,
-                                )?;
-                                s.push_str(&format!("{}    }}\n", pad));
-                                first_arm = false;
-                                continue;
-                            }
-                            let vinfo = einfo.variants.get(arm_name).ok_or_else(|| {
-                                CodegenError::CompileError(format!(
-                                    "Unknown variant '{}' in Match on Enum '{}'",
-                                    arm_name, ename
-                                ))
-                            })?;
-                            if !covered.insert(arm_name.to_string()) {
-                                return Err(CodegenError::CompileError(format!(
-                                    "Duplicate Match arm '{}' for Enum '{}'",
-                                    arm_name, ename
-                                )));
-                            }
-                            let expected_len = 1 + vinfo.fields.len() + 1;
-                            if arm_items.len() != expected_len {
-                                return Err(CodegenError::CompileError(format!(
-                                    "Match arm '{}.{}' expects {} binding(s) and 1 body",
-                                    ename,
-                                    arm_name,
-                                    vinfo.fields.len()
-                                )));
-                            }
-                            let kw = if first_arm { "if" } else { "else if" };
-                            s.push_str(&format!("{}    {} ({} == {}) {{\n", pad, kw, tmp_tag, vinfo.tag));
-                            let mut saved_vars: Vec<(String, Option<ValType>)> = Vec::new();
-                            for (idx, ty) in vinfo.fields.iter().enumerate() {
-                                let bname = match &arm_items[1 + idx] {
-                                    Expr::Ident(n) => {
-                                        validate_ident(n)?;
-                                        n.clone()
-                                    }
-                                    _ => {
-                                        return Err(CodegenError::CompileError(format!(
-                                            "Match binding #{} must be an identifier",
-                                            idx
-                                        )))
-                                    }
-                                };
-                                let extract = match ty {
-                                    ValType::Int => format!("llir_val_to_int(llir_dynmap_get({}, \"{}\"))", tmp_map, idx),
-                                    ValType::Flt => format!("llir_val_to_flt(llir_dynmap_get({}, \"{}\"))", tmp_map, idx),
-                                    ValType::Str => format!("llir_val_to_str(llir_dynmap_get({}, \"{}\"))", tmp_map, idx),
-                                    _ => format!("llir_dynmap_get({}, \"{}\")", tmp_map, idx),
-                                };
-                                s.push_str(&format!(
-                                    "{}        {} llir_v_{} = {};\n",
-                                    pad,
-                                    ty.c_type(),
-                                    bname,
-                                    extract
-                                ));
-                                let prev = ctx.scope.insert(bname.clone(), *ty);
-                                saved_vars.push((bname, prev));
-                            }
-                            Self::append_lowered_stmt(
-                                &mut s,
-                                &arm_items[1 + vinfo.fields.len()],
-                                ctx,
-                                indent + 8,
-                                depth + 1,
-                            )?;
-                            for (bname, prev) in saved_vars {
-                                match prev {
-                                    Some(t) => {
-                                        ctx.scope.insert(bname, t);
-                                    }
-                                    None => {
-                                        ctx.scope.remove(&bname);
-                                    }
-                                }
-                            }
-                            s.push_str(&format!("{}    }}\n", pad));
-                            first_arm = false;
-                        }
-                        if !has_else && covered.len() != einfo.variants.len() {
-                            return Err(CodegenError::CompileError(format!(
-                                "Non-exhaustive Match on Enum '{}' (cover all variants or add Else)",
-                                ename
-                            )));
-                        }
-                        s.push_str(&format!("{}}}\n", pad));
-                        Ok(s)
+                        Self::lower_match_stmt(list, ctx, &pad, indent, depth)
                     }
                     Expr::Atom(Opcode::FieldSet) => {
                         if list.len() != 4 {
