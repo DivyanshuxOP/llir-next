@@ -1,0 +1,32 @@
+; Reference App #1: Native Log Analyzer (CLI + Streaming + Enum/Match + Metrics)
+; Run: llirc examples/log_analyzer/main.llir --cap=fs -o log_analyzer && ./log_analyzer --file <path>
+
+(Import "std/cli/args.llir")
+(Import "std/metrics.llir")
+
+(Enum Status
+    (OkSum Int)
+    (ErrMsg Str))
+
+(Set path (Call cli_opt_or "--file" ""))
+(If (== (Len path) 0)
+    (Do
+        (P "usage: log_analyzer --file <ints_file>\n")
+        (Ret 2)))
+
+(Set r (FSumInts path))
+(Set st (Variant Status OkSum 0))
+(If (IsOk r)
+    (Set st (Variant Status OkSum (ResultValue r)))
+    (Set st (Variant Status ErrMsg (ResultError r))))
+
+(Match Status st
+    (OkSum total
+        (Do
+            (P (Call prom_help "log_analyzer_sum" "gauge" "Streaming sum of delimited integers"))
+            (P (Call prom_sample "log_analyzer_sum" total))
+            (Ret 0)))
+    (ErrMsg msg
+        (Do
+            (P (Cat "error: " msg "\n"))
+            (Ret 1))))

@@ -2180,6 +2180,13 @@ impl Compiler {
                                     }
                                     _ => lowered.code,
                                 }
+                            } else if matches!(lowered.ty, ValType::Dyn | ValType::Result) {
+                                match expected_ty {
+                                    ValType::Int => format!("llir_val_to_int({})", lowered.code),
+                                    ValType::Flt => format!("llir_val_to_flt({})", lowered.code),
+                                    ValType::Str => format!("llir_val_to_str({})", lowered.code),
+                                    _ => lowered.code,
+                                }
                             } else {
                                 lowered.code
                             };
