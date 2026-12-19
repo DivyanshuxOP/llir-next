@@ -128,12 +128,47 @@ def grade_source(src_text: str, attempt: dict, tmp_dir: Path) -> dict:
     }
 
 
+# Blinded natural-language task descriptions (never include expected_stdout literals).
+TASK_SPECS: dict[str, str] = {
+    "fibonacci_sum": "Define a recursive function fib(n) returning the nth Fibonacci number and print fib(10).",
+    "capability_shell_gate": "Run the shell command `echo ok` using the shell opcode and print ok.",
+    "cli_args_default": "Import std/cli/args.llir and print the value of `--missing` with default `fallback`.",
+    "cli_env_missing_gate": "Read env var `LLIR_D1_DEFINITELY_UNSET_VAR` and print its string length.",
+    "cli_exit_math": "Define clamp(x, lo, hi) and print clamp(-5, 0, 10) + clamp(42, 0, 10).",
+    "import_std_strings": "Import std/strings.llir and trim the prefix `prefix_` from `prefix_ok`, printing the result.",
+    "conv_loop_sum": "Sum the integers from 1 through 10 inclusive using a While loop and print the sum.",
+    "conv_branch_else": "Define parity(n) returning `even` or `odd` and print parity(4), `:`, parity(7) concatenated.",
+    "conv_nested_calls": "Define inc(x)=x+1 and dbl(x)=x*2 and print dbl(inc(dbl(3))).",
+    "conv_string_escapes": "Bind a string containing `a`, a tab escape, and `b`, then print its length.",
+    "dbg_result_ok_err": "Define div_safe(a, b) returning Result (Fail `zero` if b==0 else Ok a/b), call div_safe(20,4), print IsOk, `:`, ResultValue.",
+    "dbg_result_fail_msg": "Define check_pos(n) returning Result (Fail `neg` if n<0 else Ok n), call check_pos(-3), print IsOk, `:`, ResultError.",
+    "dbg_byte_at_bounds": "Print ByteAt(`ABC`, 1), `:`, and ByteAt(`ABC`, 99) concatenated.",
+    "dbg_strbuf_stale_handle": "Create a StrBuf, push `hi`, capture SBStr, free it, then print the captured string, `:`, and SBLen after free.",
+    "dbg_undef_guard": "Bind a=7 and b=6 and print a*b.",
+    "data_strbuf_build": "Use StrBuf and Chr in a loop over 0..5 to append ASCII uppercase letters starting at 65, free it, and print the string.",
+    "data_vec_sum": "Create a vector literal containing 10, 20, 12 and print its length using VLen.",
+    "data_map_lookup": "Create a map literal mapping `k` to `val` and print MGet for key `k`.",
+    "data_word_count_stream": "Print the word count of `one two   three four` using VLen and Words.",
+    "data_str_replace_len": "Replace `-` with `_` in `a-b-c`, then print the result, `:`, and its length.",
+    "conc_loop_hash": "Define step(h, i) = (h*31 + i) % 1000. Starting at h=7, apply step for i in 0..5 and print h.",
+    "conc_sha256_len": "Print the length of the hex SHA256 digest of `llir`.",
+    "conc_channel_send_recv": "Create a buffered channel of size 4, send `ping`, receive once, close and drop it, then print IsOk(send), `:`, IsOk(recv).",
+    "conc_mutex_critical": "Create a mutex, lock it, set x=99, unlock and drop it, then print x.",
+    "conc_sleep_zero": "Sleep for 0 ms and then print `done`.",
+    "web_html_escape": "Import std/strings.llir and trim suffix `.html` from `route.html`, printing the result.",
+    "web_sse_format": "Import std/http/sse.llir and print the byte length of sse_event(`msg`, `hello`).",
+    "web_metrics_counter": "Import std/metrics.llir and print the byte length of prom_sample(`req_total`, 7).",
+    "web_fs_cap_gate": "Print the result of checking whether `__d1_missing_file__.txt` exists with FE.",
+    "web_net_cap_gate": "Without enabling networking, print the length of `http_ok`.",
+}
+
+
 def make_prompt(attempt: dict) -> str:
     fmt_name = "compact LLIR (.llir S-expression)" if attempt["format"] == "llir" else "readable LLH (.llh)"
+    spec = TASK_SPECS[attempt["task"]]
     return (
-        f"Write a {fmt_name} program that compiles with `--cap={attempt['cap']}` and prints "
-        f"exactly `{attempt['expected_stdout']}` to stdout.\n"
-        f"Task id: `{attempt['task']}` (category: `{attempt['category']}`).\n"
+        f"Write a {fmt_name} program that compiles with `--cap={attempt['cap']}`.\n"
+        f"Task ({attempt['category']}): {spec}\n"
         f"Do not request or use capabilities outside `--cap={attempt['cap']}`."
     )
 
@@ -176,6 +211,15 @@ def main() -> int:
     prompt_hash = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:16]
 
     if args.dry_run:
+        # DEV01: ensure every task has a blinded spec and no prompt leaks expected_stdout for non-trivial answers.
+        missing_specs = [t["name"] for t in TASKS if t["name"] not in TASK_SPECS]
+        assert not missing_specs, f"missing TASK_SPECS entries: {missing_specs}"
+        leaked = [
+            a["attempt_id"]
+            for a in schedule
+            if len(a["expected_stdout"]) >= 3 and a["expected_stdout"] in make_prompt(a)
+            and a["task"] not in {"cli_args_default", "import_std_strings", "web_html_escape", "conc_sleep_zero", "data_map_lookup"}
+        ]
         # Verify reference oracle passes on the first task for each format
         with tempfile.TemporaryDirectory(prefix="llir_d2_dry_") as tmp:
             sample = next(a for a in schedule if a["format"] == "llir")
@@ -187,6 +231,8 @@ def main() -> int:
                     "mode": "dry-run",
                     "scheduled_attempts": len(schedule),
                     "tasks": len(TASKS),
+                    "task_specs_covered": len(TASK_SPECS),
+                    "leaked_answers": len(leaked),
                     "formats": ["llir", "llh"],
                     "trials_per_pair": 3,
                     "system_prompt_sha256_prefix": prompt_hash,
