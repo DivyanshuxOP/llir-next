@@ -228,3 +228,85 @@ fn test_w3_server_cookies_form_and_csrf_e2e() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn test_w3_linear_utf8_form_decode_csrf_capacity_and_cookie_octets() {
+    let llirc = env!("CARGO_BIN_EXE_llirc");
+    let out_dir = PathBuf::from(format!("target/test_web_w3_hard_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let src = out_dir.join("w3_hard.llir");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let bin = out_dir.join(format!("w3_hard{ext}"));
+
+    fs::write(
+        &src,
+        r#"(Import "std/web/form.llir")
+(Import "std/web/cookie.llir")
+(Import "std/web/security.llir")
+(Import "std/web/html.llir")
+
+(Fn run () -> Result
+    ; 1. Percent-encoded UTF-8 (rocket emoji + accented e)
+    (Set u_res (Call web_url_decode "caf%C3%A9%20%F0%9F%9A%80"))
+    (If (Not (IsOk u_res)) (Ret (Fail "utf8 decode failed")))
+    (If (Not (EqS (Str (ResultValue u_res)) "café 🚀")) (Ret (Fail "utf8 mismatch")))
+
+    ; 2. Invalid UTF-8 rejected
+    (If (IsOk (Call web_url_decode "%FF%FE")) (Ret (Fail "invalid utf8 allowed")))
+
+    ; 3. 64 KiB linear form decode (body <= 65536)
+    (Set big "")
+    (Set chunk "abcdefghij%20klmnop")
+    (For i 0 3000
+        (Set big (Cat big chunk)))
+    (Set f_res (Call web_form_parse (Cat "k=" big) "application/x-www-form-urlencoded"))
+    (If (Not (IsOk f_res)) (Ret (Fail "large linear form failed")))
+
+    ; 4. Cookie octet validation rejects control bytes, spaces, commas
+    (If (IsOk (Call web_cookie_build "sid" "a b" "/" 60 1 1 "Lax")) (Ret (Fail "space in cookie val allowed")))
+    (If (IsOk (Call web_cookie_build "sid" "a,b" "/" 60 1 1 "Lax")) (Ret (Fail "comma in cookie val allowed")))
+
+    ; 5. CSRF replay map fails closed at capacity (1024)
+    (Set spent (M))
+    (For i 0 1024
+        (MSet spent (Cat "n" (Str i)) 1))
+    (Set tok_v (Try (Call web_csrf_issue "sec" "sess-1")))
+    (Set tok (Str tok_v))
+    (If (IsOk (Call web_csrf_verify_once "sec" "sess-1" tok 300 spent))
+        (Ret (Fail "expected csrf fail closed at capacity")))
+
+    ; 6. Safe structured HTML element escapes text
+    (Set el (Call web_el "p" (M "data-id" "1\"2") "<script>x</script>"))
+    (If (Not (EqS el "<p data-id=\"1&quot;2\">&lt;script&gt;x&lt;/script&gt;</p>"))
+        (Ret (Fail (Cat "bad web_el: " el))))
+
+    (Ret (Ok 1)))
+(Set r (Call run))
+(If (Not (IsOk r)) (Do (P (Cat "HARD_ERR: " (ResultError r) "\n")) (Ret 1)))
+(P "WEB_HARDENING_OK\n")
+(Ret 0)
+"#,
+    )
+    .unwrap();
+
+    assert!(Command::new(llirc)
+        .args([
+            src.to_str().unwrap(),
+            "--cap=net",
+            "-o",
+            bin.to_str().unwrap()
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let out = Command::new(&bin).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("WEB_HARDENING_OK"),
+        "hardening test failed: stdout={stdout}, stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&out_dir);
+}

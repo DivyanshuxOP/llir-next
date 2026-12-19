@@ -1,0 +1,48 @@
+; LLIR Standard Library: Android Audio Helpers (std/android/audio.llir)
+; Pure scalar helpers compatible with --target=android --library (ABI v2).
+
+; --- ABI v2 Handle Tag & Status Constants ---
+
+(Fn android_audio_handle_tag () -> Int (Ret 2))
+
+(Fn android_audio_ok () -> Int (Ret 0))
+(Fn android_audio_err_invalid_arg () -> Int (Ret -20))
+(Fn android_audio_err_permission () -> Int (Ret -21))
+(Fn android_audio_err_foreground () -> Int (Ret -22))
+(Fn android_audio_err_state () -> Int (Ret -23))
+(Fn android_audio_err_overflow () -> Int (Ret -24))
+(Fn android_audio_err_underrun () -> Int (Ret -25))
+
+; --- Stream State Constants ---
+
+(Fn android_audio_state_closed () -> Int (Ret 0))
+(Fn android_audio_state_open () -> Int (Ret 1))
+(Fn android_audio_state_running () -> Int (Ret 2))
+(Fn android_audio_state_stopped () -> Int (Ret 3))
+
+; --- Validation & Frame Sizing ---
+
+(Fn android_audio_is_valid_rate ((sample_rate Int)) -> Int
+    (If (Or (== sample_rate 16000) (Or (== sample_rate 44100) (== sample_rate 48000)))
+        (Ret 1))
+    (Ret 0))
+
+(Fn android_audio_is_valid_channels ((channels Int)) -> Int
+    (If (Or (== channels 1) (== channels 2)) (Ret 1))
+    (Ret 0))
+
+(Fn android_audio_is_valid_frame_ms ((frame_ms Int)) -> Int
+    (If (And (>= frame_ms 10) (<= frame_ms 40)) (Ret 1))
+    (Ret 0))
+
+(Fn android_audio_frame_bytes ((sample_rate Int) (channels Int) (frame_ms Int)) -> Int
+    (If (== (Call android_audio_is_valid_rate sample_rate) 0) (Ret -20))
+    (If (== (Call android_audio_is_valid_channels channels) 0) (Ret -20))
+    (If (== (Call android_audio_is_valid_frame_ms frame_ms) 0) (Ret -20))
+    (Ret (* (* (/ (* sample_rate frame_ms) 1000) channels) 2)))
+
+(Fn android_audio_can_start_capture ((has_perm Int) (in_foreground Int) (cur_state Int)) -> Int
+    (If (== has_perm 0) (Ret -21))
+    (If (== in_foreground 0) (Ret -22))
+    (If (Or (== cur_state 1) (== cur_state 3)) (Ret 0))
+    (Ret -23))

@@ -2,7 +2,7 @@
 
 **Research date:** 2026-12-02
 **Question:** Should LLIR absorb a website framework into the compiler/runtime, or provide it as an optional library?
-**Status:** Research memo; no implementation decision or code change is implied.
+**Status:** Historical design memo. Its optional-library recommendation has been implemented in part through W1–W5 and `examples/web_starter/`. This memo predates that work and is not a current capability inventory.
 
 **Scope note:** This is product and architecture research. It does not claim LLIR is ready to replace an established web stack or that the proposed library is implemented.
 
@@ -18,7 +18,7 @@ The recommendation is therefore **integrated web primitives plus a separate, opt
 
 The current worktree has a substantial HTTP foundation: event-driven `Serve` and `ServeTLS`, method/path `Route` dispatch, path/query/header/body request accessors, request IDs, access logging and metrics, `Resp`/`RespFile`, bounded request and response memory, per-request arenas, and `--fs-root` file containment. This is enough to build small APIs and basic server-rendered pages.
 
-The present language does not yet provide a full website-development layer. In particular, a safe response-header/cookie API, a first-party HTML template engine, form decoding/validation helpers, session/CSRF helpers, and a documented middleware composition model are not apparent as language facilities. Those features should be evaluated as a product layer, not assumed to be missing HTTP protocol support.
+At the time of this 2026-12-02 memo, the language did not provide the website-development helpers listed below. The later W1–W5 work added response headers, cookies, form/CSRF helpers, HTML escaping, static assets, progressive enhancement, and starter applications. A broader production-ready framework, middleware composition, deployment guidance, and live TLS/reverse-proxy staging remain incomplete. See the current [web framework phase](LLIR_WEB_FRAMEWORK_PHASE.md) and [capability inventory](LLIR_CAPABILITY_INVENTORY.md).
 
 `(Import "relative.llir")` reads local source at compile time, rejects absolute paths and project-root escapes, checks cycles, and applies cumulative source/token limits. It flattens imported expressions into one program; there is no package registry, version lock, or module namespace visible in that import form. The compiler also resolves an explicit set of embedded `std/*.llir` modules in `lookup_embedded_std` (`crates/llir-syntax/src/parser.rs`); adding `std/web` files requires registering them there and testing their import behavior. This provides a first-party standard-library path without a runtime plugin loader, but does not solve third-party package namespacing or versioning. Project file imports remain capability-gated and source-root confined. (See [`parser.rs`](../crates/llir-syntax/src/parser.rs) and [`codegen.rs`](../crates/llirc/src/codegen.rs).)
 

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta name="description" content="LLIR documentation directory, dual-source syntax protocol, offline documentation bundle, and agent skill download.">
+  <title>LLIR Documentation</title>
+  <link rel="icon" href="../assets/llir-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=7">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner shell">
+      <a class="brand" href="index.html" aria-label="LLIR home"><img src="../assets/llir-logo.svg" alt="LLIR"></a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation"><span></span><span></span></button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation">
+        <a href="index.html#language">Syntax</a>
+        <a href="docs.html" aria-current="page">Docs</a>
+        <a href="get-started.html">Get started</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="https://github.com/DivyanshuxOP/llir-next">GitHub ↗</a>
+        <a class="nav-cta" href="downloads.html">Download ↓</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="interior-main shell">
+    <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="index.html">Home</a><span aria-hidden="true">/</span><span>Documentation</span></nav>
+
+    <header class="page-header">
+      <h1>Documentation &amp; Reference</h1>
+      <p>Read the specifications online, or download the offline Markdown bundle and the LLIR agent skill directly.</p>
+      <div class="page-header-actions">
+        <a class="button button-primary" href="llir-docs-bundle.md" download="llir-docs-bundle.md">Download Offline Docs (.md) ↓</a>
+        <a class="button button-outline" href="llir-skill.md" download="SKILL.md">Download Agent Skill (SKILL.md) ↓</a>
+        <a class="inline-link" href="get-started.html">Quick start guide →</a>
+      </div>
+    </header>
+
+    <section class="doc-group" id="language">
+      <h2>Language &amp; Dual-Source Syntax</h2>
+      <div class="doc-table">
+        <div class="doc-row">
+          <strong>Technical Guide</strong>
+          <span>Language semantics, types, compiler pipeline, runtime behavior, and CLI flags.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/LLIR_TECHNICAL_GUIDE.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Dual-Source Syntax (.llir &amp; .llh)</strong>
+          <span>Compact S-expression agent format paired with readable brace syntax.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/DUAL_SOURCE_SYNTAX.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Source Conversion Protocol</strong>
+          <span><code>llirc convert</code> specification, lossless CST round-tripping, import relocation, and S5 measurements.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/SOURCE_CONVERSION_PROTOCOL.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>LLIR Agent Skill (SKILL.md)</strong>
+          <span>Up-to-date LLM reference covering v1.0 opcodes, <code>std/discord</code>, <code>llirc check</code>, and <code>llirc convert</code>.</span>
+          <a class="inline-link" href="llir-skill.md" download="SKILL.md">Download ↓</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-group" id="capabilities">
+      <h2>Architecture &amp; Runtime</h2>
+      <div class="doc-table">
+        <div class="doc-row">
+          <strong>Capability Inventory</strong>
+          <span>Implemented, early, and planned language and runtime features in v1.0.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/LLIR_CAPABILITY_INVENTORY.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Architecture Map</strong>
+          <span>Crate ownership, compiler flow, runtime C modules, and build paths.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/ARCHITECTURE.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Memory &amp; Ownership Model</strong>
+          <span>Scoped arenas, slab trimming, automatic promotion, and deterministic cleanup.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/M2_MEMORY_MODEL.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Security &amp; Memory Audit</strong>
+          <span><code>LLIR_FS_ROOT</code> containment, SSRF guards, capability flags, and operating limits.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/security-and-memory-audit.md">Read ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-group" id="performance">
+      <h2>Performance &amp; Roadmap</h2>
+      <div class="doc-table">
+        <div class="doc-row">
+          <strong>Codebase Scorecard &amp; Engineering Checklist</strong>
+          <span>Evidence-graded maturity ratings, measured comparisons, implementation checklist, open risks, and priority work.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/LLIR_CODEBASE_SCORECARD_2026-12-18.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Runtime Efficiency Plan</strong>
+          <span>Streaming text ops, arena slab trimming, HTTP worker-pool tuning, and Windows measurements.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/RUNTIME_EFFICIENCY_PLAN.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Windows IOCP Comparison</strong>
+          <span>Five-round loopback HTTP comparison of LLIR IOCP, Rust, Go, and Node.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/performance/windows-iocp-comparison-2026-12-03.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Product Roadmap</strong>
+          <span>Release gates, web framework phase, and multi-platform roadmap.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/LLIR_PRODUCT_ROADMAP.md">Read ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-group" id="android">
+      <h2>Android Framework (Experimental)</h2>
+      <div class="doc-table">
+        <div class="doc-row">
+          <strong>Android A1–A14 Implementation Plan</strong>
+          <span>Experimental ABI/build path, CLI and package tooling, current platform-integration gaps, and remaining device gates.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/superpowers/plans/2026-12-15-llir-android-framework-a1-a10.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Android Runtime Profile</strong>
+          <span><code>--target=android</code> runtime closure and ABI v2 lifecycle contract. The template connects lifecycle and permission callbacks through Java/JNI.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/ANDROID_RUNTIME_PROFILE.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>Local Networking &amp; Audio Contracts</strong>
+          <span>Local-network and audio contracts with selected NSD resolution and audio bridge paths. Two-device discovery/audio and broad device coverage remain open.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/ANDROID_LOCAL_NET_CONTRACT.md">Read ↗</a>
+        </div>
+        <div class="doc-row">
+          <strong>A9 Symbol Audit &amp; Benchmarks</strong>
+          <span>NDK symbol audit and host/device smoke workloads, with Android still experimental pending API 37+ behavior and repeatable physical-device coverage.</span>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/performance/android-framework-a9.md">Read ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand"><img src="../assets/llir-logo.svg" alt="LLIR" style="height: 26px;"><p>Compact language. Native output.</p></div>
+        <div class="footer-cols">
+          <div><span>Learn</span><a href="get-started.html">Get started</a><a href="downloads.html">Downloads &amp; Skill</a><a href="changelog.html">Changelog</a></div>
+          <div><span>Project</span><a href="https://github.com/DivyanshuxOP/llir-next">GitHub repository ↗</a><a href="https://github.com/DivyanshuxOP/llir-next/issues">Report an issue ↗</a></div>
+        </div>
+      </div>
+      <div class="footer-bottom"><span>LLIR · MIT License</span><span>Compiler v1.0.0</span></div>
+    </div>
+  </footer>
+</body>
+</html>

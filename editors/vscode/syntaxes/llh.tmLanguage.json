@@ -1,0 +1,46 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "LLH",
+  "scopeName": "source.llh",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#op-call" },
+    { "include": "#type" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.llh",
+      "match": "//.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.llh",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.llh",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "number": {
+      "name": "constant.numeric.llh",
+      "match": "\\b[0-9]+(?:\\.[0-9]+)?\\b"
+    },
+    "keyword": {
+      "name": "keyword.control.llh",
+      "match": "\\b(fn|let|if|else|while|for|in|loop|break|continue|return|import|print)\\b"
+    },
+    "op-call": {
+      "name": "entity.name.function.opcode.llh",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*"
+    },
+    "type": {
+      "name": "support.type.llh",
+      "match": "\\b(Int|Flt|Str|Arr|Vec|DynVec|Map|DynMap|Dyn|Result)\\b"
+    }
+  }
+}

@@ -1,6 +1,16 @@
 #include "rt_prelude.h"
 
 #ifdef LLIR_OS_RUNTIME
+#include <float.h>
+#if defined(__SSE__) && FLT_EVAL_METHOD == 0
+#include <xmmintrin.h>
+#endif
+#if defined(__x86_64__) && defined(__GNUC__) && defined(__SSE__) && FLT_EVAL_METHOD == 0
+#define LLIR_MATMUL_HAVE_AVX 1
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
+
 /* =========================================================================
  * GPU Compute Acceleration (OpenCL 1.2 Hardware GPU + CPU Tiled Fallback)
  * ========================================================================= */
@@ -244,16 +254,62 @@ LLIR_FN float* llir_dynvec_to_f32(const LlirDynVec* dv, size_t* out_n) {
     float* buf = (float*)malloc(n * sizeof(float));
     if (!buf) { *out_n = 0; return NULL; }
     for (size_t i = 0; i < n; i++) {
-        buf[i] = (float)llir_val_to_flt(dv->items[i]);
+        buf[i] = (float)llir_val_to_flt(llir_dynvec_get(dv, i));
     }
+    return buf;
+}
+
+/* Packed inputs can be read in place. Only convert the prefix used by
+   the matrix; the caller owns any temporary conversion buffer. */
+static const float* llir_matmul_input(const LlirDynVec* dv, size_t n, float** owned) {
+    if (dv->storage == LLIR_VEC_F32) return dv->packed;
+    float* buf = (float*)malloc(n * sizeof(float));
+    if (!buf) return NULL;
+    if (dv->storage == LLIR_VEC_I32) {
+        const int32_t* ints = dv->packed;
+        for (size_t i = 0; i < n; i++) buf[i] = (float)ints[i];
+        *owned = buf;
+        return buf;
+    }
+    if (dv->storage == LLIR_VEC_I64) {
+        const int64_t* ints = dv->packed;
+        for (size_t i = 0; i < n; i++) buf[i] = (float)(double)ints[i];
+        *owned = buf;
+        return buf;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const LlirVal* val = &dv->items[i];
+        if (val->tag == LLIR_VAL_INT) {
+            buf[i] = (float)(double)val->i;
+        } else if (val->tag == LLIR_VAL_FLT) {
+            buf[i] = (float)val->f;
+        } else {
+            buf[i] = (float)llir_val_to_flt(*val);
+        }
+    }
+    *owned = buf;
     return buf;
 }
 
 LLIR_FN LlirDynVec* llir_f32_to_dynvec(const float* buf, size_t n) {
     LlirDynVec* out = llir_dynvec_new();
-    for (size_t i = 0; i < n && buf; i++) {
-        llir_dynvec_push(out, llir_val_flt((double)buf[i]));
+    if (!out || !buf || n == 0) return out;
+    if (n > SIZE_MAX / sizeof(float)) {
+        llir_set_err("GPU result vector allocation overflow");
+        return out;
     }
+    /* Keep numeric GPU results packed until a mutation requires
+       the ordinary tagged representation. */
+    float* items = (float*)llir_alloc(n * sizeof(float));
+    if (!items) {
+        llir_set_err("GPU result vector allocation failed");
+        return out;
+    }
+    memcpy(items, buf, n * sizeof(float));
+    out->packed = items;
+    out->storage = LLIR_VEC_F32;
+    out->len = n;
+    out->cap = n;
     return out;
 }
 
@@ -366,32 +422,130 @@ LLIR_FN LlirDynVec* llir_gpu_vec_op(const LlirDynVec* a, const LlirDynVec* b, in
 
 
 
-static void llir_cpu_matmul_f32(const float* fa, const float* fb, float* fc, size_t m, size_t k, size_t n) {
-    const size_t tile = 32;
-    for (size_t r0 = 0; r0 < m; r0 += tile) {
-        size_t r_end = (r0 + tile < m) ? (r0 + tile) : m;
-        for (size_t t0 = 0; t0 < k; t0 += tile) {
-            size_t t_end = (t0 + tile < k) ? (t0 + tile) : k;
-            for (size_t c0 = 0; c0 < n; c0 += tile) {
-                size_t c_end = (c0 + tile < n) ? (c0 + tile) : n;
-                for (size_t r = r0; r < r_end; r++) {
-                    float* crow = fc + r * n;
-                    const float* arow = fa + r * k;
-                    for (size_t t = t0; t < t_end; t++) {
-                        float av = arow[t];
-                        const float* brow = fb + t * n;
-                        size_t col = c0;
-                        for (; col + 4 <= c_end; col += 4) {
-                            crow[col]     += av * brow[col];
-                            crow[col + 1] += av * brow[col + 1];
-                            crow[col + 2] += av * brow[col + 2];
-                            crow[col + 3] += av * brow[col + 3];
-                        }
-                        for (; col < c_end; col++) {
-                            crow[col] += av * brow[col];
-                        }
-                    }
+enum { LLIR_MATMUL_TILE = 64 };
+
+static inline void llir_matmul_row(const float* a, const float* b,
+    float* restrict c, size_t steps, size_t cols, size_t stride) {
+    size_t first = 0;
+#if defined(__SSE__) && FLT_EVAL_METHOD == 0
+    /* Preserve the increasing inner dimension order for each output. */
+    for (; cols - first >= 16; first += 16) {
+        __m128 x0 = _mm_loadu_ps(c + first);
+        __m128 x1 = _mm_loadu_ps(c + first + 4);
+        __m128 x2 = _mm_loadu_ps(c + first + 8);
+        __m128 x3 = _mm_loadu_ps(c + first + 12);
+        for (size_t t = 0; t < steps; t++) {
+            __m128 av = _mm_set1_ps(a[t]);
+            const float* row = b + t * stride + first;
+            x0 = _mm_add_ps(x0, _mm_mul_ps(av, _mm_loadu_ps(row)));
+            x1 = _mm_add_ps(x1, _mm_mul_ps(av, _mm_loadu_ps(row + 4)));
+            x2 = _mm_add_ps(x2, _mm_mul_ps(av, _mm_loadu_ps(row + 8)));
+            x3 = _mm_add_ps(x3, _mm_mul_ps(av, _mm_loadu_ps(row + 12)));
+        }
+        _mm_storeu_ps(c + first, x0);
+        _mm_storeu_ps(c + first + 4, x1);
+        _mm_storeu_ps(c + first + 8, x2);
+        _mm_storeu_ps(c + first + 12, x3);
+    }
+    if (first == cols) return;
+#endif
+    for (size_t t = 0; t < steps; t++) {
+        float av = a[t];
+        const float* row = b + t * stride;
+        size_t col = first;
+        for (; cols - col >= 4; col += 4) {
+            c[col]     += av * row[col];
+            c[col + 1] += av * row[col + 1];
+            c[col + 2] += av * row[col + 2];
+            c[col + 3] += av * row[col + 3];
+        }
+        for (; col < cols; col++) c[col] += av * row[col];
+    }
+}
+
+static size_t llir_matmul_tile_len(size_t remaining) {
+    return remaining < LLIR_MATMUL_TILE ? remaining : LLIR_MATMUL_TILE;
+}
+
+#ifdef LLIR_MATMUL_HAVE_AVX
+static int llir_matmul_has_avx(void) {
+    unsigned eax, ebx, ecx, edx;
+    const unsigned features = bit_AVX | bit_OSXSAVE;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || (ecx & features) != features) return 0;
+    /* XCR0 must enable both XMM and YMM state before executing AVX. */
+    __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
+    return (eax & 6u) == 6u;
+}
+
+__attribute__((target("avx,no-fma")))
+static void llir_matmul_row_avx(const float* a, const float* b,
+    float* restrict c, size_t steps, size_t cols, size_t stride) {
+    size_t col = 0;
+    for (; cols - col >= 32; col += 32) {
+        __m256 x0 = _mm256_loadu_ps(c + col);
+        __m256 x1 = _mm256_loadu_ps(c + col + 8);
+        __m256 x2 = _mm256_loadu_ps(c + col + 16);
+        __m256 x3 = _mm256_loadu_ps(c + col + 24);
+        for (size_t t = 0; t < steps; t++) {
+            __m256 av = _mm256_set1_ps(a[t]);
+            const float* row = b + t * stride + col;
+            x0 = _mm256_add_ps(x0, _mm256_mul_ps(av, _mm256_loadu_ps(row)));
+            x1 = _mm256_add_ps(x1, _mm256_mul_ps(av, _mm256_loadu_ps(row + 8)));
+            x2 = _mm256_add_ps(x2, _mm256_mul_ps(av, _mm256_loadu_ps(row + 16)));
+            x3 = _mm256_add_ps(x3, _mm256_mul_ps(av, _mm256_loadu_ps(row + 24)));
+        }
+        _mm256_storeu_ps(c + col, x0);
+        _mm256_storeu_ps(c + col + 8, x1);
+        _mm256_storeu_ps(c + col + 16, x2);
+        _mm256_storeu_ps(c + col + 24, x3);
+    }
+    if (col < cols) llir_matmul_row(a, b + col, c + col, steps, cols - col, stride);
+}
+#endif
+
+/* The output is separate from both read-only inputs. */
+static void llir_cpu_matmul_f32(const float* a, const float* b, float* restrict c,
+    size_t m, size_t k, size_t n) {
+    for (size_t r0 = 0; r0 < m; r0 += LLIR_MATMUL_TILE) {
+        size_t rows = llir_matmul_tile_len(m - r0);
+        for (size_t t0 = 0; t0 < k; t0 += LLIR_MATMUL_TILE) {
+            size_t steps = llir_matmul_tile_len(k - t0);
+            for (size_t c0 = 0; c0 < n; c0 += LLIR_MATMUL_TILE) {
+                size_t cols = llir_matmul_tile_len(n - c0);
+                for (size_t r = r0; r < r0 + rows; r++) {
+                    llir_matmul_row(a + r * k + t0, b + t0 * n + c0, c + r * n + c0, steps, cols, n);
                 }
+            }
+        }
+    }
+}
+
+static void llir_cpu_matmul_i32(const int32_t* a, const int32_t* b, float* restrict c,
+    size_t m, size_t k, size_t n) {
+    float b_tile[LLIR_MATMUL_TILE * LLIR_MATMUL_TILE];
+    float a_row[LLIR_MATMUL_TILE];
+#ifdef LLIR_MATMUL_HAVE_AVX
+    int use_avx = n >= 256 && llir_matmul_has_avx();
+#endif
+    for (size_t t0 = 0; t0 < k; t0 += LLIR_MATMUL_TILE) {
+        size_t steps = llir_matmul_tile_len(k - t0);
+        for (size_t c0 = 0; c0 < n; c0 += LLIR_MATMUL_TILE) {
+            size_t cols = llir_matmul_tile_len(n - c0);
+            for (size_t t = 0; t < steps; t++) {
+                const int32_t* row = b + (t0 + t) * n + c0;
+                for (size_t col = 0; col < cols; col++) b_tile[t * LLIR_MATMUL_TILE + col] = (float)row[col];
+            }
+            for (size_t r = 0; r < m; r++) {
+                const int32_t* row = a + r * k + t0;
+                for (size_t t = 0; t < steps; t++) a_row[t] = (float)row[t];
+                float* out = c + r * n + c0;
+#ifdef LLIR_MATMUL_HAVE_AVX
+                if (use_avx && cols >= 32) {
+                    llir_matmul_row_avx(a_row, b_tile, out, steps, cols, LLIR_MATMUL_TILE);
+                    continue;
+                }
+#endif
+                llir_matmul_row(a_row, b_tile, out, steps, cols, LLIR_MATMUL_TILE);
             }
         }
     }
@@ -405,21 +559,21 @@ LLIR_FN double llir_gpu_dot(const LlirDynVec* a, const LlirDynVec* b) {
         LlirDynVec* prod = llir_gpu_vec_op(a, b, 1);
         double sum = 0.0;
         if (prod) {
-            for (size_t i = 0; i < prod->len; i++) sum += llir_val_to_flt(prod->items[i]);
+            for (size_t i = 0; i < prod->len; i++) sum += llir_val_to_flt(llir_dynvec_get(prod, i));
         }
         return sum;
     }
     double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        s0 += llir_val_to_flt(a->items[i])     * llir_val_to_flt(b->items[i]);
-        s1 += llir_val_to_flt(a->items[i + 1]) * llir_val_to_flt(b->items[i + 1]);
-        s2 += llir_val_to_flt(a->items[i + 2]) * llir_val_to_flt(b->items[i + 2]);
-        s3 += llir_val_to_flt(a->items[i + 3]) * llir_val_to_flt(b->items[i + 3]);
+        s0 += llir_val_to_flt(llir_dynvec_get(a, i))     * llir_val_to_flt(llir_dynvec_get(b, i));
+        s1 += llir_val_to_flt(llir_dynvec_get(a, i + 1)) * llir_val_to_flt(llir_dynvec_get(b, i + 1));
+        s2 += llir_val_to_flt(llir_dynvec_get(a, i + 2)) * llir_val_to_flt(llir_dynvec_get(b, i + 2));
+        s3 += llir_val_to_flt(llir_dynvec_get(a, i + 3)) * llir_val_to_flt(llir_dynvec_get(b, i + 3));
     }
     double sum = (s0 + s1) + (s2 + s3);
     for (; i < n; i++) {
-        sum += llir_val_to_flt(a->items[i]) * llir_val_to_flt(b->items[i]);
+        sum += llir_val_to_flt(llir_dynvec_get(a, i)) * llir_val_to_flt(llir_dynvec_get(b, i));
     }
     return sum;
 }
@@ -435,35 +589,47 @@ LLIR_FN LlirDynVec* llir_gpu_matmul(const LlirDynVec* a, const LlirDynVec* b, in
     size_t need_a = um * uk;
     size_t need_b = uk * un;
     size_t need_c = um * un;
-    if (need_c > SIZE_MAX / sizeof(float)) {
+    if (need_a > SIZE_MAX / sizeof(float) || need_b > SIZE_MAX / sizeof(float) ||
+        need_c > SIZE_MAX / sizeof(float)) {
         llir_set_err("GPUMatMul allocation overflow");
         return llir_dynvec_new();
     }
-    size_t na = 0, nb = 0;
-    float* fa = llir_dynvec_to_f32(a, &na);
-    float* fb = llir_dynvec_to_f32(b, &nb);
-    if (na < need_a || nb < need_b) {
-        free(fa); free(fb);
+    if (!a || !b || a->len < need_a || b->len < need_b) {
         llir_set_err("GPUMatMul dimension mismatch");
         return llir_dynvec_new();
     }
-    float* fc = (float*)calloc(need_c, sizeof(float));
-    if (!fc) { free(fa); free(fb); return llir_dynvec_new(); }
+    LlirDynVec* res = llir_dynvec_new();
+    if (!res) return NULL;
+    const char* matmul_mode = getenv("LLIR_GPU_MATMUL");
+    int force_cpu = matmul_mode && strcmp(matmul_mode, "cpu") == 0;
+    uint64_t min_ops = llir_gpu_matmul_min_ops();
+    int use_gpu = !force_cpu && ((double)um * (double)uk * (double)un >= (double)min_ops);
+    int packed_cpu = a->storage == LLIR_VEC_I32 && b->storage == LLIR_VEC_I32 &&
+        (!use_gpu || !llir_gpu_ensure());
+    float* owned_a = NULL;
+    float* owned_b = NULL;
+    const float* fa = packed_cpu ? NULL : llir_matmul_input(a, need_a, &owned_a);
+    const float* fb = fa ? llir_matmul_input(b, need_b, &owned_b) : NULL;
+    float* fc = (packed_cpu || fb) ? (float*)llir_alloc(need_c * sizeof(float)) : NULL;
+    if (!fc) {
+        free(owned_a);
+        free(owned_b);
+        llir_set_err("GPUMatMul allocation failed");
+        return res;
+    }
     const char* mm_src =
         "__kernel void llir_mm(__global const float* a, __global const float* b, __global float* c, uint M, uint K, uint N) {"
         "  uint r = get_global_id(0); uint col = get_global_id(1);"
         "  if (r < M && col < N) { float acc = 0.0f; for (uint t = 0; t < K; t++) acc += a[r*K+t]*b[t*N+col]; c[r*N+col] = acc; }"
         "}";
-    const char* matmul_mode = getenv("LLIR_GPU_MATMUL");
-    int force_cpu = matmul_mode && strcmp(matmul_mode, "cpu") == 0;
-    uint64_t min_ops = llir_gpu_matmul_min_ops();
-    int use_gpu = !force_cpu && ((double)um * (double)uk * (double)un >= (double)min_ops);
-    int gpu_ok = use_gpu && llir_gpu_exec_f32(
+    int gpu_ok = !packed_cpu && use_gpu && llir_gpu_exec_f32(
         mm_src, "llir_mm", fa, need_a, fb, need_b, fc, need_c,
         1, (llir_cl_uint)m, (llir_cl_uint)k, (llir_cl_uint)n);
     g_llir_gpu_last_matmul_used_opencl = gpu_ok;
     if (!gpu_ok) {
-        llir_cpu_matmul_f32(fa, fb, fc, um, uk, un);
+        memset(fc, 0, need_c * sizeof(float));
+        if (packed_cpu) llir_cpu_matmul_i32(a->packed, b->packed, fc, um, uk, un);
+        else llir_cpu_matmul_f32(fa, fb, fc, um, uk, un);
     }
     const char* bench_env = getenv("LLIR_GPU_BENCH");
     if (bench_env && strcmp(bench_env, "1") == 0) {
@@ -478,8 +644,12 @@ LLIR_FN LlirDynVec* llir_gpu_matmul(const LlirDynVec* a, const LlirDynVec* b, in
             printf("[LLIR_MATMUL_BACKEND:cpu-tiled device=%s reason=%s]\n", device, reason);
         }
     }
-    LlirDynVec* res = llir_f32_to_dynvec(fc, need_c);
-    free(fa); free(fb); free(fc);
+    res->packed = fc;
+    res->storage = LLIR_VEC_F32;
+    res->len = need_c;
+    res->cap = need_c;
+    free(owned_a);
+    free(owned_b);
     return res;
 }
 

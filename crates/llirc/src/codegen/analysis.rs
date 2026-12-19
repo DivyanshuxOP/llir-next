@@ -15,6 +15,7 @@ fn fast_path_op_allowed(op: &Opcode) -> bool {
         Opcode::ReqMethod
             | Opcode::ReqPath
             | Opcode::ReqBody
+            | Opcode::RespHeader
             | Opcode::Resp
             | Opcode::Route
             | Opcode::Param
@@ -22,6 +23,7 @@ fn fast_path_op_allowed(op: &Opcode) -> bool {
             | Opcode::ReqHeader
             | Opcode::ReqId
             | Opcode::HttpHeader
+            | Opcode::HttpRespHeader
             | Opcode::ArgCount
             | Opcode::ArgGet
             | Opcode::JGet
@@ -43,12 +45,20 @@ fn fast_path_op_allowed(op: &Opcode) -> bool {
             | Opcode::Words
             | Opcode::Join
             | Opcode::Starts
+            | Opcode::ByteAt
+            | Opcode::Chr
+            | Opcode::SBNew
+            | Opcode::SBPush
+            | Opcode::SBStr
+            | Opcode::SBLen
+            | Opcode::SBFree
             | Opcode::Ends
             | Opcode::Trim
             | Opcode::Lower
             | Opcode::Upper
             | Opcode::Rep
             | Opcode::UrlEnc
+            | Opcode::UrlDec
             | Opcode::VecNew
             | Opcode::VecLit
             | Opcode::Push

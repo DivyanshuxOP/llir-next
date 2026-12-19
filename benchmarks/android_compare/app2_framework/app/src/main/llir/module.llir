@@ -1,0 +1,17 @@
+(Import "std/android.llir")
+
+(Fn lifecycle_step ((cur Int) (ev Int)) -> Int
+    (Ret (Call android_lifecycle_next_state cur ev)))
+(Export lifecycle_step)
+
+(Fn encode_pkt ((room Str) (peer Str) (seq Int) (payload Str)) -> Str
+    (Ret (Call android_net_encode_frame room peer seq payload)))
+(Export encode_pkt)
+
+(Fn accept_pkt ((room Str) (last_seq Int) (pkt Str)) -> Int
+    (Ret (Call android_net_should_accept_frame room last_seq pkt)))
+(Export accept_pkt)
+
+(Fn audio_bytes ((rate Int) (ch Int) (ms Int)) -> Int
+    (Ret (Call android_audio_frame_bytes rate ch ms)))
+(Export audio_bytes)

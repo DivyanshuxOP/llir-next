@@ -1,0 +1,9 @@
+(Set total 0)
+(For n 1 10000
+    (Set x n)
+    (While (> x 1)
+        (If (== (% x 2) 0)
+            (Set x (/ x 2))
+            (Set x (+ (* 3 x) 1)))
+        (Set total (+ total 1))))
+(P (Cat "steps=" (Str total)))

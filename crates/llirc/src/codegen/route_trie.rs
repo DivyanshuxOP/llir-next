@@ -122,6 +122,7 @@ impl Compiler {
         let mut rctx = LoweringCtx {
             fn_sigs: ctx.fn_sigs,
             structs: ctx.structs,
+            enums: ctx.enums,
             promoted_globals: ctx.promoted_globals,
             promoted_struct_globals: ctx.promoted_struct_globals,
             scope: &mut route_scope,

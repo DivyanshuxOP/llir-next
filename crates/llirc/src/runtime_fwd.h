@@ -52,13 +52,16 @@ typedef enum LlirValTag {
 
 typedef struct LlirVal {
     LlirValTag tag;
-    int64_t i;
-    double f;
-    char* s;
-    LlirDynVec* v;
-    LlirDynMap* m;
-    LlirShared* sh;
+    union {
+        int64_t i;
+        double f;
+        char* s;
+        LlirDynVec* v;
+        LlirDynMap* m;
+        LlirShared* sh;
+    };
 } LlirVal;
+_Static_assert(sizeof(LlirVal) == 16U, "LlirVal must remain 16 bytes");
 
 typedef struct LlirSqlBind {
     int kind;
@@ -104,13 +107,22 @@ extern double llir_round_digits(double v, int digits);
 extern const char* llir_str_sub(const char* s, int start, int len);
 extern int llir_str_idx(const char* s, const char* needle);
 extern int llir_str_starts(const char* s, const char* prefix);
+extern int llir_byte_at(const char* s, int idx);
+extern char* llir_chr(int code);
+extern int llir_sb_new(void);
+extern int llir_sb_push(int handle, const char* s);
+extern char* llir_sb_str(int handle);
+extern int llir_sb_len(int handle);
+extern int llir_sb_free(int handle);
 extern int llir_str_ends(const char* s, const char* suffix);
 extern const char* llir_str_trim(const char* s);
 extern const char* llir_str_lower(const char* s);
 extern const char* llir_str_upper(const char* s);
 extern const char* llir_str_replace(const char* s, const char* old_s, const char* new_s);
 extern const char* llir_url_encode(const char* src);
+extern const char* llir_url_decode_form(const char* src);
 extern LlirDynVec* llir_str_split(const char* s, const char* sep);
+extern int llir_str_word_count(const char* s);
 extern LlirDynVec* llir_str_words(const char* s);
 extern const char* llir_str_join(const LlirDynVec* dv, const char* sep);
 
@@ -223,12 +235,44 @@ extern const char* llir_json_encode_val(LlirVal v);
 extern const char* llir_json_encode_map(const LlirMap* m);
 extern const char* llir_json_encode_vec(const LlirVec* v);
 
+#ifndef LLIR_RT_EXPORT
+static inline int llir_i32_from_u32_inline(uint32_t value) {
+    return value <= 0x7fffffffU
+        ? (int)value
+        : ((-0x7fffffff - 1) + (int)(value - 0x80000000U));
+}
+static inline int llir_add(int a, int b) {
+    return llir_i32_from_u32_inline((uint32_t)a + (uint32_t)b);
+}
+static inline int llir_sub(int a, int b) {
+    return llir_i32_from_u32_inline((uint32_t)a - (uint32_t)b);
+}
+static inline int llir_mul(int a, int b) {
+    return llir_i32_from_u32_inline((uint32_t)a * (uint32_t)b);
+}
+static inline int llir_div(int a, int b) {
+    if (b == 0 || (a == (-0x7fffffff - 1) && b == -1)) {
+        abort();
+    }
+    return a / b;
+}
+static inline double llir_fdiv(double a, double b) {
+    return b != 0.0 ? a / b : 0.0;
+}
+static inline int llir_mod(int a, int b) {
+    if (b == 0 || (a == (-0x7fffffff - 1) && b == -1)) {
+        abort();
+    }
+    return a % b;
+}
+#else
 extern int llir_add(int a, int b);
 extern int llir_sub(int a, int b);
 extern int llir_mul(int a, int b);
 extern int llir_div(int a, int b);
 extern double llir_fdiv(double a, double b);
 extern int llir_mod(int a, int b);
+#endif
 
 extern LlirArr* llir_arr_new(int size);
 extern void llir_arr_put(LlirArr* arr, int idx, int val);
@@ -242,6 +286,7 @@ extern char* llir_read_file_owned(const char* path);
 extern void llir_write_file_str(const char* path, const char* content);
 extern void llir_append_file_str(const char* path, const char* content);
 extern int llir_file_exists(const char* path);
+extern LlirVal llir_file_sum_ints(const char* path);
 extern int llir_mkdir(const char* path);
 extern LlirDynVec* llir_dir_list(const char* path);
 
@@ -305,6 +350,8 @@ extern void llir_sock_resp(int s, int status, const char* ctype, const char* bod
 extern void llir_sock_resp_n(int s, int status, const char* ctype, const char* body, size_t body_len);
 extern int llir_sock_resp_header(const char* name, const char* value);
 extern void llir_sock_resp_file(int s, const char* path);
+extern void llir_sock_resp_file_type(int s, const char* path, const char* ctype);
+extern const char* llir_http_resp_header(const char* name);
 extern LlirHttpRequest* llir_sock_read_req(int s);
 extern LlirHttpRequest* llir_sock_read_req_ka(int s, LlirConnBuf* cbuf);
 
@@ -320,6 +367,7 @@ extern int llir_ws_send(int handle, const char* msg);
 extern const char* llir_ws_recv(int handle);
 extern void llir_ws_close(int handle);
 extern int llir_ws_eof(int handle);
+extern int llir_ws_close_code(int handle);
 
 extern int llir_rx_match(const char* pat, const char* s);
 extern LlirDynVec* llir_rx_find(const char* pat, const char* s);

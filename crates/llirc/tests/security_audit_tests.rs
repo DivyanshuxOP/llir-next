@@ -1427,7 +1427,22 @@ static void llir_test_v05_promotion(void) {
     LlirDynVec* dv = llir_dynvec_new();
     llir_dynvec_push(dv, llir_val_str(llir_strdup("nested-req-item")));
     llir_dynmap_set(gmap, "k2", llir_val_vec(dv));
+    LlirDynVec* ints = llir_dynvec_new();
+    if (!ints || !llir_dynvec_push(ints, llir_val_int(INT32_MIN)) ||
+        !llir_dynvec_push(ints, llir_val_int(INT64_MAX)) ||
+        !llir_dynmap_set(gmap, "ints", llir_val_vec(ints))) exit(1);
     llir_req_arena_leave();
+
+    LlirVal promoted = llir_dynmap_get(gmap, "ints");
+    LlirVal first = llir_dynvec_get(promoted.v, 0);
+    if (promoted.tag != LLIR_VAL_VEC || first.tag != LLIR_VAL_INT || first.i != INT32_MIN ||
+        llir_dynvec_get(promoted.v, 1).i != INT64_MAX ||
+        !llir_dynvec_set(promoted.v, 1, llir_val_str("mixed")) ||
+        llir_dynvec_get(promoted.v, 0).i != INT32_MIN ||
+        llir_dynvec_get(promoted.v, 1).tag != LLIR_VAL_STR) {
+        fprintf(stderr, "packed integer promotion or materialization failed\n");
+        exit(1);
+    }
 
     LlirVal v1 = llir_dynmap_get(gmap, "k1");
     if (v1.tag != LLIR_VAL_STR || !v1.s || strcmp(v1.s, "hello-slab-promoted") != 0) {
@@ -1442,6 +1457,13 @@ static void llir_test_v05_promotion(void) {
     if (!llir_dynvec_push(v0.v, llir_val_int(7)) || v0.v->len != 1 || v0.v->cap < 1 ||
         llir_dynvec_get(v0.v, 0).i != 7) {
         fprintf(stderr, "lazy vector growth failed\n");
+        exit(1);
+    }
+    llir_req_arena_enter();
+    int widened = llir_dynvec_set(v0.v, 0, llir_val_int(INT64_MIN));
+    llir_req_arena_leave();
+    if (!widened || llir_dynvec_get(v0.v, 0).i != INT64_MIN) {
+        fprintf(stderr, "integer update did not survive request cleanup\n");
         exit(1);
     }
     LlirVal v2 = llir_dynmap_get(gmap, "k2");
@@ -2763,7 +2785,7 @@ static int llir_test_reuseport_bind(int expect_second) {
     return 0;
 }
 "#;
-    c_code.insert_str(main_pos, &bind_probe);
+    c_code.insert_str(main_pos, bind_probe);
     let main_pos = c_code.find(main_marker).unwrap() + main_marker.len();
     c_code.insert_str(
         main_pos,
@@ -3570,6 +3592,53 @@ fn test_v10_ingress_buffer_budget_rejects_growth_and_recovers() {
     use std::net::TcpStream;
     use std::time::Duration;
 
+    fn read_complete_http_response(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 512];
+        let mut expected_len = None;
+        loop {
+            if let Some(expected) = expected_len {
+                if response.len() >= expected {
+                    response.truncate(expected);
+                    return Ok(response);
+                }
+            }
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "connection closed before complete HTTP response",
+                ));
+            }
+            if response.len() + n > 4096 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "test response exceeds 4 KiB",
+                ));
+            }
+            response.extend_from_slice(&chunk[..n]);
+            if expected_len.is_none() {
+                if let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let body_start = header_end + 4;
+                    let headers = String::from_utf8_lossy(&response[..header_end]);
+                    let content_len = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    });
+                    let Some(content_len) = content_len else {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "response omitted valid Content-Length",
+                        ));
+                    };
+                    expected_len = Some(body_start + content_len);
+                }
+            }
+        }
+    }
+
     let (port, mut child, exe_path) = spawn_test_server(
         r#"(Serve "127.0.0.1" PORT
             (Route "GET" "/ping" (Resp 200 "text/plain" "pong"))
@@ -3596,8 +3665,11 @@ fn test_v10_ingress_buffer_budget_rejects_growth_and_recovers() {
     overloaded_conn
         .write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
         .expect("write competing request");
-    let mut overloaded = String::new();
-    let overloaded_read = overloaded_conn.read_to_string(&mut overloaded);
+    let overloaded_read = read_complete_http_response(&mut overloaded_conn);
+    let overloaded = overloaded_read
+        .as_ref()
+        .map(|response| String::from_utf8_lossy(response).into_owned())
+        .unwrap_or_default();
     drop(overloaded_conn);
     drop(slow);
 
@@ -3619,8 +3691,9 @@ fn test_v10_ingress_buffer_budget_rejects_growth_and_recovers() {
 
     assert!(
         overloaded_read.is_ok(),
-        "over-budget partial request did not get a response: {:?}",
-        overloaded_read
+        "over-budget partial request did not get a complete response: {:?}; bytes={}",
+        overloaded_read,
+        overloaded
     );
     assert!(
         overloaded.starts_with("HTTP/1.1 503 Service Unavailable"),
@@ -5561,7 +5634,7 @@ static int llir_test_private_network_ranges(void) {
 
 #[test]
 fn test_http_cli_fallback_treats_body_as_literal_data() {
-    let rt = include_str!("../src/rt/rt_net_sql.c");
+    let rt = include_str!("../src/rt/rt_http_client.c");
     assert!(
         rt.contains("argv[argc++] = \"--data-raw\";"),
         "curl fallback must preserve a body beginning with '@' as literal bytes"
@@ -5574,7 +5647,17 @@ fn test_http_cli_fallback_treats_body_as_literal_data() {
 
 #[test]
 fn test_windows_system_libraries_use_system32_search() {
-    let rt = include_str!("../src/rt/rt_net_sql.c");
+    let rt = concat!(
+        include_str!("../src/rt/rt_net_sql.c"),
+        "\n",
+        include_str!("../src/rt/rt_http_client.c"),
+        "\n",
+        include_str!("../src/rt/rt_process.c"),
+        "\n",
+        include_str!("../src/rt/rt_sqlite.c"),
+        "\n",
+        include_str!("../src/rt/rt_ws.c"),
+    );
     for name in ["winhttp.dll", "winsqlite3.dll", "bcrypt.dll"] {
         let safe_load = format!("LoadLibraryExA(\"{name}\", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)");
         assert!(
@@ -5584,6 +5667,17 @@ fn test_windows_system_libraries_use_system32_search() {
     }
     assert!(!rt.contains("LoadLibraryA(\"winhttp.dll\")"));
     assert!(!rt.contains("LoadLibraryA(\"winsqlite3.dll\")"));
+    for name in ["sqlite3.dll", "libssl-3-x64.dll", "libssl-1_1-x64.dll"] {
+        assert!(
+            rt.contains(&format!("\"{name}\", NULL,"))
+                && rt.contains("LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32"),
+            "optional library {name} must be loaded only from the application directory or System32"
+        );
+        assert!(
+            !rt.contains(&format!("LoadLibraryA(\"{name}\")")),
+            "optional library {name} must not use the legacy search order"
+        );
+    }
 }
 
 #[cfg(windows)]

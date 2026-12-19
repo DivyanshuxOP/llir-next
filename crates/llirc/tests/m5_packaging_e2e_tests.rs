@@ -187,7 +187,7 @@ fn test_m5_packaged_desktop_app_from_clean_install_dir() {
     let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
         .args([
             desk_llir.to_str().unwrap(),
-            "--cap=ffi",
+            "--cap=ffi,env",
             "-o",
             desk_bin.to_str().unwrap(),
         ])

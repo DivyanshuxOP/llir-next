@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta name="description" content="LLIR is a compact, statically typed systems language with dual .llir and .llh syntax that compiles through C11 to native binaries.">
+  <title>LLIR — Write compact. Ship native.</title>
+  <link rel="icon" href="../assets/llir-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=7">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner shell">
+      <a class="brand" href="#top" aria-label="LLIR home">
+        <img src="../assets/llir-logo.svg" alt="LLIR">
+      </a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation">
+        <span></span><span></span>
+      </button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation">
+        <a href="#language">Syntax</a>
+        <a href="docs.html">Docs</a>
+        <a href="get-started.html">Get started</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="https://github.com/DivyanshuxOP/llir-next">GitHub ↗</a>
+        <a class="nav-cta" href="downloads.html">Download ↓</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" id="top">
+      <div class="hero-copy">
+        <h1>Write compact.<br><span>Build native.</span></h1>
+        <p class="hero-lede">LLIR is a statically typed systems language for agents and engineers. Write compact <code>.llir</code> or human-readable <code>.llh</code>, convert losslessly with <code>llirc convert</code>, and compile through C11 to standalone Windows and Linux binaries.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="get-started.html">Get started →</a>
+          <a class="button button-outline" href="downloads.html">Downloads &amp; Skill ↓</a>
+          <a class="inline-link" href="docs.html">Read the docs ↗</a>
+        </div>
+        <dl class="spec-strip">
+          <div><dt>Backend</dt><dd>C11 → native</dd></div>
+          <div><dt>Sources</dt><dd>.llir ↔ .llh</dd></div>
+          <div><dt>Targets</dt><dd>Windows + Linux</dd></div>
+        </dl>
+      </div>
+
+      <div class="workbench" aria-label="Interactive LLIR and LLH code workbench">
+        <div class="workbench-bar">
+          <div class="workbench-tabs" role="tablist" aria-label="Source format">
+            <button class="workbench-tab" type="button" role="tab" aria-selected="true" data-tab="llir">app.llir</button>
+            <button class="workbench-tab" type="button" role="tab" aria-selected="false" data-tab="llh">app.llh</button>
+          </div>
+          <button class="copy-btn" type="button" data-copy-active>Copy</button>
+        </div>
+        <pre class="workbench-code" data-pane="llir"><code><span class="tok-cm">; Compact agent format (fewer tokens)</span>
+(<span class="tok-kw">Fn</span> <span class="tok-fn">square</span> ((x Int)) -> Int (<span class="tok-kw">Ret</span> (* x x)))
+
+(<span class="tok-kw">Set</span> nums (<span class="tok-kw">V</span> 2 3 4))
+(<span class="tok-kw">Set</span> total 0)
+(<span class="tok-kw">Each</span> n nums
+  (<span class="tok-kw">Set</span> total (+ total (<span class="tok-kw">Call</span> <span class="tok-fn">square</span> n))))
+(<span class="tok-kw">P</span> total)</code></pre>
+        <pre class="workbench-code" data-pane="llh" hidden><code><span class="tok-cm">// Human-readable format (llirc convert)</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">square</span>(x: Int) -> Int {
+    <span class="tok-kw">return</span> x * x;
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">main</span>() -> Int {
+    <span class="tok-kw">let</span> nums = [2, 3, 4];
+    <span class="tok-kw">let</span> total = 0;
+    <span class="tok-kw">for</span> n <span class="tok-kw">in</span> nums {
+        total = total + square(n);
+    }
+    print(total);
+}</code></pre>
+        <div class="workbench-foot">
+          <span id="workbench-cmd">llirc app.llir -o app</span>
+          <span>output: <strong>29</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="band shell" id="language">
+      <div class="section-split">
+        <h2>One compiler,<br>two lossless syntaxes.</h2>
+        <p class="section-lead">Agents generate token-efficient <code>.llir</code> S-expressions; humans inspect and edit brace-syntax <code>.llh</code>. Both lower to the same type checker, capability model, and C11 backend without runtime overhead.</p>
+      </div>
+
+      <div class="syntax-compare">
+        <div class="syntax-pane">
+          <div class="syntax-pane-head"><span>Compact agent source</span><span>llirc convert app.llh --to compact</span></div>
+          <pre><code>(Import "std/math.llir")
+(Set cfg (M "host" "127.0.0.1" "port" 8080))
+(If (MHas cfg "port")
+    (P (MGet cfg "port"))
+    (P "missing"))</code></pre>
+        </div>
+        <div class="syntax-pane">
+          <div class="syntax-pane-head"><span>Readable human source</span><span>llirc convert app.llir --to human</span></div>
+          <pre><code>import "std/math.llir";
+fn main() -> Int {
+    let cfg = {"host": "127.0.0.1", "port": 8080};
+    if (@MHas(cfg, "port")) {
+        print(@MGet(cfg, "port"));
+    } else {
+        print("missing");
+    }
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="ruled-list">
+        <div class="ruled-row">
+          <h3>Lossless round-trips</h3>
+          <p>Comments, string escapes, operator precedence, and relative imports stay intact across <code>llirc convert</code>.</p>
+          <code>llirc convert app.llir --to human -o app.llh</code>
+        </div>
+        <div class="ruled-row">
+          <h3>Escape hatch for any opcode</h3>
+          <p>Any runtime primitive without dedicated <code>.llh</code> sugar remains directly callable with <code>@Op(...)</code>.</p>
+          <code>@Resp(200, "text/plain", "ok")</code>
+        </div>
+        <div class="ruled-row">
+          <h3>Explicit failure &amp; safety</h3>
+          <p>Typed <code>Result</code> handling, capability flags (<code>--cap=net</code>), and <code>LLIR_FS_ROOT</code> containment stay enforced in C.</p>
+          <code>llirc check app.llh</code>
+        </div>
+      </div>
+    </section>
+
+    <section class="band obsidian" id="stack">
+      <div class="shell">
+        <div class="section-split">
+          <h2>What ships in v1.0<br>and what is still maturing.</h2>
+          <p class="section-lead">LLIR v1.0.0 is a working native compiler and modular C runtime. Planned platform milestones are labeled clearly.</p>
+        </div>
+
+        <div class="ruled-list">
+          <div class="ruled-row">
+            <h3>CLI &amp; Automation</h3>
+            <p>Native scripts, streaming text ops, filesystem containment, process control, and <code>llirc check</code> / <code>fmt</code> / <code>convert</code>.</p>
+            <span class="status-pill status-live">Available</span>
+          </div>
+          <div class="ruled-row">
+            <h3>HTTP, TLS &amp; Data</h3>
+            <p>HTTP/1.1 worker-pool server (IOCP on Windows, epoll on Linux), <code>ServeTLS</code>, parameterized SQLite, JSON, and WebSockets.</p>
+            <span class="status-pill status-live">Available</span>
+          </div>
+          <div class="ruled-row">
+            <h3>Desktop UI &amp; GPU</h3>
+            <p>Win32/ncurses widgets, SDL3 rendering adapter, and OpenCL 1.2 compute with AVX/CPU fallback.</p>
+            <span class="status-pill status-early">Early</span>
+          </div>
+          <div class="ruled-row">
+            <h3>Web Framework &amp; Android</h3>
+            <p>W1–W5 provide HTTP helpers, progressive enhancement, and starter apps. Android has an ABI v2 and a working experimental template with partial platform bridges.</p>
+            <span class="status-pill status-early">Early</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band shell" id="performance">
+      <div class="section-split">
+        <h2>Measured workloads,<br>not universal claims.</h2>
+        <p class="section-lead">Every number below comes from a named fixture, compiler flag set, and machine configuration. Inspect the full reports before extrapolating.</p>
+      </div>
+
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Workload</th>
+              <th>Metric</th>
+              <th>LLIR measurement</th>
+              <th>Comparison / baseline</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Windows Loopback HTTP (<code>GET /bench</code>, 2 CPUs)</td>
+              <td>Throughput (5-round median, <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/performance/windows-iocp-comparison-2026-12-03.md">method ↗</a>)</td>
+              <td>14,092 req/s (IOCP)</td>
+              <td>Go <code>net/http</code>: 14,309 req/s</td>
+            </tr>
+            <tr>
+              <td>Windows <code>word_count</code> CLI (15 alternating runs)</td>
+              <td>Peak working set / wall time (<a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/RUNTIME_EFFICIENCY_PLAN.md">report ↗</a>)</td>
+              <td>4.96 MiB / 6.94 ms</td>
+              <td>Down from 12.04 MiB / 16.38 ms</td>
+            </tr>
+            <tr>
+              <td>Dual-source CLI (<code>sales_total/main.llir</code>)</td>
+              <td><code>o200k_base</code> tokens / <code>llirc check</code> (<a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/SOURCE_CONVERSION_PROTOCOL.md">report ↗</a>)</td>
+              <td>74 tok / 11.28 ms (5.54 MiB)</td>
+              <td><code>.llh</code>: 89 tok / 11.72 ms (5.59 MiB)</td>
+            </tr>
+            <tr>
+              <td>Dual-source HTTP (<code>examples/web_server.llir</code>)</td>
+              <td><code>o200k_base</code> tokens / <code>llirc check</code> (<a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/blob/master/docs/SOURCE_CONVERSION_PROTOCOL.md">report ↗</a>)</td>
+              <td>122 tok / 10.88 ms (5.41 MiB)</td>
+              <td><code>.llh</code>: 150 tok / 11.17 ms (5.48 MiB)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">Windows 11 measurements using <code>target/release/llirc.exe</code>. <a class="inline-link" href="docs.html#performance">Browse all benchmark reports ↗</a></p>
+    </section>
+
+    <section class="band obsidian">
+      <div class="shell section-split">
+        <div>
+          <h2>Start building or<br>install the agent skill.</h2>
+          <p class="section-lead" style="margin-top: 14px;">Download the v1.0.0 compiler, grab the offline reference bundle, or drop <code>SKILL.md</code> into your coding agent.</p>
+        </div>
+        <div class="hero-actions" style="margin-top: 8px;">
+          <a class="button button-lime" href="get-started.html">Follow quick start →</a>
+          <a class="button button-outline" style="color: var(--obsidian-ink); border-color: var(--obsidian-line);" href="downloads.html#skill">Download Skill &amp; Docs ↓</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <img src="../assets/llir-logo.svg" alt="LLIR" style="height: 26px;">
+          <p>Compact language. Native output.</p>
+        </div>
+        <div class="footer-cols">
+          <div>
+            <span>Learn</span>
+            <a href="get-started.html">Get started</a>
+            <a href="docs.html">Documentation</a>
+            <a href="downloads.html">Downloads &amp; Skill</a>
+            <a href="changelog.html">Changelog</a>
+          </div>
+          <div>
+            <span>Project</span>
+            <a href="https://github.com/DivyanshuxOP/llir-next">GitHub repository ↗</a>
+            <a href="https://github.com/DivyanshuxOP/llir-next/tree/master/examples">Examples ↗</a>
+            <a href="https://github.com/DivyanshuxOP/llir-next/issues">Report an issue ↗</a>
+          </div>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>LLIR · MIT License</span>
+        <span>Compiler v1.0.0 · Dual-Source .llir/.llh</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

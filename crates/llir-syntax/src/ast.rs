@@ -29,6 +29,7 @@ pub enum Opcode {
     // HTTP & Webhooks
     Http,
     HttpStatus,
+    HttpRespHeader,
 
     // Storage & KV & SQL
     KVSet,
@@ -60,11 +61,19 @@ pub enum Opcode {
     Join,
     Starts,
     Ends,
+    ByteAt,
+    Chr,
+    SBNew,
+    SBPush,
+    SBStr,
+    SBLen,
+    SBFree,
     Trim,
     Lower,
     Upper,
     Rep,
     UrlEnc,
+    UrlDec,
 
     // Dynamic Vectors & Maps
     VecNew,
@@ -87,6 +96,7 @@ pub enum Opcode {
     FileRead,
     FileAppend,
     FileExists,
+    FSumInts,
     Mkdir,
     DirList,
 
@@ -100,6 +110,7 @@ pub enum Opcode {
     WSRecv,
     WSPoll,
     WSEof,
+    WSCloseCode,
     WSClose,
 
     // Regex & CSV
@@ -203,12 +214,16 @@ pub enum Opcode {
 
     // Typed records
     Struct,
+    Enum,
+    Variant,
+    Match,
     New,
     Field,
     FieldSet,
 
     // Functions
     Fn,
+    Export,
     Call,
 
     // Memory & Arrays

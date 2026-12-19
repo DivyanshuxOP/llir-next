@@ -49,14 +49,18 @@ impl Compiler {
                         | Opcode::ReqHeader
                         | Opcode::ReqId
                         | Opcode::HttpHeader
+                        | Opcode::HttpRespHeader
                         | Opcode::ArgGet
                         | Opcode::Param
                         | Opcode::SubStr
                         | Opcode::Trim
+                        | Opcode::Chr
+                        | Opcode::SBStr
                         | Opcode::Lower
                         | Opcode::Upper
                         | Opcode::Rep
                         | Opcode::UrlEnc
+                        | Opcode::UrlDec
                         | Opcode::Join
                         | Opcode::TFmt
                         | Opcode::UUID
@@ -110,6 +114,7 @@ impl Compiler {
                         Opcode::Upgrade
                         | Opcode::ChanSend
                         | Opcode::ChanRecv
+                        | Opcode::FSumInts
                         | Opcode::FFIOpen
                         | Opcode::FFISym
                         | Opcode::FFICall0
@@ -159,7 +164,7 @@ impl Compiler {
                         | Opcode::GPUMatMul
                         | Opcode::GPUKernel,
                     ) => Ok(ValType::DynVec),
-                    Expr::Atom(Opcode::MapLit) => Ok(ValType::DynMap),
+                    Expr::Atom(Opcode::MapLit | Opcode::Variant) => Ok(ValType::DynMap),
                     Expr::Atom(Opcode::New) => {
                         if list.len() < 2 {
                             return Err(CodegenError::CompileError(
@@ -320,6 +325,11 @@ impl Compiler {
                         | Opcode::EqSCT
                         | Opcode::Has
                         | Opcode::Starts
+                        | Opcode::ByteAt
+                        | Opcode::SBNew
+                        | Opcode::SBPush
+                        | Opcode::SBLen
+                        | Opcode::SBFree
                         | Opcode::Ends
                         | Opcode::Idx
                         | Opcode::VLen
@@ -332,6 +342,7 @@ impl Compiler {
                         | Opcode::WSSend
                         | Opcode::WSPoll
                         | Opcode::WSEof
+                        | Opcode::WSCloseCode
                         | Opcode::RxMatch
                         | Opcode::GPUAvailable
                         | Opcode::TParse

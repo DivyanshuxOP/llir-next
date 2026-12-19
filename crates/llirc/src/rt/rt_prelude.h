@@ -76,9 +76,23 @@ typedef void* llir_s3_lib_t;
 #endif
 #endif
 
-#ifdef LLIR_RT_EXPORT
+#if defined(LLIR_RT_LIBRARY)
+#if defined(_WIN32)
 #define LLIR_FN
 #define LLIR_GLOBAL
+#else
+#define LLIR_FN __attribute__((visibility("hidden")))
+#define LLIR_GLOBAL __attribute__((visibility("hidden")))
+#endif
+#elif defined(LLIR_RT_EXPORT)
+#define LLIR_FN
+#define LLIR_GLOBAL
+#else
+#define LLIR_FN static inline
+#define LLIR_GLOBAL static
+#endif
+
+#if defined(LLIR_RT_EXPORT) || defined(LLIR_RT_LIBRARY)
 #ifdef LLIR_RT_FLAT_INC
 #include "runtime_fwd.h"
 #else
@@ -109,10 +123,16 @@ struct LlirArr {
     int* data;
 };
 
+enum { LLIR_VEC_TAGGED, LLIR_VEC_I32, LLIR_VEC_I64, LLIR_VEC_F32 };
+
 struct LlirDynVec {
-    LlirVal* items;
+    union {
+        LlirVal* items;
+        void* packed;
+    };
     size_t len;
     size_t cap;
+    int storage;
 };
 
 typedef struct LlirDynMapEntry {
@@ -153,6 +173,13 @@ typedef struct LlirSB {
     size_t cap;
 } LlirSB;
 
+typedef struct LlirUrlParts {
+    int is_tls;
+    int port;
+    char host[256];
+    char path[1024];
+} LlirUrlParts;
+
 /* Cross-module internal symbols shared across rt_*.c units */
 extern _Thread_local int g_llir_tls_sock;
 extern _Thread_local int g_llir_tls_keep_alive;
@@ -190,9 +217,20 @@ extern int llir_fs_exists_safe(const char* path);
 extern int llir_fs_mkdir_safe(const char* path);
 extern void llir_fs_dir_list_safe(const char* path, void (*emit_cb)(void*, const char*), void* ctx);
 extern void llir_http_thread_cleanup(void);
+extern int llir_hdr_is_safe(const char* s);
+extern void llir_http_resp_headers_reset(void);
+extern void llir_http_resp_headers_append(const char* data, size_t len);
+extern void llir_sql_close_worker_read_db(void);
+extern const char* llir_exec_argv_status(const char* const* argv, int* out_code);
+extern int llir_parse_url(const char* url, LlirUrlParts* out);
+extern int llir_private_net_blocked(void);
+extern int llir_resolve_validate_host(const char* host, int port, int is_http, char* out_ip, size_t out_ip_cap);
+struct sockaddr;
+extern int llir_sockaddr_is_private(const struct sockaddr* sa);
+extern int llir_host_resolves_private_ipv4(const char* host, int port);
+extern int llir_sb_reserve_append(LlirSB* sb, size_t extra);
+extern uint64_t llir_monotonic_ms(void);
 #else
-#define LLIR_FN static inline
-#define LLIR_GLOBAL static
 typedef struct LlirHttpRequest {
     const char* method;
     const char* path;
@@ -223,11 +261,13 @@ LLIR_FN int llir_arg_count(void);
 LLIR_FN int llir_flt_to_int(double v);
 LLIR_FN double llir_fdiv(double a, double b);
 LLIR_FN void llir_str_take_read(const char** var, char** owned_slot, char* read);
+LLIR_FN int llir_str_word_count(const char* s);
 LLIR_FN char* llir_kv_get_owned(const char* key);
 LLIR_FN char* llir_read_file_owned(const char* path);
 LLIR_FN const char* llir_arg_get(int idx);
 LLIR_FN int llir_ws_poll(int handle, int timeout_ms);
 LLIR_FN int llir_ws_eof(int handle);
+LLIR_FN int llir_ws_close_code(int handle);
 LLIR_FN const char* llir_base64_encode(const char* text);
 LLIR_FN const char* llir_base64_decode(const char* encoded);
 LLIR_FN void llir_sock_resp_n(int s, int status, const char* ctype, const char* body, size_t body_len);
@@ -235,7 +275,13 @@ LLIR_FN void llir_sock_resp(int s, int status, const char* ctype, const char* bo
 LLIR_FN void llir_resp_headers_reset(void);
 LLIR_FN int llir_sock_resp_header(const char* name, const char* value);
 LLIR_FN void llir_sock_resp_file(int s, const char* path);
+LLIR_FN void llir_sock_resp_file_type(int s, const char* path, const char* ctype);
+LLIR_FN void llir_http_resp_headers_reset(void);
+LLIR_FN void llir_http_resp_headers_append(const char* data, size_t len);
+LLIR_FN const char* llir_http_resp_header(const char* name);
+LLIR_FN const char* llir_url_decode_form(const char* src);
 LLIR_FN int llir_tls_ev_active(void);
+LLIR_FN void llir_sql_close_worker_read_db(void);
 LLIR_FN LlirHttpRequest* llir_tls_ev_get_req(void);
 LLIR_FN int llir_tls_ev_get_keep_alive(void);
 LLIR_FN void llir_sock_serve_set_fast_handler(int (*fast_handler)(int));

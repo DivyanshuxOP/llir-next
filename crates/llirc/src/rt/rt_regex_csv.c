@@ -375,12 +375,12 @@ LLIR_FN const char* llir_csv_encode(const LlirDynVec* rows) {
     llir_sb_init(&sb);
     if (!rows) return llir_sb_finish_scratch(&sb);
     for (size_t r = 0; r < rows->len; r++) {
-        LlirVal rv = rows->items[r];
+        LlirVal rv = llir_dynvec_get(rows, r);
         if (rv.tag != LLIR_VAL_VEC || !rv.v) continue;
         if (r > 0) llir_sb_append_n(&sb, "\n", 1);
         for (size_t c = 0; c < rv.v->len; c++) {
             if (c > 0) llir_sb_append_n(&sb, ",", 1);
-            const char* cell = llir_val_to_str(rv.v->items[c]);
+            const char* cell = llir_val_to_str(llir_dynvec_get(rv.v, c));
             int needs_q = 0;
             for (const char* p = cell; *p; p++) {
                 if (*p == ',' || *p == '"' || *p == '\n' || *p == '\r') { needs_q = 1; break; }

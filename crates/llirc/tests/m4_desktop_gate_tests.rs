@@ -335,7 +335,7 @@ fn test_m4_prototype_candidates_compile_and_probe_cleanly() {
     let build_dash = Command::new(env!("CARGO_BIN_EXE_llirc"))
         .args([
             dash.to_str().unwrap(),
-            "--cap=ffi",
+            "--cap=ffi,env",
             "-o",
             dash_exe.to_str().unwrap(),
         ])

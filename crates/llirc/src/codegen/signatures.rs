@@ -232,6 +232,118 @@ impl Compiler {
         Ok(structs)
     }
 
+    pub(super) fn collect_enum_declarations(
+        program: &Program,
+    ) -> Result<HashMap<String, EnumInfo>, CodegenError> {
+        let mut enums = HashMap::new();
+        let empty_structs = HashMap::new();
+        for expr in &program.exprs {
+            let Expr::List(list) = expr else { continue };
+            if list.first() != Some(&Expr::Atom(Opcode::Enum)) {
+                continue;
+            }
+            if list.len() < 3 {
+                return Err(CodegenError::CompileError(
+                    "Enum expects (Enum Name (Variant [Type...]) ...)".to_string(),
+                ));
+            }
+            let name = match &list[1] {
+                Expr::Ident(name) => {
+                    validate_ident(name)?;
+                    name.clone()
+                }
+                _ => {
+                    return Err(CodegenError::CompileError(
+                        "Enum name must be an identifier".to_string(),
+                    ))
+                }
+            };
+            if enums.contains_key(&name) {
+                return Err(CodegenError::CompileError(format!(
+                    "Duplicate Enum declaration '{}'",
+                    name
+                )));
+            }
+            let mut variants = HashMap::new();
+            let mut variant_order = Vec::new();
+            for (tag_idx, vexpr) in list[2..].iter().enumerate() {
+                let Expr::List(vitems) = vexpr else {
+                    return Err(CodegenError::CompileError(format!(
+                        "Enum '{}' variant must be a list (VariantName [Type...])",
+                        name
+                    )));
+                };
+                if vitems.is_empty() {
+                    return Err(CodegenError::CompileError(format!(
+                        "Empty variant in Enum '{}'",
+                        name
+                    )));
+                }
+                let vname = match &vitems[0] {
+                    Expr::Ident(vname) => {
+                        validate_ident(vname)?;
+                        vname.clone()
+                    }
+                    _ => {
+                        return Err(CodegenError::CompileError(format!(
+                            "Enum '{}' variant name must be an identifier",
+                            name
+                        )))
+                    }
+                };
+                if variants.contains_key(&vname) {
+                    return Err(CodegenError::CompileError(format!(
+                        "Duplicate variant '{}' in Enum '{}'",
+                        vname, name
+                    )));
+                }
+                let mut fields = Vec::with_capacity(vitems.len() - 1);
+                for ty_expr in &vitems[1..] {
+                    let fty = Self::parse_type_hint(ty_expr, &empty_structs)
+                        .filter(|ty| {
+                            matches!(
+                                ty,
+                                ValType::Int
+                                    | ValType::Flt
+                                    | ValType::Str
+                                    | ValType::Dyn
+                                    | ValType::DynVec
+                                    | ValType::DynMap
+                            )
+                        })
+                        .ok_or_else(|| {
+                            CodegenError::CompileError(format!(
+                                "Enum '{}' variant '{}' payload types must be Int, Flt, Str, Dyn, DynVec, or DynMap",
+                                name, vname
+                            ))
+                        })?;
+                    fields.push(fty);
+                }
+                let tag = i32::try_from(tag_idx).map_err(|_| {
+                    CodegenError::CompileError(format!("Too many variants in Enum '{}'", name))
+                })?;
+                variant_order.push(vname.clone());
+                variants.insert(
+                    vname.clone(),
+                    EnumVariantInfo {
+                        name: vname,
+                        tag,
+                        fields,
+                    },
+                );
+            }
+            enums.insert(
+                name.clone(),
+                EnumInfo {
+                    name,
+                    variants,
+                    variant_order,
+                },
+            );
+        }
+        Ok(enums)
+    }
+
     pub(super) fn hint_param_from_expr(
         expr: &Expr,
         expected: ValType,
@@ -272,6 +384,8 @@ impl Compiler {
                     | Opcode::Lower
                     | Opcode::Upper
                     | Opcode::UrlEnc
+                    | Opcode::UrlDec
+                    | Opcode::HttpRespHeader
                     | Opcode::FileRead
                     | Opcode::KVGet
                     | Opcode::JDec
@@ -399,6 +513,7 @@ impl Compiler {
                     | Opcode::WSRecv
                     | Opcode::WSPoll
                     | Opcode::WSEof
+                    | Opcode::WSCloseCode
                     | Opcode::WSClose,
                 ) if list.len() >= 2 => {
                     Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);

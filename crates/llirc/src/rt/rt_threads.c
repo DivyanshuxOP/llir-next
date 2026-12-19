@@ -155,6 +155,14 @@ LLIR_FN void llir_thread_spawn(void (*fn)(void)) {
     llir_threads_unlock();
 }
 
+static int llir_slot_is_current_thread(const LlirThreadSlot* slot) {
+#ifdef _WIN32
+    return slot->handle != NULL && GetThreadId(slot->handle) == GetCurrentThreadId();
+#else
+    return pthread_equal(slot->handle, pthread_self());
+#endif
+}
+
 LLIR_FN void llir_wait_threads(void) {
     for (;;) {
         for (int i = 0; i < LLIR_MAX_THREADS; i++) {
@@ -164,18 +172,10 @@ LLIR_FN void llir_wait_threads(void) {
                     llir_threads_unlock();
                     break;
                 }
-#ifdef _WIN32
-                if (g_llir_threads[i].handle != NULL &&
-                    GetThreadId(g_llir_threads[i].handle) == GetCurrentThreadId()) {
+                if (llir_slot_is_current_thread(&g_llir_threads[i])) {
                     llir_threads_unlock();
                     break;
                 }
-#else
-                if (pthread_equal(g_llir_threads[i].handle, pthread_self())) {
-                    llir_threads_unlock();
-                    break;
-                }
-#endif
                 if (g_llir_threads[i].joining) {
                     llir_threads_unlock();
 #ifdef _WIN32
@@ -208,7 +208,7 @@ LLIR_FN void llir_wait_threads(void) {
         llir_threads_lock();
         int any_active = 0;
         for (int i = 0; i < LLIR_MAX_THREADS; i++) {
-            if (g_llir_threads[i].active) {
+            if (g_llir_threads[i].active && !llir_slot_is_current_thread(&g_llir_threads[i])) {
                 any_active = 1;
                 break;
             }
@@ -220,8 +220,13 @@ LLIR_FN void llir_wait_threads(void) {
 
 LLIR_FN void llir_exit_cleanup(int last_sock, int client_sock) {
     llir_wait_threads();
+#ifndef LLIR_NO_NET
     llir_sock_close(client_sock);
     llir_sock_close(last_sock);
+#else
+    (void)last_sock;
+    (void)client_sock;
+#endif
 }
 
 #endif /* LLIR_OS_RUNTIME */

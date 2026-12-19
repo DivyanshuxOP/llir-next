@@ -1,0 +1,145 @@
+; LLIR Full-Stack SSR + HTMX + Vite-Asset Starter (Step 9)
+; Works without JavaScript via standard forms/302; progressively enhanced with HTMX.
+; Build: llirc examples/web_htmx_starter/main.llir --cap=fs,net,sqlite,env -o web_htmx_starter
+; Run:   LLIR_FS_ROOT=examples/web_htmx_starter WEB_ENV=dev ./web_htmx_starter
+
+(Import "std/web/http.llir")
+(Import "std/web/html.llir")
+(Import "std/web/form.llir")
+(Import "std/web/cookie.llir")
+(Import "std/web/security.llir")
+(Import "std/web/static.llir")
+(Import "std/sqlite.llir")
+(Import "std/env.llir")
+
+(Set web_host (Env "WEB_HOST" "127.0.0.1"))
+(Set web_port (Call env_int_or "WEB_PORT" 8080))
+(If (Or (< web_port 1) (> web_port 65535))
+    (Do (P "ERROR: WEB_PORT must be 1..=65535\n") (Ret 1)))
+(Set web_db (Env "WEB_DB" "htmx_starter.db"))
+(Set web_env (Lower (Trim (Env "WEB_ENV" "production"))))
+(Set is_dev (Or (EqS web_env "dev") (EqS web_env "development")))
+(Set csrf_secret (Env "WEB_CSRF_SECRET" ""))
+(If (== is_dev 1)
+    (Do
+        (If (== (Len csrf_secret) 0)
+            (Set csrf_secret "llir-htmx-dev-secret")))
+    (Do
+        (If (< (Len csrf_secret) 32)
+            (Do
+                (P "ERROR: WEB_CSRF_SECRET (>= 32 bytes) is required outside WEB_ENV=dev\n")
+                (Ret 1)))))
+(Set secure_cookies (Call env_int_or "WEB_SECURE_COOKIES" 0))
+(If (And (== is_dev 0) (!= secure_cookies 1))
+    (Do
+        (P "ERROR: WEB_SECURE_COOKIES=1 is required outside WEB_ENV=dev\n")
+        (Ret 1)))
+(Set css_asset (Env "WEB_CSS_ASSET" "/static/app.css"))
+
+(Set pragma_res (Call db_configure_pragmas web_db 5000 0))
+(If (Not (IsOk pragma_res))
+    (Do (P "ERROR: SQLite pragma setup failed\n") (Ret 1)))
+(ErrClr)
+(SQLExec web_db "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)")
+(If (> (Len (Err)) 0)
+    (Do (P "ERROR: SQLite schema init failed\n") (Ret 1)))
+
+(Fn render_item_li ((title Str)) -> Str
+    (Ret (Call web_el "li" (M "class" "item") title)))
+
+(Fn render_items_list ((db_path Str)) -> Str
+    (Set rows (Call db_query_rows db_path "SELECT title FROM items ORDER BY id DESC LIMIT 30"))
+    (Set n (VLen rows))
+    (If (== n 0)
+        (Ret (Call web_el "p" (M "id" "empty-msg") "No items yet.")))
+    (Set acc "")
+    (For i 0 n
+        (Set row (VGet rows i))
+        (Set acc (Cat acc (Call render_item_li (Str (MGet row "title"))))))
+    (Ret (Call web_el_children "ul" (M "id" "items-list") acc)))
+
+(Fn is_hashed_asset ((rel Str)) -> Int
+    (If (== (Starts rel "assets/") 1) (Ret 1))
+    (Ret 0))
+
+(Fn handle_home ((db_path Str) (secret Str) (sec_cookie Int) (css_href Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Do
+            (Set sid (UUID))
+            (Try (Call web_set_cookie "sid" sid "/" 3600 1 sec_cookie "Lax"))))
+    (Set tok_v (Try (Call web_csrf_issue secret sid)))
+    (Set tok (Str tok_v))
+
+    (Set head (Cat
+        "<link rel=\"stylesheet\" href=\"" (Call web_html_escape (Call web_safe_url css_href)) "\">"
+        "<script src=\"/static/htmx.min.js\" defer></script>"))
+    (Set csrf_in (Cat "<input type=\"hidden\" name=\"csrf\" value=\"" (Call web_html_escape tok) "\">"))
+    (Set title_in "<input type=\"text\" name=\"title\" placeholder=\"Add item\" required minlength=\"1\" maxlength=\"120\">")
+    (Set btn "<button type=\"submit\">Add</button>")
+    (Set form_attrs (M
+        "method" "POST"
+        "action" "/items"
+        "hx-post" "/items"
+        "hx-target" "#items-container"
+        "hx-swap" "afterbegin"))
+    (Set form_html (Call web_el_children "form" form_attrs (Cat csrf_in title_in btn)))
+    (Set list_wrap (Call web_el_children "div" (M "id" "items-container") (Call render_items_list db_path)))
+    (Set body_html (Cat
+        (Call web_el "h1" (M) "LLIR SSR + HTMX Starter")
+        form_html
+        list_wrap))
+    (Call web_stage_security_headers)
+    (Call web_html_ok (Call web_page "LLIR HTMX Starter" head body_html))
+    (Ret (Ok 1)))
+
+(Fn handle_create_item ((db_path Str) (secret Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0) (Ret (Fail "missing session cookie")))
+    (Set form (Try (Call web_form_parse (Call http_body) (Call http_header "Content-Type"))))
+    (Set tok_v (Try (Call web_form_required form "csrf")))
+    (Try (Call web_csrf_verify secret sid (Str tok_v) 3600))
+    (Set title_v (Try (Call web_form_required form "title")))
+    (Set title (Str title_v))
+    (Try (Call web_form_str_len title "title" 1 120))
+    (ErrClr)
+    (SQLExec db_path "INSERT INTO items (title) VALUES (?)" title)
+    (If (> (Len (Err)) 0) (Ret (Fail (Err))))
+    (Set hx (Lower (Trim (Call http_header "HX-Request"))))
+    (If (EqS hx "true")
+        (Do
+            (Call web_stage_security_headers)
+            (Call web_html_ok (Call render_item_li title)))
+        (Call web_redirect "/" 302))
+    (Ret (Ok 1)))
+
+(Serve (Str web_host) web_port
+    (Route "GET" "/"
+        (Set res (Call handle_home web_db csrf_secret secure_cookies css_asset))
+        (If (Not (IsOk res))
+            (Call web_html_status 500 (Call web_page "Error" "" (Call web_el "p" (M) (ResultError res))))))
+    (Route "GET" "/items"
+        (Call web_stage_security_headers)
+        (Call web_html_ok (Call render_items_list web_db)))
+    (Route "POST" "/items"
+        (Set res (Call handle_create_item web_db csrf_secret))
+        (If (Not (IsOk res))
+            (Call web_html_status 400 (Call web_page "Validation Error" "" (Call web_el "p" (M) (ResultError res))))))
+    (Route "GET" "/api/readyz"
+        (Set hc (Call db_health_check web_db))
+        (If (IsOk hc)
+            (Call http_json_val 200 (M "ready" 1 "db" "ok"))
+            (Call http_json_val 503 (M "ready" 0 "db" "unavailable"))))
+    (Route "GET" "/static/*"
+        (Set res (Call web_static_resolve (Call http_path) "/static/" "public"))
+        (If (IsOk res)
+            (Do
+                (Set fpath (Str (ResultValue res)))
+                (RespHeader "X-Content-Type-Options" "nosniff")
+                (If (== (Call is_hashed_asset (Sub fpath 7 (- (Len fpath) 7))) 1)
+                    (RespHeader "Cache-Control" "public, max-age=31536000, immutable")
+                    (RespHeader "Cache-Control" "public, max-age=3600"))
+                (RespFile fpath (Call web_static_mime fpath)))
+            (Do
+                (Set err (ResultError res))
+                (Resp (If (== (Starts err "400:") 1) 400 404) "text/plain; charset=utf-8" err)))))

@@ -42,6 +42,14 @@
     (Set nonce (Str nonce_v))
     (If (!= (MHas spent_map nonce) 0)
         (Ret (Fail "csrf token replayed")))
-    (If (< (Len spent_map) 1024)
-        (MSet spent_map nonce 1))
+    (If (>= (Len spent_map) 1024)
+        (Ret (Fail "csrf replay cache full")))
+    (MSet spent_map nonce 1)
     (Ret (Ok nonce)))
+
+(Fn web_stage_security_headers () -> Int
+    (Set h1 (RespHeader "X-Content-Type-Options" "nosniff"))
+    (Set h2 (RespHeader "Referrer-Policy" "strict-origin-when-cross-origin"))
+    (Set h3 (RespHeader "X-Frame-Options" "DENY"))
+    (Set h4 (RespHeader "Content-Security-Policy" "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"))
+    (Ret (And (And h1 h2) (And h3 h4))))

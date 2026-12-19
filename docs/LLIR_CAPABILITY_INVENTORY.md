@@ -1,16 +1,16 @@
 # LLIR Capability Inventory
 
-**Baseline:** tagged `v1.0.0` at `2110c66` plus the current uncommitted working-tree changes  
-**Checked:** 2026-12-10  
+**Baseline:** tagged `v1.0.0` at `2110c66` plus the current uncommitted working-tree changes
+**Checked:** 2026-12-18
 **Purpose:** distinguish working compiler/runtime features from prototypes and product gaps before scheduling new work.
 
 This inventory reflects repository source, examples, integration tests, and CLI help output. “Present” means a form/runtime path exists. “Verified” means named checks exercise it; that does not mean every edge case or platform is covered. “Prototype” means an operation exists but a supported, production workflow is not established.
 
 ## Current position
 
-LLIR is a native language/compiler foundation that emits C11. It already handles CLI programs and HTTP services, with a broad set of runtime opcodes. The main gaps toward the product vision are compiler/tooling ergonomics, a defined safe-default language model, packages/modules as a user-facing ecosystem, first-class web/app frameworks, and tested non-Windows/Linux targets.
+LLIR is a native language/compiler foundation that emits C11. It already handles CLI programs, HTTP services, and early web starter applications, with a broad set of runtime opcodes. The main gaps toward the product vision are compiler/tooling ergonomics, a defined safe-default language model, packages/modules as a user-facing ecosystem, production-ready integrated web/app frameworks, and tested non-Windows/Linux targets.
 
-The CLI help exposes compile, `run`, `watch`, standalone C emission (`-c`), `--fast`, `--gui`, and `--cap`. It does not expose dedicated `check`, `fmt`, `test`, `lsp`, or package-management commands. Unknown options are currently warned about and ignored by the CLI parser; see [`main.rs`](../crates/llirc/src/main.rs).
+The CLI (`llirc --help`) exposes native compilation, `check`, `build` (`--target=host|android`), `init --android`, `fmt`, `test`, `inspect`, `explain`, `verify`, `bench`, `lsp`, `run` (`--target=host|android`), `watch`, standalone C emission (`-c`), `--library --target=android`, `--fast`, `--gui`, and `--cap`. See [`main.rs`](../crates/llirc/src/main.rs).
 
 ## Language and compiler
 
@@ -57,17 +57,17 @@ The CLI help exposes compile, `run`, `watch`, standalone C emission (`-c`), `--f
 | Target area | Status | What is still required |
 |---|---|---|
 | CLI tools/scripts | Present foundation | Standard modules, project structure, error ergonomics, formatter/check/test tools, package story, agent task evidence |
-| HTTP APIs | Present foundation | Stable standard module contracts, production web framework, secure session/form/asset helpers, broader workload proof |
-| Website framework | Not complete | Optional package for routes, templates, forms, sessions, validation, assets, tests, and deployment |
+| HTTP APIs and web apps | W1–W5 implementation with starter apps | Broader framework integration coverage, security audit depth, measured production workloads, TLS/reverse-proxy staging |
+| Website framework | W1–W5 early implementation | `std/web` helpers and server-rendered starters cover response headers, cookies, forms/CSRF, escaping, static assets, SQLite, progressive enhancement, and E2E tests. Production deployment guidance, broader framework APIs, TLS/reverse-proxy staging, and workload evidence remain |
 | Browser automation (“browsing”) | Not found | Separate HTTP fetching from controlling a real browser; likely an adapter to a maintained protocol/runtime |
 | Desktop applications | Present (M4–M5 foundation) | Win32 native controls (`--gui`, `rt_ui.c`), dynamic SDL3 2D/GPU adapter (`rt_ui_sdl3.c`, `std/ui_sdl3.llir`), declarative widgets (`std/ui.llir` including `ui_text_input`, `ui_scroll_list`, `ui_atlas_text`), `examples/m5_desktop.llir`, and signed ZIP packaging (`scripts/package_app.py`, `docs/M5_PACKAGING.md`), verified in [`m4_desktop_gate_tests.rs`](../crates/llirc/tests/m4_desktop_gate_tests.rs) and [`m5_packaging_e2e_tests.rs`](../crates/llirc/tests/m5_packaging_e2e_tests.rs) |
-| Android applications | Not found | NDK/Gradle, ABI packaging, JNI/platform bridge, lifecycle/permissions, device tests, release/signing flow |
+| Android applications | Experimental ABI v2 and template integrations; not a supported release target | `--library --target=android`, `llirc init --android`, and NDK `arm64-v8a` / `x86_64` builds exist. ABI v2 has bounded bytes, generation-checked handles, call admission/drain, and borrow/release lifetime APIs. The template connects lifecycle and permission callbacks, NSD resolution, and dirty-mask UI updates through Java/JNI. Audio, local-network, storage, notification, and job APIs have selected bridge implementations and host/device probes. Two-device discovery/audio, API 37+ behavior, lifecycle recovery, broad device coverage, and reusable high-level LLIR APIs remain open. See [M8 Android phase](M8_ANDROID_PHASE.md), the [A1–A14 plan](superpowers/plans/2026-12-15-llir-android-framework-a1-a10.md), and [Android A9 report](performance/android-framework-a9.md). |
 | GPU compute | Present as an operation family | This is not a general 2D/3D renderer or portable application graphics stack |
 | Rendering framework | Not found | Select first use case and adopt a maintained backend behind a tested adapter |
 
 ## Platforms and release evidence
 
-- **Primary targets:** Windows x86_64 and Linux x86_64. Current baseline passed formatting, strict Clippy, 164 Windows workspace tests, and 161 WSL workspace tests. The WSL total is the sum of quiet test-binary summaries; Windows-only cases are cfg-skipped on Linux.
+- **Primary targets:** Windows x86_64 and Linux x86_64. On 2026-12-18, formatting, strict Clippy, and the full workspace tests passed on Windows and WSL Ubuntu 24.04. Platform-specific cases are cfg-skipped where unsupported.
 - **Other targets:** no macOS, Android, or iOS release-level build/package/test workflow is established in this repository.
 - **Performance:** current HTTP/parser comparisons are fixture-specific. Current evidence does not establish general superiority to Rust; measurements and limits are in the [performance roadmap](LLIR_PERFORMANCE_MATURITY_ROADMAP.md).
 
@@ -77,8 +77,8 @@ The CLI help exposes compile, `run`, `watch`, standalone C emission (`-c`), `--f
 2. Add phase-specific compiler timing, memory measurements, and a repeatable agent-authored task corpus.
 3. Create agent-ready build/check/format/test/editor tooling and stable structured diagnostics.
 4. Make safe defaults and errors explicit in the language/runtime while preserving low-level control for measured hot paths.
-5. Mature the CLI/API vertical slice before starting web framework work.
-6. Add web, desktop, Android, and rendering as optional adapters in dependency order, with full build/package/run tests for each target.
+5. Continue hardening the delivered CLI/API and W1–W5 web slices with deployment-like workloads and operator exercises.
+6. Keep desktop and Android as optional adapters. Advance Android only through ABI, device, lifecycle, packaging, and supported-version gates.
 
 Update this inventory when a capability gains a user-facing workflow and tests. Opcode existence alone does not upgrade a prototype to a supported product feature.
 

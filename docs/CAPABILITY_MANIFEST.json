@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-19",
+  "capabilities": [
+    {
+      "id": "compiler_and_dual_source",
+      "name": "Compiler & Dual-Source (.llir / .llh)",
+      "status": "supported",
+      "required_markers": {
+        "docs/LLIR_CAPABILITY_INVENTORY.md": "Static type analysis and C11 native code generation",
+        "website/index.html": ".llh"
+      }
+    },
+    {
+      "id": "web_framework_w1_w5",
+      "name": "Web Framework & Starters",
+      "status": "supported",
+      "required_markers": {
+        "docs/LLIR_CAPABILITY_INVENTORY.md": "W1–W5 implementation with starter apps",
+        "website/index.html": "W1–W5"
+      }
+    },
+    {
+      "id": "android_abi_v2",
+      "name": "Android Native Module ABI v2",
+      "status": "experimental",
+      "required_markers": {
+        "docs/LLIR_CAPABILITY_INVENTORY.md": "Experimental ABI v2",
+        "website/index.html": "ABI v2",
+        "website/docs.html": "Android Framework (Experimental)",
+        ".agents/skills/llir/SKILL.md": "Keep Android experimental"
+      }
+    },
+    {
+      "id": "android_multi_device_nsd_audio",
+      "name": "Android Multi-Device NSD & Audio",
+      "status": "experimental",
+      "required_markers": {
+        "website/docs.html": "Two-device discovery/audio"
+      }
+    }
+  ],
+  "benchmark_provenance": [
+    {
+      "id": "f9_task_corpus",
+      "report": "docs/performance/f9-task-corpus-2026-12-18.md",
+      "script": "scripts/f9_task_corpus.py"
+    },
+    {
+      "id": "gate2_open_loop_linux",
+      "report": "docs/performance/open-loop-linux-2026-12-18.md",
+      "script": "scripts/benchmark_open_loop_linux.py"
+    },
+    {
+      "id": "gate3_open_loop_linux_ab",
+      "report": "docs/performance/open-loop-linux-2026-12-19.md",
+      "script": "scripts/benchmark_open_loop_linux.py"
+    },
+    {
+      "id": "open_loop_linux_accept4",
+      "report": "docs/performance/open-loop-linux-accept4-2026-12-19.md",
+      "script": "scripts/benchmark_open_loop_linux.py"
+    },
+    {
+      "id": "open_loop_linux_rss",
+      "report": "docs/performance/open-loop-linux-rss-2026-12-19.md",
+      "script": "scripts/benchmark_open_loop_linux.py"
+    },
+    {
+      "id": "gate3_resp_header_fastpath",
+      "report": "docs/performance/open-loop-linux-2026-12-19-resp-header.md",
+      "data": "docs/performance/open-loop-linux-2026-12-19-resp-header.json",
+      "script": "scripts/benchmark_open_loop_linux.py"
+    }
+  ]
+}

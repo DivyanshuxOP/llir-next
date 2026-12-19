@@ -1,0 +1,14 @@
+; M6.1 Benchmark: repeated JSON string encoding with plain-text spans and escapes.
+; Env: M6_JSON_ENCODE_ITERS (default 200000)
+
+(Set iters (Int (Env "M6_JSON_ENCODE_ITERS" "200000")))
+(Set input "Plain text spans are common in JSON encoding. This string includes quotes \" and control characters \n to exercise escaping safely.")
+(Set checksum 0)
+(Set i 0)
+(While (< i iters)
+    (Set encoded (JEnc input))
+    (Set checksum (+ checksum (Len encoded)))
+    (Set i (+ i 1)))
+
+(P (Cat "JSON_ENC_OK iters=" (Str iters) " checksum=" (Str checksum) "\n"))
+(Ret 0)

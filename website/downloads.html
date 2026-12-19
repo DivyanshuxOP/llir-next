@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta name="description" content="Download the LLIR 1.0.0 compiler archives, offline documentation bundle, and LLIR agent skill.">
+  <title>Downloads — LLIR</title>
+  <link rel="icon" href="../assets/llir-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=7">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner shell">
+      <a class="brand" href="index.html" aria-label="LLIR home"><img src="../assets/llir-logo.svg" alt="LLIR"></a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation"><span></span><span></span></button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation">
+        <a href="index.html#language">Syntax</a>
+        <a href="docs.html">Docs</a>
+        <a href="get-started.html">Get started</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="https://github.com/DivyanshuxOP/llir-next">GitHub ↗</a>
+        <a class="nav-cta" href="downloads.html" aria-current="page">Download ↓</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="interior-main shell">
+    <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="index.html">Home</a><span aria-hidden="true">/</span><span>Downloads</span></nav>
+
+    <header class="page-header">
+      <h1>Downloads &amp; Agent Skill</h1>
+      <p>Prebuilt native compiler archives for Windows and Linux (`v1.0.0`), plus offline documentation and the LLIR `SKILL.md`.</p>
+    </header>
+
+    <section class="split-panels" aria-label="Compiler archives">
+      <article class="panel">
+        <span class="panel-meta">Windows · x86_64 · v1.0.0</span>
+        <h2>Windows Compiler</h2>
+        <p>Extract the archive and run <code>install.ps1</code> from PowerShell, then open a new terminal. Requires Clang from <code>llvm-mingw</code> to link target binaries.</p>
+        <div class="panel-actions">
+          <a class="button button-primary" href="https://github.com/DivyanshuxOP/llir-next/releases/download/v1.0.0/llirc-windows-x86_64.zip">Download .zip ↓</a>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.0">Release notes ↗</a>
+        </div>
+      </article>
+
+      <article class="panel">
+        <span class="panel-meta">Linux · x86_64 · v1.0.0</span>
+        <h2>Linux Compiler</h2>
+        <p>Extract the tarball and run <code>./install.sh</code>. Ensure <code>~/.local/bin</code> is on your <code>PATH</code> and GCC is installed to link target binaries.</p>
+        <div class="panel-actions">
+          <a class="button button-primary" href="https://github.com/DivyanshuxOP/llir-next/releases/download/v1.0.0/llirc-linux-x86_64.tar.gz">Download .tar.gz ↓</a>
+          <a class="inline-link" href="https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.0">Release notes ↗</a>
+        </div>
+      </article>
+    </section>
+
+    <section class="split-panels" id="skill" aria-label="Documentation and skill downloads">
+      <article class="panel">
+        <span class="panel-meta">Agent Skill · SKILL.md</span>
+        <h2>LLIR Coding Agent Skill</h2>
+        <p>Drop-in instruction file for coding agents covering v1.0 opcodes, <code>llirc check</code>, <code>llirc convert</code> (<code>.llir</code> ↔ <code>.llh</code>), <code>std/discord</code>, SQLite, and desktop UI.</p>
+        <div class="cmd-box">
+          <code>.agents/skills/llir/SKILL.md</code>
+          <button class="copy-btn" type="button" data-copy="mkdir -p .agents/skills/llir">Copy mkdir</button>
+        </div>
+        <div class="panel-actions">
+          <a class="button button-lime" href="llir-skill.md" download="SKILL.md">Download SKILL.md ↓</a>
+          <a class="inline-link" href="llir-skill.md">View raw ↗</a>
+        </div>
+      </article>
+
+      <article class="panel">
+        <span class="panel-meta">Offline Reference · Markdown</span>
+        <h2>Offline Documentation Bundle</h2>
+        <p>Single self-contained Markdown bundle combining the full opcode reference, <code>.llir</code> ↔ <code>.llh</code> conversion protocol, and runtime efficiency benchmarks.</p>
+        <div class="cmd-box">
+          <code>llir-docs-bundle.md</code>
+          <button class="copy-btn" type="button" data-copy="llirc convert app.llir --to human -o app.llh">Copy CLI</button>
+        </div>
+        <div class="panel-actions">
+          <a class="button button-primary" href="llir-docs-bundle.md" download="llir-docs-bundle.md">Download Docs Bundle ↓</a>
+          <a class="inline-link" href="docs.html">Browse full index →</a>
+        </div>
+      </article>
+    </section>
+
+    <aside class="callout">
+      <strong>Building the compiler from source?</strong>
+      <p>The prebuilt <code>llirc</code> binary does not require Rust. Compiling <code>llirc</code> itself from source requires Rust/Cargo alongside your platform C11 toolchain. <a class="inline-link" href="get-started.html">Continue to Quick Start →</a></p>
+    </aside>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand"><img src="../assets/llir-logo.svg" alt="LLIR" style="height: 26px;"><p>Compact language. Native output.</p></div>
+        <div class="footer-cols">
+          <div><span>Learn</span><a href="get-started.html">Get started</a><a href="docs.html">Documentation</a><a href="changelog.html">Changelog</a></div>
+          <div><span>Project</span><a href="https://github.com/DivyanshuxOP/llir-next">GitHub repository ↗</a><a href="https://github.com/DivyanshuxOP/llir-next/releases">All releases ↗</a><a href="https://github.com/DivyanshuxOP/llir-next/issues">Report an issue ↗</a></div>
+        </div>
+      </div>
+      <div class="footer-bottom"><span>LLIR · MIT License</span><span>Compiler v1.0.0</span></div>
+    </div>
+  </footer>
+</body>
+</html>

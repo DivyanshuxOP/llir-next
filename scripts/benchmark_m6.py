@@ -394,6 +394,7 @@ def main() -> int:
 
     runs = args.runs if args.runs is not None else (2 if args.smoke else 5)
     json_iters = "100" if args.smoke else "2000"
+    json_encode_iters = os.environ.get("M6_JSON_ENCODE_ITERS", "5000" if args.smoke else "200000")
     mat_n = "24" if args.smoke else "96"
     mat_simd_n = "24" if args.smoke else os.environ.get("M6_GPU_MAT_N", "1024")
     gpu_min_ops = os.environ.get("LLIR_GPU_MATMUL_MIN_OPS", "1073741824")
@@ -411,6 +412,17 @@ def main() -> int:
         json_build = compile_llir(llirc, ROOT / "benchmarks" / "m6" / "json_parse.llir", json_bin)
         json_run = bench_cpu_binary(
             json_bin, {"M6_JSON_ITERS": json_iters}, runs=runs, expected_prefix=f"JSON_OK iters={json_iters}"
+        )
+
+        json_encode_bin = tmp_dir / f"json_encode{ext}"
+        json_encode_build = compile_llir(
+            llirc, ROOT / "benchmarks" / "m6" / "json_encode.llir", json_encode_bin
+        )
+        json_encode_run = bench_cpu_binary(
+            json_encode_bin,
+            {"M6_JSON_ENCODE_ITERS": json_encode_iters},
+            runs=runs,
+            expected_prefix=f"JSON_ENC_OK iters={json_encode_iters}",
         )
 
         mat_bin = tmp_dir / f"matrix_mul{ext}"
@@ -467,6 +479,7 @@ def main() -> int:
         "llirc": llirc,
         "workloads": {
             "json_parse": {"build": json_build, "run": json_run},
+            "json_encode": {"build": json_encode_build, "run": json_encode_run},
             "matrix_mul": {"build": mat_build, "run": mat_run},
             "matrix_mul_simd": {"build": mat_simd_build, "run": mat_simd_cpu_run},
             "matrix_mul_opencl_candidate": {"build": mat_simd_build, "run": mat_simd_run},

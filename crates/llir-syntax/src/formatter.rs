@@ -21,6 +21,7 @@ enum RawToken {
 }
 
 fn tokenize_lossless(input: &str) -> Result<Vec<(RawToken, usize, usize)>, String> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut tokens = Vec::new();
     let mut chars = input.char_indices().peekable();
     let mut line: usize = 1;

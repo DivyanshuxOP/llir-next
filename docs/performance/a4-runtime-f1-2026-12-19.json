@@ -1,0 +1,180 @@
+{
+  "provenance": {
+    "schema_version": 2,
+    "timestamp_utc": "2026-12-19T12:40:15Z",
+    "git_head": "b2266a8d925a0ed00f81189557edfb4e33a6199c",
+    "git_dirty": true,
+    "source_digest_sha256": "e4250ed6bc5384d038dd9cbb65961cb25f1e5219e964bd202d8d19b4336280a0",
+    "harness_version": "benchmark_runtime_f1/2.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binary_sha256": "97908d7c45552990a206b10f3c38628078c389d0da22c754f01a09d91428d1ed"
+  },
+  "output_valid": true,
+  "errors": 0,
+  "platform": "Windows-11-10.0.26300-SP0",
+  "toolchains": {
+    "llirc": "llirc 1.0.0",
+    "c_compiler": "clang version 22.1.7 (https://github.com/llvm/llvm-project.git a255c1ed36a1d06f79bd2633ba9f8d900153007c)",
+    "python": "3.12.10"
+  },
+  "samples_per_workload": 1,
+  "workloads": {
+    "keepalive_ping_100": {
+      "ok_ops": 100,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.089
+      ],
+      "p50_ms_median": 0.089,
+      "p95_ms_median": 0.21,
+      "p99_ms_median": 26.476
+    },
+    "fresh_ping_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.984
+      ],
+      "p50_ms_median": 1.984,
+      "p95_ms_median": 21.181,
+      "p99_ms_median": 26.46
+    },
+    "pipelined_ping_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.993
+      ],
+      "p50_ms_median": 1.993,
+      "p95_ms_median": 17.643,
+      "p99_ms_median": 21.571
+    },
+    "sqlite_keepalive_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.538
+      ],
+      "p50_ms_median": 0.538,
+      "p95_ms_median": 0.786,
+      "p99_ms_median": 2.56
+    },
+    "large_resp_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.085
+      ],
+      "p50_ms_median": 0.085,
+      "p95_ms_median": 0.173,
+      "p99_ms_median": 23.875
+    },
+    "closed_loop_mixed_320": {
+      "ok_ops": 320,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.386
+      ],
+      "p50_ms_median": 0.386,
+      "p95_ms_median": 15.977,
+      "p99_ms_median": 17.711
+    },
+    "fixed_rate_150rps": {
+      "ok_ops": 150,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.817
+      ],
+      "p50_ms_median": 0.817,
+      "p95_ms_median": 20.21,
+      "p99_ms_median": 25.213
+    }
+  },
+  "results": {
+    "keepalive_ping_100": {
+      "ok_ops": 100,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.089
+      ],
+      "p50_ms_median": 0.089,
+      "p95_ms_median": 0.21,
+      "p99_ms_median": 26.476
+    },
+    "fresh_ping_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.984
+      ],
+      "p50_ms_median": 1.984,
+      "p95_ms_median": 21.181,
+      "p99_ms_median": 26.46
+    },
+    "pipelined_ping_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.993
+      ],
+      "p50_ms_median": 1.993,
+      "p95_ms_median": 17.643,
+      "p99_ms_median": 21.571
+    },
+    "sqlite_keepalive_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.538
+      ],
+      "p50_ms_median": 0.538,
+      "p95_ms_median": 0.786,
+      "p99_ms_median": 2.56
+    },
+    "large_resp_50": {
+      "ok_ops": 50,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.085
+      ],
+      "p50_ms_median": 0.085,
+      "p95_ms_median": 0.173,
+      "p99_ms_median": 23.875
+    },
+    "closed_loop_mixed_320": {
+      "ok_ops": 320,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.386
+      ],
+      "p50_ms_median": 0.386,
+      "p95_ms_median": 15.977,
+      "p99_ms_median": 17.711
+    },
+    "fixed_rate_150rps": {
+      "ok_ops": 150,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.817
+      ],
+      "p50_ms_median": 0.817,
+      "p95_ms_median": 20.21,
+      "p99_ms_median": 25.213
+    }
+  }
+}

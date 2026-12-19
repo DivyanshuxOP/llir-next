@@ -1,5 +1,8 @@
 use crate::ast::{Expr, Opcode, Program};
-use crate::lexer::{tokenize_with_spans_limited, Span, Token, MAX_TOKEN_COUNT};
+use crate::lexer::{
+    tokenize_fast_with_spans_limited, CompactSpan, FastToken, Lexer, Span, MAX_TOKEN_COUNT,
+};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
@@ -15,6 +18,7 @@ const MAX_TOTAL_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
 struct ImportParseState {
     root_dir: Option<PathBuf>,
+    root_file: Option<PathBuf>,
     imported: HashSet<PathBuf>,
     active: HashSet<PathBuf>,
     remaining_source_bytes: usize,
@@ -25,10 +29,24 @@ struct ImportParseState {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParseMeasurements {
     pub source_bytes: usize,
+    pub import_bytes: usize,
     pub token_count: usize,
+    pub ast_nodes: usize,
     pub lex_ns: u128,
     pub parse_ns: u128,
     pub import_ns: u128,
+}
+
+fn count_program_ast_nodes(program: &Program) -> usize {
+    let mut count = 0usize;
+    let mut stack: Vec<&Expr> = program.exprs.iter().collect();
+    while let Some(expr) = stack.pop() {
+        count = count.saturating_add(1);
+        if let Expr::List(items) = expr {
+            stack.extend(items.iter());
+        }
+    }
+    count
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,19 +101,7 @@ impl SpanNode {
 }
 
 pub fn parse(input: &str) -> Result<Program, ParseError> {
-    if input.len() > MAX_TOTAL_SOURCE_BYTES {
-        return Err(ParseError::SourceLimitExceeded);
-    }
-    let input = input.trim_start_matches('\u{feff}');
-    let tokens = tokenize_with_spans_limited(input, MAX_TOKEN_COUNT)
-        .map_err(|e| ParseError::LexError(e.0))?;
-    let mut tokens = tokens.into_iter().peekable();
-    let mut exprs = Vec::new();
-    while tokens.peek().is_some() {
-        let (expr, _) = parse_expr(&mut tokens, 0, false)?;
-        exprs.push(expr);
-    }
-    Ok(Program { exprs })
+    parse_streaming(input, MAX_TOKEN_COUNT, false).map(|(program, _, _)| program)
 }
 
 pub fn parse_with_spans(input: &str) -> Result<(Program, Vec<SpanNode>), ParseError> {
@@ -117,13 +123,16 @@ fn parse_with_spans_limited_measured(
     token_limit: usize,
     mut measurements: Option<&mut ParseMeasurements>,
 ) -> Result<(Program, Vec<SpanNode>, usize), ParseError> {
+    if measurements.is_none() {
+        return parse_streaming(input, token_limit, true);
+    }
     if input.len() > MAX_TOTAL_SOURCE_BYTES {
         return Err(ParseError::SourceLimitExceeded);
     }
     let input = input.trim_start_matches('\u{feff}');
     let lex_started = measurements.as_ref().map(|_| Instant::now());
-    let tokens =
-        tokenize_with_spans_limited(input, token_limit).map_err(|e| ParseError::LexError(e.0))?;
+    let tokens = tokenize_fast_with_spans_limited(input, token_limit)
+        .map_err(|e| ParseError::LexError(e.0))?;
     let lex_ns = lex_started
         .map(|started| started.elapsed().as_nanos())
         .unwrap_or(0);
@@ -135,10 +144,11 @@ fn parse_with_spans_limited_measured(
     let mut tokens = tokens.into_iter().peekable();
     let mut exprs = Vec::new();
     let mut spans = Vec::new();
+    let mut consumed_tokens = 0;
 
     let parse_started = measurements.as_ref().map(|_| Instant::now());
     while tokens.peek().is_some() {
-        let (expr, sp) = parse_expr(&mut tokens, 0, true)?;
+        let (expr, sp) = parse_expr(&mut tokens, 0, true, &mut consumed_tokens)?;
         exprs.push(expr);
         spans.push(sp.expect("span collection enabled for parse_with_spans"));
     }
@@ -147,6 +157,42 @@ fn parse_with_spans_limited_measured(
         .unwrap_or(0);
     if let Some(stats) = measurements.as_mut() {
         stats.parse_ns = stats.parse_ns.saturating_add(parse_ns);
+    }
+
+    Ok((Program { exprs }, spans, token_count))
+}
+
+fn parse_streaming(
+    input: &str,
+    token_limit: usize,
+    collect_spans: bool,
+) -> Result<(Program, Vec<SpanNode>, usize), ParseError> {
+    if input.len() > MAX_TOTAL_SOURCE_BYTES {
+        return Err(ParseError::SourceLimitExceeded);
+    }
+    let input = input.trim_start_matches('\u{feff}');
+    let mut tokens = Lexer::<CompactSpan>::new(input, token_limit).peekable();
+    let mut exprs = Vec::new();
+    let mut spans = Vec::new();
+    let mut token_count = 0;
+    let parse_result = (|| {
+        while tokens.peek_token()?.is_some() {
+            let (expr, span) = parse_expr(&mut tokens, 0, collect_spans, &mut token_count)?;
+            exprs.push(expr);
+            if let Some(span) = span {
+                spans.push(span);
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(parse_error) = parse_result {
+        for token in tokens {
+            if let Err(lexer_error) = token {
+                return Err(ParseError::LexError(lexer_error.0));
+            }
+        }
+        return Err(parse_error);
     }
 
     Ok((Program { exprs }, spans, token_count))
@@ -171,13 +217,23 @@ fn parse_file_with_spans_inner(
     let src = read_source_bounded(path, &mut remaining_source_bytes).map_err(|e| {
         ParseError::ImportError(format!("Failed reading {}: {}", path.display(), e))
     })?;
+    let is_llh = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("llh"))
+        .unwrap_or(false);
+    let src = if is_llh {
+        crate::convert::llh_to_llir(&src).map_err(ParseError::LexError)?
+    } else {
+        src
+    };
     let base_dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let canon_root = Some(import_root(base_dir)?);
     let mut state = ImportParseState {
-        root_dir: canon_root,
+        root_dir: None,
+        root_file: Some(path.to_path_buf()),
         imported: HashSet::new(),
         active: HashSet::new(),
         remaining_source_bytes,
@@ -187,13 +243,10 @@ fn parse_file_with_spans_inner(
             ..ParseMeasurements::default()
         }),
     };
-    if let Ok(canon) = fs::canonicalize(path) {
-        state.imported.insert(canon.clone());
-        state.active.insert(canon);
-    }
     let (program, spans) = parse_with_imports_rec(&src, Some(base_dir), 0, &mut state)?;
     let mut measurements = state.measurements.unwrap_or_default();
     if let Some(started) = total_started {
+        measurements.ast_nodes = count_program_ast_nodes(&program);
         measurements.import_ns = started
             .elapsed()
             .as_nanos()
@@ -222,7 +275,8 @@ pub fn parse_with_imports(
     let remaining_tokens = MAX_TOKEN_COUNT;
     consume_source_bytes(input.len(), &mut remaining_source_bytes)?;
     let mut state = ImportParseState {
-        root_dir: base_dir.map(import_root).transpose()?,
+        root_dir: None,
+        root_file: None,
         imported: HashSet::new(),
         active: HashSet::new(),
         remaining_source_bytes,
@@ -280,6 +334,8 @@ fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/log.llir" => Some(include_str!("../../../std/log.llir")),
         "std/crypto.llir" => Some(include_str!("../../../std/crypto.llir")),
         "std/discord.llir" => Some(include_str!("../../../std/discord.llir")),
+        "std/android.llir" => Some(include_str!("../../../std/android.llir")),
+        "std/android/audio.llir" => Some(include_str!("../../../std/android/audio.llir")),
         "std/net.llir" => Some(include_str!("../../../std/net.llir")),
         "std/sync.llir" => Some(include_str!("../../../std/sync.llir")),
         "std/channel.llir" => Some(include_str!("../../../std/channel.llir")),
@@ -292,6 +348,9 @@ fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/web/http.llir" => Some(include_str!("../../../std/web/http.llir")),
         "std/web/security.llir" => Some(include_str!("../../../std/web/security.llir")),
         "std/web/static.llir" => Some(include_str!("../../../std/web/static.llir")),
+        "std/http/sse.llir" => Some(include_str!("../../../std/http/sse.llir")),
+        "std/metrics.llir" => Some(include_str!("../../../std/metrics.llir")),
+        "std/cli/args.llir" => Some(include_str!("../../../std/cli/args.llir")),
         "std/ui.llir" => Some(include_str!("../../../std/ui.llir")),
         _ => None,
     }
@@ -315,116 +374,133 @@ fn parse_with_imports_rec(
         state.measurements.as_mut(),
     )?;
     state.remaining_tokens -= token_count;
+    if !raw_prog
+        .exprs
+        .iter()
+        .any(|expr| import_form(expr).is_some())
+    {
+        return Ok((raw_prog, raw_spans));
+    }
+
     let mut out_exprs = Vec::new();
     let mut out_spans = Vec::new();
 
     for (expr, sp_node) in raw_prog.exprs.into_iter().zip(raw_spans) {
-        if let Expr::List(ref list) = expr {
-            if !list.is_empty() && list[0] == Expr::Atom(Opcode::Import) {
-                let sp = sp_node.span();
-                if list.len() != 2 {
+        if let Some(list) = import_form(&expr) {
+            let sp = sp_node.span();
+            if list.len() != 2 {
+                return Err(ParseError::ImportError(format!(
+                    "{}:{}: Import expects (Import \"path.llir\")",
+                    sp.line, sp.col
+                )));
+            }
+            let rel = match &list[1] {
+                Expr::Atom(Opcode::ConstStr(s)) if !s.is_empty() => s.as_str(),
+                _ => {
                     return Err(ParseError::ImportError(format!(
-                        "{}:{}: Import expects (Import \"path.llir\")",
+                        "{}:{}: Import path must be a non-empty string literal",
                         sp.line, sp.col
                     )));
                 }
-                let rel = match &list[1] {
-                    Expr::Atom(Opcode::ConstStr(s)) if !s.is_empty() => s.as_str(),
-                    _ => {
-                        return Err(ParseError::ImportError(format!(
-                            "{}:{}: Import path must be a non-empty string literal",
-                            sp.line, sp.col
-                        )));
+            };
+            if rel.contains('\0') {
+                return Err(ParseError::ImportError(format!(
+                    "{}:{}: Import path cannot contain NUL byte",
+                    sp.line, sp.col
+                )));
+            }
+            let rel_path = Path::new(rel);
+            if rel_path.is_absolute()
+                || rel_path.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::Prefix(_) | std::path::Component::RootDir
+                    )
+                })
+            {
+                return Err(ParseError::ImportError(format!(
+                    "{}:{}: Absolute Import path '{}' is forbidden",
+                    sp.line, sp.col, rel
+                )));
+            }
+            let dir = base_dir.ok_or_else(|| {
+                ParseError::ImportError(format!(
+                    "{}:{}: Import requires a source file base directory",
+                    sp.line, sp.col
+                ))
+            })?;
+            if state.root_dir.is_none() {
+                state.root_dir = Some(import_root(dir)?);
+                if let Some(root_file) = state.root_file.take() {
+                    if let Ok(canon) = fs::canonicalize(root_file) {
+                        state.imported.insert(canon.clone());
+                        state.active.insert(canon);
                     }
-                };
-                if rel.contains('\0') {
-                    return Err(ParseError::ImportError(format!(
-                        "{}:{}: Import path cannot contain NUL byte",
-                        sp.line, sp.col
-                    )));
                 }
-                let rel_path = Path::new(rel);
-                if rel_path.is_absolute()
-                    || rel_path.components().any(|c| {
-                        matches!(
-                            c,
-                            std::path::Component::Prefix(_) | std::path::Component::RootDir
-                        )
-                    })
-                {
-                    return Err(ParseError::ImportError(format!(
-                        "{}:{}: Absolute Import path '{}' is forbidden",
-                        sp.line, sp.col, rel
-                    )));
-                }
-                let dir = base_dir.ok_or_else(|| {
-                    ParseError::ImportError(format!(
-                        "{}:{}: Import requires a source file base directory",
-                        sp.line, sp.col
-                    ))
-                })?;
-                let target = dir.join(rel_path);
-                if !target.exists() {
-                    if let Some(std_src) = lookup_embedded_std(rel) {
-                        let std_key = PathBuf::from(format!("__llir_std__/{rel}"));
-                        if !state.imported.insert(std_key) {
-                            continue;
-                        }
-                        consume_source_bytes(std_src.len(), &mut state.remaining_source_bytes)?;
-                        if let Some(stats) = state.measurements.as_mut() {
-                            stats.source_bytes = stats.source_bytes.saturating_add(std_src.len());
-                        }
-                        let (sub_prog, sub_spans) =
-                            parse_with_imports_rec(std_src, base_dir, import_depth + 1, state)?;
-                        out_exprs.extend(sub_prog.exprs);
-                        out_spans.extend(sub_spans);
+            }
+            let target = dir.join(rel_path);
+            if !target.exists() {
+                if let Some(std_src) = lookup_embedded_std(rel) {
+                    let std_key = PathBuf::from(format!("__llir_std__/{rel}"));
+                    if !state.imported.insert(std_key) {
                         continue;
                     }
-                }
-                let canon = fs::canonicalize(&target).map_err(|e| {
-                    ParseError::ImportError(format!(
-                        "{}:{}: Cannot resolve Import '{}': {}",
-                        sp.line,
-                        sp.col,
-                        target.display(),
-                        e
-                    ))
-                })?;
-                if let Some(root) = state.root_dir.as_deref() {
-                    if !canon.starts_with(root) {
-                        return Err(ParseError::ImportError(format!(
-                            "{}:{}: Import '{}' escapes project root directory",
-                            sp.line, sp.col, rel
-                        )));
+                    consume_source_bytes(std_src.len(), &mut state.remaining_source_bytes)?;
+                    if let Some(stats) = state.measurements.as_mut() {
+                        stats.source_bytes = stats.source_bytes.saturating_add(std_src.len());
+                        stats.import_bytes = stats.import_bytes.saturating_add(std_src.len());
                     }
+                    let (sub_prog, sub_spans) =
+                        parse_with_imports_rec(std_src, base_dir, import_depth + 1, state)?;
+                    out_exprs.extend(sub_prog.exprs);
+                    out_spans.extend(sub_spans);
+                    continue;
                 }
-                if state.active.contains(&canon) {
+            }
+            let canon = fs::canonicalize(&target).map_err(|e| {
+                ParseError::ImportError(format!(
+                    "{}:{}: Cannot resolve Import '{}': {}",
+                    sp.line,
+                    sp.col,
+                    target.display(),
+                    e
+                ))
+            })?;
+            if let Some(root) = state.root_dir.as_deref() {
+                if !canon.starts_with(root) {
                     return Err(ParseError::ImportError(format!(
-                        "{}:{}: Circular Import detected for '{}'",
+                        "{}:{}: Import '{}' escapes project root directory",
                         sp.line, sp.col, rel
                     )));
                 }
-                if !state.imported.insert(canon.clone()) {
-                    continue;
-                }
-                let child_src = read_source_bounded(&canon, &mut state.remaining_source_bytes)
-                    .map_err(|e| {
-                        ParseError::ImportError(format!(
-                            "{}:{}: Failed reading Import '{}': {}",
-                            sp.line, sp.col, rel, e
-                        ))
-                    })?;
-                if let Some(stats) = state.measurements.as_mut() {
-                    stats.source_bytes = stats.source_bytes.saturating_add(child_src.len());
-                }
-                state.active.insert(canon.clone());
-                let (sub_prog, sub_spans) =
-                    parse_with_imports_rec(&child_src, canon.parent(), import_depth + 1, state)?;
-                state.active.remove(&canon);
-                out_exprs.extend(sub_prog.exprs);
-                out_spans.extend(sub_spans);
+            }
+            if state.active.contains(&canon) {
+                return Err(ParseError::ImportError(format!(
+                    "{}:{}: Circular Import detected for '{}'",
+                    sp.line, sp.col, rel
+                )));
+            }
+            if !state.imported.insert(canon.clone()) {
                 continue;
             }
+            let child_src = read_source_bounded(&canon, &mut state.remaining_source_bytes)
+                .map_err(|e| {
+                    ParseError::ImportError(format!(
+                        "{}:{}: Failed reading Import '{}': {}",
+                        sp.line, sp.col, rel, e
+                    ))
+                })?;
+            if let Some(stats) = state.measurements.as_mut() {
+                stats.source_bytes = stats.source_bytes.saturating_add(child_src.len());
+                stats.import_bytes = stats.import_bytes.saturating_add(child_src.len());
+            }
+            state.active.insert(canon.clone());
+            let (sub_prog, sub_spans) =
+                parse_with_imports_rec(&child_src, canon.parent(), import_depth + 1, state)?;
+            state.active.remove(&canon);
+            out_exprs.extend(sub_prog.exprs);
+            out_spans.extend(sub_spans);
+            continue;
         }
         out_exprs.push(expr);
         out_spans.push(sp_node);
@@ -433,13 +509,54 @@ fn parse_with_imports_rec(
     Ok((Program { exprs: out_exprs }, out_spans))
 }
 
-fn parse_expr(
-    tokens: &mut Peekable<IntoIter<(Token, Span)>>,
+fn import_form(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::List(list) if list.first() == Some(&Expr::Atom(Opcode::Import)) => Some(list),
+        _ => None,
+    }
+}
+
+trait TokenFeed<'a> {
+    fn peek_token(&mut self) -> Result<Option<&(FastToken<'a>, CompactSpan)>, ParseError>;
+    fn take_token(&mut self) -> Result<Option<(FastToken<'a>, CompactSpan)>, ParseError>;
+}
+
+impl<'a> TokenFeed<'a> for Peekable<Lexer<'a, CompactSpan>> {
+    fn peek_token(&mut self) -> Result<Option<&(FastToken<'a>, CompactSpan)>, ParseError> {
+        match self.peek() {
+            Some(Ok(token)) => Ok(Some(token)),
+            Some(Err(error)) => Err(ParseError::LexError(error.0.clone())),
+            None => Ok(None),
+        }
+    }
+
+    fn take_token(&mut self) -> Result<Option<(FastToken<'a>, CompactSpan)>, ParseError> {
+        match self.next() {
+            Some(Ok(token)) => Ok(Some(token)),
+            Some(Err(error)) => Err(ParseError::LexError(error.0)),
+            None => Ok(None),
+        }
+    }
+}
+
+impl<'a> TokenFeed<'a> for Peekable<IntoIter<(FastToken<'a>, CompactSpan)>> {
+    fn peek_token(&mut self) -> Result<Option<&(FastToken<'a>, CompactSpan)>, ParseError> {
+        Ok(self.peek())
+    }
+
+    fn take_token(&mut self) -> Result<Option<(FastToken<'a>, CompactSpan)>, ParseError> {
+        Ok(self.next())
+    }
+}
+
+fn parse_expr<'a, T: TokenFeed<'a>>(
+    tokens: &mut T,
     depth: usize,
     collect_spans: bool,
+    consumed_tokens: &mut usize,
 ) -> Result<(Expr, Option<SpanNode>), ParseError> {
     if depth > MAX_PARSE_DEPTH {
-        if let Some((_, sp)) = tokens.peek() {
+        if let Some((_, sp)) = tokens.peek_token()? {
             return Err(ParseError::UnexpectedToken(format!(
                 "{}:{}: Maximum nesting depth ({}) exceeded",
                 sp.line, sp.col, MAX_PARSE_DEPTH
@@ -447,10 +564,11 @@ fn parse_expr(
         }
         return Err(ParseError::MaxDepthExceeded);
     }
-    let (tok, sp) = tokens.next().ok_or(ParseError::UnexpectedEof)?;
+    let (tok, sp) = tokens.take_token()?.ok_or(ParseError::UnexpectedEof)?;
+    *consumed_tokens = consumed_tokens.saturating_add(1);
     match tok {
-        Token::LParen => {
-            let open_sp = sp;
+        FastToken::LParen => {
+            let open_sp = sp.to_span();
             let mut list = Vec::new();
             let mut sp_list = if collect_spans {
                 Some(Vec::new())
@@ -458,56 +576,58 @@ fn parse_expr(
                 None
             };
             loop {
-                if matches!(tokens.peek(), Some((Token::RParen, _))) {
-                    tokens.next();
+                if matches!(tokens.peek_token()?, Some((FastToken::RParen, _))) {
+                    tokens.take_token()?;
+                    *consumed_tokens = consumed_tokens.saturating_add(1);
                     let span = sp_list.map(|children| SpanNode::List(open_sp, children));
                     return Ok((Expr::List(list), span));
                 }
-                if tokens.peek().is_none() {
+                if tokens.peek_token()?.is_none() {
                     return Err(ParseError::UnexpectedToken(format!(
                         "{}:{}: Unclosed '(' (unexpected end of file)",
                         open_sp.line, open_sp.col
                     )));
                 }
-                let (elem, elem_sp) = parse_expr(tokens, depth + 1, collect_spans)?;
+                let (elem, elem_sp) =
+                    parse_expr(tokens, depth + 1, collect_spans, consumed_tokens)?;
                 list.push(elem);
                 if let (Some(children), Some(elem_span)) = (&mut sp_list, elem_sp) {
                     children.push(elem_span);
                 }
             }
         }
-        Token::RParen => Err(ParseError::UnexpectedToken(format!(
+        FastToken::RParen => Err(ParseError::UnexpectedToken(format!(
             "{}:{}: Unexpected ')'",
             sp.line, sp.col
         ))),
-        Token::Integer(n) => Ok((
+        FastToken::Integer(n) => Ok((
             Expr::Atom(Opcode::ConstI32(n)),
             if collect_spans {
-                Some(SpanNode::Atom(sp))
+                Some(SpanNode::Atom(sp.to_span()))
             } else {
                 None
             },
         )),
-        Token::Float(f) => Ok((
+        FastToken::Float(f) => Ok((
             Expr::Atom(Opcode::ConstF64(f)),
             if collect_spans {
-                Some(SpanNode::Atom(sp))
+                Some(SpanNode::Atom(sp.to_span()))
             } else {
                 None
             },
         )),
-        Token::StringLit(s) => Ok((
-            Expr::Atom(Opcode::ConstStr(s)),
+        FastToken::StringLit(s) => Ok((
+            Expr::Atom(Opcode::ConstStr(s.into_owned())),
             if collect_spans {
-                Some(SpanNode::Atom(sp))
+                Some(SpanNode::Atom(sp.to_span()))
             } else {
                 None
             },
         )),
-        Token::Symbol(s) => Ok((
+        FastToken::Symbol(s) => Ok((
             symbol_to_expr(s),
             if collect_spans {
-                Some(SpanNode::Atom(sp))
+                Some(SpanNode::Atom(sp.to_span()))
             } else {
                 None
             },
@@ -516,8 +636,8 @@ fn parse_expr(
 }
 
 #[inline(never)]
-fn symbol_to_expr(s: String) -> Expr {
-    match s.as_str() {
+fn symbol_to_expr(s: Cow<'_, str>) -> Expr {
+    match s.as_ref() {
         "S" => Expr::Atom(Opcode::Socket),
         "B" => Expr::Atom(Opcode::Bind),
         "L" => Expr::Atom(Opcode::Listen),
@@ -544,6 +664,7 @@ fn symbol_to_expr(s: String) -> Expr {
         "ArgGet" => Expr::Atom(Opcode::ArgGet),
         "Http" => Expr::Atom(Opcode::Http),
         "HttpStatus" => Expr::Atom(Opcode::HttpStatus),
+        "HttpRespHeader" => Expr::Atom(Opcode::HttpRespHeader),
         "KVSet" => Expr::Atom(Opcode::KVSet),
         "KVGet" => Expr::Atom(Opcode::KVGet),
         "SQL" => Expr::Atom(Opcode::SQL),
@@ -568,12 +689,20 @@ fn symbol_to_expr(s: String) -> Expr {
         "Words" => Expr::Atom(Opcode::Words),
         "Join" => Expr::Atom(Opcode::Join),
         "Starts" => Expr::Atom(Opcode::Starts),
+        "ByteAt" => Expr::Atom(Opcode::ByteAt),
+        "Chr" => Expr::Atom(Opcode::Chr),
+        "SBNew" => Expr::Atom(Opcode::SBNew),
+        "SBPush" => Expr::Atom(Opcode::SBPush),
+        "SBStr" => Expr::Atom(Opcode::SBStr),
+        "SBLen" => Expr::Atom(Opcode::SBLen),
+        "SBFree" => Expr::Atom(Opcode::SBFree),
         "Ends" => Expr::Atom(Opcode::Ends),
         "Trim" => Expr::Atom(Opcode::Trim),
         "Lower" => Expr::Atom(Opcode::Lower),
         "Upper" => Expr::Atom(Opcode::Upper),
         "Rep" => Expr::Atom(Opcode::Rep),
         "UrlEnc" => Expr::Atom(Opcode::UrlEnc),
+        "UrlDec" => Expr::Atom(Opcode::UrlDec),
         "Vec" => Expr::Atom(Opcode::VecNew),
         "V" => Expr::Atom(Opcode::VecLit),
         "Push" => Expr::Atom(Opcode::Push),
@@ -592,6 +721,7 @@ fn symbol_to_expr(s: String) -> Expr {
         "FR" => Expr::Atom(Opcode::FileRead),
         "FA" => Expr::Atom(Opcode::FileAppend),
         "FE" => Expr::Atom(Opcode::FileExists),
+        "FSumInts" => Expr::Atom(Opcode::FSumInts),
         "Mkdir" => Expr::Atom(Opcode::Mkdir),
         "Dir" => Expr::Atom(Opcode::DirList),
         "SHA256" => Expr::Atom(Opcode::SHA256),
@@ -603,6 +733,7 @@ fn symbol_to_expr(s: String) -> Expr {
         "WSRecv" => Expr::Atom(Opcode::WSRecv),
         "WSPoll" => Expr::Atom(Opcode::WSPoll),
         "WSEof" => Expr::Atom(Opcode::WSEof),
+        "WSCloseCode" => Expr::Atom(Opcode::WSCloseCode),
         "WSClose" => Expr::Atom(Opcode::WSClose),
         "RxMatch" => Expr::Atom(Opcode::RxMatch),
         "RxFind" => Expr::Atom(Opcode::RxFind),
@@ -686,10 +817,14 @@ fn symbol_to_expr(s: String) -> Expr {
         "SdlMouseDown" => Expr::Atom(Opcode::SdlMouseDown),
         "SdlKeyDown" => Expr::Atom(Opcode::SdlKeyDown),
         "Struct" => Expr::Atom(Opcode::Struct),
+        "Enum" => Expr::Atom(Opcode::Enum),
+        "Variant" => Expr::Atom(Opcode::Variant),
+        "Match" => Expr::Atom(Opcode::Match),
         "New" => Expr::Atom(Opcode::New),
         "Field" => Expr::Atom(Opcode::Field),
         "FieldSet" => Expr::Atom(Opcode::FieldSet),
         "Fn" => Expr::Atom(Opcode::Fn),
+        "Export" => Expr::Atom(Opcode::Export),
         "Call" => Expr::Atom(Opcode::Call),
         "Arr" => Expr::Atom(Opcode::Arr),
         "Put" => Expr::Atom(Opcode::Put),
@@ -719,6 +854,6 @@ fn symbol_to_expr(s: String) -> Expr {
         "And" => Expr::Atom(Opcode::And),
         "Or" => Expr::Atom(Opcode::Or),
         "Not" => Expr::Atom(Opcode::Not),
-        _ => Expr::Ident(s),
+        _ => Expr::Ident(s.into_owned()),
     }
 }

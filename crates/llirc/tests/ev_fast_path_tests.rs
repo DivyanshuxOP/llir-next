@@ -46,6 +46,7 @@ fn test_ev_fast_path_codegen_and_mixed_route_execution() {
             (Ret (Cat "hi-" who)))
         (Serve "127.0.0.1" {port}
             (Route "GET" "/fast"
+                (RespHeader "X-Req-Id" (ReqHeader "X-Req-Id"))
                 (Resp 200 "text/plain" (Call greet "fast")))
             (Route "GET" "/items/{{id}}"
                 (Resp 200 "application/json" (JEnc (M "id" (Param "id")))))
@@ -59,6 +60,12 @@ fn test_ev_fast_path_codegen_and_mixed_route_execution() {
     assert!(c.contains("llir_serve_fast_1"));
     assert!(c.contains("llir_sock_serve_set_fast_handler(llir_serve_fast_1)"));
     assert!(c.contains("return 0;"));
+    let fast_start = c.find("static int llir_serve_fast_1").unwrap();
+    let fast_end = c[fast_start..].find("\n}\n\n").unwrap() + fast_start;
+    assert!(
+        c[fast_start..fast_end].contains("llir_sock_resp_header("),
+        "RespHeader route must remain in the inline fast handler"
+    );
 
     let c_path = Path::new("target/test_ev_fast_path.c");
     let exe_path = if cfg!(windows) {
@@ -114,10 +121,12 @@ fn test_ev_fast_path_codegen_and_mixed_route_execution() {
 
     let r_fast = send_http(
         port,
-        "GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        "GET /fast HTTP/1.1\r\nHost: localhost\r\nX-Req-Id: fast-id\r\nConnection: close\r\n\r\n",
     );
     assert!(
-        r_fast.contains("200 OK") && r_fast.ends_with("hi-fast"),
+        r_fast.contains("200 OK")
+            && r_fast.contains("X-Req-Id: fast-id")
+            && r_fast.ends_with("hi-fast"),
         "{r_fast}"
     );
 

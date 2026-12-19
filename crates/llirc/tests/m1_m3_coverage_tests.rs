@@ -57,7 +57,7 @@ fn test_m2_std_env_path_strings_result_edge_cases() {
     let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
         .args([
             app.to_str().unwrap(),
-            "--cap=none",
+            "--cap=env",
             "-o",
             exe.to_str().unwrap(),
         ])

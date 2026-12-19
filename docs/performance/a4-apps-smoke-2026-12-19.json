@@ -1,0 +1,130 @@
+{
+  "provenance": {
+    "schema_version": 2,
+    "timestamp_utc": "2026-12-19T12:35:17Z",
+    "git_head": "b2266a8d925a0ed00f81189557edfb4e33a6199c",
+    "git_dirty": true,
+    "source_digest_sha256": "e4250ed6bc5384d038dd9cbb65961cb25f1e5219e964bd202d8d19b4336280a0",
+    "harness_version": "benchmark_apps/2.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binary_sha256": "97908d7c45552990a206b10f3c38628078c389d0da22c754f01a09d91428d1ed"
+  },
+  "output_valid": true,
+  "errors": 0,
+  "runs_per_case": 1,
+  "results": {
+    "empty_control": {
+      "llir_samples_ms": [
+        23.093
+      ],
+      "rust_samples_ms": [
+        5.485
+      ],
+      "llir_peak_mib": [
+        4.914
+      ],
+      "rust_peak_mib": [
+        4.738
+      ],
+      "llir_bin_bytes": 51712,
+      "rust_bin_bytes": 300544
+    },
+    "primes": {
+      "llir_samples_ms": [
+        20.693
+      ],
+      "rust_samples_ms": [
+        5.675
+      ],
+      "llir_peak_mib": [
+        4.918
+      ],
+      "rust_peak_mib": [
+        4.742
+      ],
+      "llir_bin_bytes": 53248,
+      "rust_bin_bytes": 300544
+    },
+    "collatz": {
+      "llir_samples_ms": [
+        24.653
+      ],
+      "rust_samples_ms": [
+        6.064
+      ],
+      "llir_peak_mib": [
+        4.922
+      ],
+      "rust_peak_mib": [
+        4.742
+      ],
+      "llir_bin_bytes": 53248,
+      "rust_bin_bytes": 300544
+    },
+    "word_count": {
+      "llir_samples_ms": [
+        25.338
+      ],
+      "rust_samples_ms": [
+        5.453
+      ],
+      "llir_peak_mib": [
+        4.965
+      ],
+      "rust_peak_mib": [
+        4.797
+      ],
+      "llir_bin_bytes": 60416,
+      "rust_bin_bytes": 307200
+    },
+    "reverse_words": {
+      "llir_samples_ms": [
+        26.84
+      ],
+      "rust_samples_ms": [
+        5.357
+      ],
+      "llir_peak_mib": [
+        5.016
+      ],
+      "rust_peak_mib": [
+        4.781
+      ],
+      "llir_bin_bytes": 71168,
+      "rust_bin_bytes": 307200
+    },
+    "sales_total": {
+      "llir_samples_ms": [
+        22.053
+      ],
+      "rust_samples_ms": [
+        5.431
+      ],
+      "llir_peak_mib": [
+        5.098
+      ],
+      "rust_peak_mib": [
+        4.809
+      ],
+      "llir_bin_bytes": 72192,
+      "rust_bin_bytes": 310272
+    },
+    "unit_convert": {
+      "llir_samples_ms": [
+        19.708
+      ],
+      "rust_samples_ms": [
+        4.952
+      ],
+      "llir_peak_mib": [
+        4.93
+      ],
+      "rust_peak_mib": [
+        4.77
+      ],
+      "llir_bin_bytes": 53248,
+      "rust_bin_bytes": 307200
+    }
+  }
+}

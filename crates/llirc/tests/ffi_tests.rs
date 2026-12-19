@@ -105,6 +105,18 @@ fn test_ffi_end_to_end_native_library_and_errors() {
     (If (!= closed 1)
         (Ret (Fail "ffi_close mismatch")))
 
+    (Set closed_again (Call ffi_close lib))
+    (If (!= closed_again 0)
+        (Ret (Fail "expected double ffi_close to return 0")))
+
+    (Set stale_sym (Call ffi_sym lib "strlen"))
+    (If (== (IsOk stale_sym) 1)
+        (Ret (Fail "expected stale library handle to fail ffi_sym")))
+
+    (Set stale_call (Call ffi_call1 fn_strlen "hello"))
+    (If (== (IsOk stale_call) 1)
+        (Ret (Fail "expected stale fn handle to fail ffi_call1")))
+
     (Ret (Ok "ffi_ok")))
 
 (Set res (Call run_checks))

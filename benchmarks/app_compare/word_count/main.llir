@@ -1,0 +1,2 @@
+(Set input (FR "words.txt"))
+(P (Cat "bytes=" (Str (Len input)) " words=" (Str (VLen (Words input)))))

@@ -63,3 +63,18 @@
         "</head><body>"
         body_html
         "</body></html>")))
+
+(Fn web_attrs ((attrs Dyn)) -> Str
+    (Set keys (MKeys attrs))
+    (Set out "")
+    (For i 0 (VLen keys)
+        (Set k (Str (VGet keys i)))
+        (Set v (Str (MGet attrs k)))
+        (Set out (Cat out (Call web_attr k v))))
+    (Ret out))
+
+(Fn web_el ((tag_name Str) (attrs Dyn) (text_body Str)) -> Str
+    (Ret (Call web_tag tag_name (Call web_attrs attrs) (Call web_html_escape text_body))))
+
+(Fn web_el_children ((tag_name Str) (attrs Dyn) (children_html Str)) -> Str
+    (Ret (Call web_tag tag_name (Call web_attrs attrs) children_html)))

@@ -1,0 +1,3 @@
+(Fn add ((left Int) (right Int)) -> Int
+  (Ret (+ left right)))
+(Export add)

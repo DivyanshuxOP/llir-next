@@ -10,7 +10,7 @@ use llir_syntax::formatter::format_source;
 use llir_syntax::parser::{
     parse_file_with_spans, parse_file_with_spans_timed, ParseMeasurements, SpanNode,
 };
-use llirc::codegen::{Capabilities, Compiler, OptLevel};
+use llirc::codegen::{Capabilities, Compiler, OptLevel, TargetProfile};
 use llirc::json_escape;
 use llirc::lsp::run_lsp_stdio;
 use llirc::manifest::{load_manifest, sync_or_verify_lockfile};
@@ -118,6 +118,9 @@ fn main() {
     let mut run_mode = false;
     let mut watch_mode = false;
     let mut emit_c = false;
+    let mut library_mode = false;
+    let mut header_file: Option<PathBuf> = None;
+    let mut target_profile = TargetProfile::Host;
     let mut fast_mode = false;
     let mut gui_mode = false;
     let mut locked_mode = false;
@@ -220,6 +223,51 @@ fn main() {
             "-c" | "--emit-c" => {
                 emit_c = true;
             }
+            "--library" => {
+                library_mode = true;
+            }
+            "--header" => {
+                if i + 1 < args.len() {
+                    header_file = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                    continue;
+                } else {
+                    eprintln!("Error: --header flag requires an output path");
+                    exit(1);
+                }
+            }
+            arg if arg.starts_with("--header=") => {
+                header_file = Some(PathBuf::from(&arg["--header=".len()..]));
+            }
+            "--target" => {
+                if i + 1 < args.len() {
+                    target_profile = match args[i + 1].as_str() {
+                        "host" => TargetProfile::Host,
+                        "android" => TargetProfile::Android,
+                        other => {
+                            eprintln!(
+                                "Error: unknown target '{other}' (expected 'host' or 'android')"
+                            );
+                            exit(1);
+                        }
+                    };
+                    i += 2;
+                    continue;
+                } else {
+                    eprintln!("Error: --target flag requires a profile ('host' or 'android')");
+                    exit(1);
+                }
+            }
+            arg if arg.starts_with("--target=") => {
+                target_profile = match &arg["--target=".len()..] {
+                    "host" => TargetProfile::Host,
+                    "android" => TargetProfile::Android,
+                    other => {
+                        eprintln!("Error: unknown target '{other}' (expected 'host' or 'android')");
+                        exit(1);
+                    }
+                };
+            }
             "--fast" | "-O0" => {
                 fast_mode = true;
             }
@@ -270,7 +318,37 @@ fn main() {
         }
         i += 1;
     }
+    if target_profile == TargetProfile::Android && !cap_overridden {
+        caps = Capabilities::none();
+    }
     caps.fs_root = fs_root.clone();
+
+    if library_mode && !emit_c {
+        eprintln!("Error: --library requires -c or --emit-c");
+        exit(1);
+    }
+    if library_mode && header_file.is_none() {
+        eprintln!("Error: --library requires --header <output.h>");
+        exit(1);
+    }
+    if !library_mode && header_file.is_some() {
+        eprintln!("Error: --header is only valid with --library");
+        exit(1);
+    }
+    if target_profile == TargetProfile::Android && (build_mode || run_mode) && !emit_c {
+        run_android_gradle(run_mode);
+        return;
+    }
+    if target_profile == TargetProfile::Android && !emit_c {
+        eprintln!(
+            "Error: --target=android requires -c / --emit-c (or build/run in an Android project)"
+        );
+        exit(1);
+    }
+    if target_profile == TargetProfile::Android && gui_mode {
+        eprintln!("Error: --gui is not supported with --target=android");
+        exit(1);
+    }
 
     if test_mode {
         let target = input_file.unwrap_or_else(|| PathBuf::from("."));
@@ -384,7 +462,17 @@ fn main() {
                 exit(1);
             }
         };
-        let formatted = match format_source(&raw) {
+        let is_llh = input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.eq_ignore_ascii_case("llh"))
+            .unwrap_or(false);
+        let formatted = match if is_llh {
+            llir_syntax::convert::llh_to_llir(&raw)
+                .and_then(|llir| llir_syntax::convert::llir_to_llh(&llir))
+        } else {
+            format_source(&raw)
+        } {
             Ok(s) => s,
             Err(msg) => {
                 if diagnostics_json {
@@ -538,11 +626,15 @@ fn main() {
 
     if emit_c {
         let codegen_started = timings_json.then(Instant::now);
-        let emit_result = if timings_json {
+        let emit_result = if library_mode {
+            Compiler::emit_library_c_with_target(&program, Some(&spans), caps, target_profile)
+                .map(|(source, header)| (source, Some(header), 0, 0, 0, 0, 0))
+        } else if timings_json {
             Compiler::emit_native_c_with_caps_timed(&program, Some(&spans), caps).map(
                 |(source, phases)| {
                     (
                         source,
+                        None,
                         phases.analysis_ns,
                         phases.codegen_setup_ns,
                         phases.type_inference_ns,
@@ -552,12 +644,13 @@ fn main() {
                 },
             )
         } else {
-            Compiler::emit_native_c_with_caps(&program, Some(&spans), caps)
-                .map(|source| (source, 0, 0, 0, 0, 0))
+            Compiler::emit_native_c_with_target(&program, Some(&spans), caps, target_profile)
+                .map(|source| (source, None, 0, 0, 0, 0, 0))
         };
         match emit_result {
             Ok((
                 c_code,
+                header_code,
                 analysis_ns,
                 codegen_setup_ns,
                 type_inference_ns,
@@ -568,6 +661,12 @@ fn main() {
                 if let Err(e) = fs::write(&out_path, c_code) {
                     eprintln!("Error writing C output {}: {}", out_path.display(), e);
                     exit(1);
+                }
+                if let (Some(header), Some(path)) = (header_code, header_file.as_ref()) {
+                    if let Err(e) = fs::write(path, header) {
+                        eprintln!("Error writing ABI header {}: {}", path.display(), e);
+                        exit(1);
+                    }
                 }
                 if timings_json {
                     print_timings_json(CliTimings {
@@ -593,7 +692,15 @@ fn main() {
                 if diagnostics_json {
                     print_diagnostics_json(mode_label, &input_path, &[]);
                 }
-                println!("Successfully emitted C code -> {}", out_path.display());
+                if library_mode {
+                    println!(
+                        "Successfully emitted C library module -> {} and {}",
+                        out_path.display(),
+                        header_file.as_ref().unwrap().display()
+                    );
+                } else {
+                    println!("Successfully emitted C code -> {}", out_path.display());
+                }
                 return;
             }
             Err(e) => {
@@ -824,7 +931,10 @@ fn is_llir_test_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    name.ends_with(".llir") && (name.starts_with("test_") || name.ends_with("_test.llir"))
+    (name.ends_with(".llir") || name.ends_with(".llh"))
+        && (name.starts_with("test_")
+            || name.ends_with("_test.llir")
+            || name.ends_with("_test.llh"))
 }
 
 fn collect_llir_tests_recursive(
@@ -1070,7 +1180,7 @@ fn print_timings_json(timings: CliTimings<'_>) {
         .map(|value| format!("\"{value}\""))
         .unwrap_or_else(|| "null".to_string());
     eprintln!(
-        "{{\"schema_version\":1,\"status\":\"ok\",\"mode\":\"{}\",\"phases_ns\":{{\"import\":{},\"lex\":{},\"parse\":{},\"codegen\":{},\"analysis\":{},\"codegen_setup\":{},\"type_inference\":{},\"symbol_analysis\":{},\"lower_emit\":{},\"runtime_cache\":{},\"native_compile_link\":{}}},\"runtime_cache_hit\":{},\"native_compiler\":{},\"native_linker\":{},\"counts\":{{\"source_bytes\":{},\"tokens\":{},\"generated_c_bytes\":{}}},\"peak_rss_bytes\":{},\"total_ns\":{}}}",
+        "{{\"schema_version\":1,\"status\":\"ok\",\"mode\":\"{}\",\"phases_ns\":{{\"import\":{},\"lex\":{},\"parse\":{},\"codegen\":{},\"analysis\":{},\"codegen_setup\":{},\"type_inference\":{},\"symbol_analysis\":{},\"lower_emit\":{},\"runtime_cache\":{},\"native_compile_link\":{}}},\"runtime_cache_hit\":{},\"native_compiler\":{},\"native_linker\":{},\"counts\":{{\"source_bytes\":{},\"import_bytes\":{},\"tokens\":{},\"ast_nodes\":{},\"generated_c_bytes\":{}}},\"peak_rss_bytes\":{},\"total_ns\":{}}}",
         timings.mode,
         timings.measurements.import_ns,
         timings.measurements.lex_ns,
@@ -1087,7 +1197,9 @@ fn print_timings_json(timings: CliTimings<'_>) {
         native_compiler,
         native_linker,
         timings.measurements.source_bytes,
+        timings.measurements.import_bytes,
         timings.measurements.token_count,
+        timings.measurements.ast_nodes,
         timings.generated_c_bytes,
         peak_rss,
         timings.total_ns
@@ -1282,12 +1394,75 @@ fn watch_and_run(input_path: &Path, gui_mode: bool, caps: Capabilities) {
     }
 }
 
+fn run_android_gradle(deploy: bool) {
+    if !Path::new("app/build.gradle.kts").exists() {
+        eprintln!(
+            "Error: Android build/run requires an Android project (run 'llirc init --android' first)"
+        );
+        exit(1);
+    }
+    let wrapper = if cfg!(windows) {
+        Path::new("gradlew.bat")
+    } else {
+        Path::new("./gradlew")
+    };
+    if !wrapper.exists() {
+        eprintln!(
+            "Error: Missing Gradle wrapper {} in current directory",
+            wrapper.display()
+        );
+        exit(1);
+    }
+    let self_exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("llirc"));
+    let llirc_prop = format!("-PllircBin={}", self_exe.display());
+    let status = Command::new(wrapper)
+        .args([":app:assembleDebug", &llirc_prop, "--no-daemon"])
+        .status()
+        .unwrap_or_else(|e| {
+            eprintln!("Error launching {}: {}", wrapper.display(), e);
+            exit(1);
+        });
+    if !status.success() {
+        exit(status.code().unwrap_or(1));
+    }
+    if deploy {
+        let apk = Path::new("app/build/outputs/apk/debug/app-debug.apk");
+        let install = Command::new("adb")
+            .args(["install", "-r", &apk.to_string_lossy()])
+            .status()
+            .unwrap_or_else(|e| {
+                eprintln!("Error running adb install: {}", e);
+                exit(1);
+            });
+        if !install.success() {
+            exit(install.code().unwrap_or(1));
+        }
+        let launch = Command::new("adb")
+            .args([
+                "shell",
+                "am",
+                "start",
+                "-n",
+                "dev.llir.template/.MainActivity",
+            ])
+            .status()
+            .unwrap_or_else(|e| {
+                eprintln!("Error launching Android activity via adb: {}", e);
+                exit(1);
+            });
+        if !launch.success() {
+            exit(launch.code().unwrap_or(1));
+        }
+    }
+}
+
 fn print_usage() {
     println!("LLIR Toolchain (llirc) v{}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
     println!("  llirc <input.llir> [-o <output>] [--fast] [--gui] [--cap=<caps>] [--timings=json] [--diagnostics=json]  Compile to native binary");
     println!("  llirc check [input.llir] [--cap=<caps>] [--fs-root=<path>] [--timings=json] [--diagnostics=json]  Validate LLIR without linking");
-    println!("  llirc build [--fast] [--cap=<caps>] [--diagnostics=json]            Build project from llir.toml");
+    println!("  llirc build [--target=host|android] [--fast] [--cap=<caps>] [--diagnostics=json]  Build project");
+    println!("  llirc init --android [<dir>] [--llh] [--force]                    Scaffold an Android Gradle/CMake LLIR project");
     println!(
         "  llirc fmt <input.llir> [--check] [--stdout] [--diagnostics=json]    Format LLIR source"
     );
@@ -1299,9 +1474,10 @@ fn print_usage() {
     println!("  llirc bench [input.llir] [--iterations=N] [--cap=<caps>] [--json]   Time repeated native process runs");
     println!("  llirc lsp                                                           Start stdio Language Server");
     println!(
-        "  llirc run <input.llir> [--fast] [--cap=<caps>]                      Run script directly"
+        "  llirc run <input.llir> [--target=host|android] [--fast] [--cap=<caps>]  Run script or deploy Android APK"
     );
     println!("  llirc watch <input.llir> [--gui]                                    Auto-recompile & restart on edit");
     println!("  llirc <input.llir> -c [-o <output.c>] [--cap=<caps>]                Emit standalone POSIX/Win32 C code");
+    println!("  llirc <module.llir> -c --library --target=android --header <module.h> -o <module.c>  Emit an ABI v1 module and C header");
     println!("  Capabilities (--cap): net,sqlite,gpu,sh,fs,ffi (or all, none)");
 }

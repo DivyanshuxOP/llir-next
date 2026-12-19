@@ -1,6 +1,6 @@
 # LLIR Vision
 
-**Status:** product direction, not a claim about current feature completeness  
+**Status:** product direction, not a claim about current feature completeness
 **Current release:** `1.0.0`
 
 ## The goal
@@ -37,7 +37,7 @@ The performance target is **Rust-class performance where the workload and implem
 
 LLIR `1.0.0` is an early native compiler and C runtime. It has a compact parenthesized syntax, emits C11, and supports command-line programs, HTTP services, filesystem operations, SQLite, HTTP clients, WebSockets, JSON, CSV, hashing, regular expressions, and selected GPU/native-UI operations. Windows and Linux are its primary tested targets.
 
-It is **not yet** a complete general-purpose standard library, package ecosystem, website framework, rendering system, Electron/Tauri replacement, or Android development platform. It also does not yet establish Rust-class performance across representative workloads. The [technical guide](LLIR_TECHNICAL_GUIDE.md) documents current behavior and evidence; the [maturity roadmap](LLIR_PERFORMANCE_MATURITY_ROADMAP.md) tracks the work needed to close those gaps.
+The current release has an early W1–W5 website framework slice and an experimental Android target. It is **not yet** a complete general-purpose standard library or package ecosystem, a production-ready website framework, a mature rendering system, an Electron/Tauri replacement, or a supported Android development platform. It also does not establish Rust-class performance across representative workloads. The [technical guide](LLIR_TECHNICAL_GUIDE.md) documents current behavior and evidence; the [maturity roadmap](LLIR_PERFORMANCE_MATURITY_ROADMAP.md) tracks the work needed to close those gaps.
 
 ## A practical path
 

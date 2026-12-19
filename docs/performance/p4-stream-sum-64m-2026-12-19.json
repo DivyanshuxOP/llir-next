@@ -1,0 +1,86 @@
+{
+  "provenance": {
+    "schema_version": 2,
+    "timestamp_utc": "2026-12-19T13:08:38Z",
+    "git_head": "b2266a8d925a0ed00f81189557edfb4e33a6199c",
+    "git_dirty": true,
+    "source_digest_sha256": "42543b1b0ca8ccc9b8441b6ba0d24bc9f5d85408bc14d151c9ebfe3d21b821bd",
+    "harness_version": "benchmark_stream_sum_64m/1.1",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10"
+  },
+  "output_valid": true,
+  "errors": 0,
+  "fixture": {
+    "size_bytes": 67109423,
+    "sha256": "fba571d5967a7d3cbed307c40dad186d7e63577967296e7866e6bb0f2d813227",
+    "seed": 20261219,
+    "expected_sum": -5076982,
+    "expected_count": 12713984,
+    "edge_variants_passed": [
+      "empty",
+      "malformed"
+    ]
+  },
+  "results": {
+    "baseline_materialize": {
+      "temp_heap_bytes": 268437752,
+      "median_elapsed_ms": 128.046,
+      "median_peak_rss_bytes": 173260800,
+      "samples": [
+        {
+          "elapsed_ms": 136.816,
+          "peak_rss_bytes": 173244416
+        },
+        {
+          "elapsed_ms": 127.897,
+          "peak_rss_bytes": 173289472
+        },
+        {
+          "elapsed_ms": 128.046,
+          "peak_rss_bytes": 173260800
+        }
+      ]
+    },
+    "candidate_streaming_c11": {
+      "temp_heap_bytes": 0,
+      "stack_buffer_bytes": 65536,
+      "median_elapsed_ms": 163.175,
+      "median_peak_rss_bytes": 4976640,
+      "samples": [
+        {
+          "elapsed_ms": 165.853,
+          "peak_rss_bytes": 4972544
+        },
+        {
+          "elapsed_ms": 163.175,
+          "peak_rss_bytes": 4976640
+        },
+        {
+          "elapsed_ms": 161.14,
+          "peak_rss_bytes": 4976640
+        }
+      ]
+    },
+    "candidate_llir_fsum_ints": {
+      "temp_heap_bytes": 0,
+      "stack_buffer_bytes": 65536,
+      "median_elapsed_ms": 158.384,
+      "median_peak_rss_bytes": 5304320,
+      "samples": [
+        {
+          "elapsed_ms": 187.595,
+          "peak_rss_bytes": 5812224
+        },
+        {
+          "elapsed_ms": 156.72,
+          "peak_rss_bytes": 5300224
+        },
+        {
+          "elapsed_ms": 158.384,
+          "peak_rss_bytes": 5304320
+        }
+      ]
+    }
+  }
+}

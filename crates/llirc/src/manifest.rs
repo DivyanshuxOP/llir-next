@@ -197,7 +197,16 @@ pub fn load_manifest(path: &Path) -> Result<ProjectManifest, String> {
     }
 
     let name = name.ok_or_else(|| format!("{}: Missing required 'name'", path.display()))?;
-    let entry = entry.unwrap_or_else(|| PathBuf::from("src/main.llir"));
+    let entry = entry.unwrap_or_else(|| {
+        let project_root = path.parent().unwrap_or_else(|| Path::new("."));
+        if project_root.join("src/main.llh").exists()
+            && !project_root.join("src/main.llir").exists()
+        {
+            PathBuf::from("src/main.llh")
+        } else {
+            PathBuf::from("src/main.llir")
+        }
+    });
     dependencies.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(ProjectManifest {
         name,
@@ -210,12 +219,119 @@ pub fn load_manifest(path: &Path) -> Result<ProjectManifest, String> {
     })
 }
 
-fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+struct Sha256 {
+    state: [u32; 8],
+    bit_len: u64,
+    buf: [u8; 64],
+    buf_len: usize,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            bit_len: 0,
+            buf: [0u8; 64],
+            buf_len: 0,
+        }
     }
-    h
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (idx, val) in [a, b, c, d, e, f, g, h].into_iter().enumerate() {
+            state[idx] = state[idx].wrapping_add(val);
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.bit_len = self.bit_len.wrapping_add((data.len() as u64) * 8);
+        let mut idx = 0;
+        while idx < data.len() {
+            let take = (64 - self.buf_len).min(data.len() - idx);
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[idx..idx + take]);
+            self.buf_len += take;
+            idx += take;
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+    }
+
+    fn finish_hex(mut self) -> String {
+        let bit_len = self.bit_len;
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            while self.buf_len < 64 {
+                self.buf[self.buf_len] = 0;
+                self.buf_len += 1;
+            }
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        while self.buf_len < 56 {
+            self.buf[self.buf_len] = 0;
+            self.buf_len += 1;
+        }
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+        self.state.iter().map(|w| format!("{w:08x}")).collect()
+    }
 }
 
 fn collect_llir_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -231,7 +347,7 @@ fn collect_llir_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
         let p = entry.path();
         if p.is_dir() {
             collect_llir_files(&p, out)?;
-        } else if p.extension().and_then(|s| s.to_str()) == Some("llir") {
+        } else if matches!(p.extension().and_then(|s| s.to_str()), Some("llir" | "llh")) {
             out.push(p);
         }
     }
@@ -240,11 +356,26 @@ fn collect_llir_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
 
 fn compute_dep_record(base_dir: &Path, dep: &ManifestDep) -> Result<(String, String), String> {
     if let Some(ref rel) = dep.path {
-        let resolved = if rel.is_absolute() {
-            rel.clone()
+        if rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(format!(
+                "Dependency '{}' path must be relative to the project root without '..': {}",
+                dep.name,
+                rel.display()
+            ));
+        }
+        let effective_base = if base_dir.as_os_str().is_empty() {
+            Path::new(".")
         } else {
-            base_dir.join(rel)
+            base_dir
         };
+        let resolved = effective_base.join(rel);
         if !resolved.is_dir() {
             return Err(format!(
                 "Dependency '{}' path does not exist or is not a directory: {}",
@@ -252,13 +383,22 @@ fn compute_dep_record(base_dir: &Path, dep: &ManifestDep) -> Result<(String, Str
                 resolved.display()
             ));
         }
-        let mut h: u64 = 0xcbf29ce484222325;
+        let canon_base = fs::canonicalize(effective_base).map_err(|e| e.to_string())?;
+        let canon_resolved = fs::canonicalize(&resolved).map_err(|e| e.to_string())?;
+        if !canon_resolved.starts_with(&canon_base) {
+            return Err(format!(
+                "Dependency '{}' path escapes project root: {}",
+                dep.name,
+                rel.display()
+            ));
+        }
+        let mut h = Sha256::new();
         let dep_manifest = resolved.join("llir.toml");
         if dep_manifest.is_file() {
             let data = fs::read(&dep_manifest)
                 .map_err(|e| format!("Failed reading {}: {}", dep_manifest.display(), e))?;
-            h = fnv1a_update(h, b"llir.toml\0");
-            h = fnv1a_update(h, &data);
+            h.update(b"llir.toml\0");
+            h.update(&data);
         }
         let mut files = Vec::new();
         collect_llir_files(&resolved, &mut files)?;
@@ -268,15 +408,21 @@ fn compute_dep_record(base_dir: &Path, dep: &ManifestDep) -> Result<(String, Str
             let norm = rel_f.to_string_lossy().replace('\\', "/");
             let data =
                 fs::read(&f).map_err(|e| format!("Failed reading {}: {}", f.display(), e))?;
-            h = fnv1a_update(h, norm.as_bytes());
-            h = fnv1a_update(h, b"\0");
-            h = fnv1a_update(h, &data);
+            h.update(norm.as_bytes());
+            h.update(b"\0");
+            h.update(&data);
         }
         let src = format!("path:{}", rel.to_string_lossy().replace('\\', "/"));
-        return Ok((src, format!("fnv1a64:{h:016x}")));
+        return Ok((src, format!("sha256:{}", h.finish_hex())));
     }
     let git = dep.git.as_deref().unwrap_or("");
     let rev = dep.rev.as_deref().unwrap_or("");
+    if !((rev.len() == 40 || rev.len() == 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(format!(
+            "Git dependency '{}' rev must be an immutable 40- or 64-character hex commit SHA: '{}'",
+            dep.name, rev
+        ));
+    }
     Ok((format!("git:{git}#{rev}"), format!("pinned:{rev}")))
 }
 

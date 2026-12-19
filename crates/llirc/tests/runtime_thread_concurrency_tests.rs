@@ -86,6 +86,29 @@ static void llir_test_wait_observer(void) {
     atomic_store_explicit(&llir_test_parent_go, 1, memory_order_release);
 }
 
+static atomic_int llir_test_self_wait_child_ran = 0;
+static atomic_int llir_test_self_wait_parent_done = 0;
+
+static void llir_test_self_wait_child(void) {
+    atomic_store_explicit(&llir_test_self_wait_child_ran, 1, memory_order_release);
+}
+
+static void llir_test_self_wait_parent(void) {
+    llir_thread_spawn(llir_test_self_wait_child);
+    llir_wait_threads();
+    atomic_store_explicit(&llir_test_self_wait_parent_done, 1, memory_order_release);
+}
+
+static int llir_test_worker_self_wait_does_not_deadlock(void) {
+    llir_thread_spawn(llir_test_self_wait_parent);
+    llir_wait_threads();
+    if (!atomic_load_explicit(&llir_test_self_wait_child_ran, memory_order_acquire) ||
+        !atomic_load_explicit(&llir_test_self_wait_parent_done, memory_order_acquire)) {
+        return 15;
+    }
+    return 0;
+}
+
 static int llir_test_wait_includes_child_spawned_while_joining_parent(void) {
     llir_thread_spawn(llir_test_low_worker);
     while (!atomic_load_explicit(&llir_test_low_started, memory_order_acquire)) {
@@ -168,7 +191,9 @@ static int llir_test_concurrent_spawns(void) {
     if (atomic_load_explicit(&llir_test_workers_ready, memory_order_acquire) != LLIR_TEST_SPAWNERS) {
         return 13;
     }
-    return llir_test_wait_includes_child_spawned_while_joining_parent();
+    int rc = llir_test_wait_includes_child_spawned_while_joining_parent();
+    if (rc != 0) return rc;
+    return llir_test_worker_self_wait_does_not_deadlock();
 }
 
 "#;
@@ -213,11 +238,27 @@ static int llir_test_concurrent_spawns(void) {
         "C harness compilation failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let output = Command::new(&binary).output().expect("run C harness");
+    let mut child = Command::new(&binary)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn C harness");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll C harness") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("concurrent spawn harness timed out (possible deadlock)");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let output = child.wait_with_output().expect("collect C harness output");
     assert!(
-        output.status.success(),
+        status.success(),
         "concurrent spawn harness failed: status={:?}, stderr={}",
-        output.status.code(),
+        status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
     let _ = fs::remove_dir_all(temp);

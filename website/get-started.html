@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta name="description" content="Install LLIR, convert between .llir and .llh, type-check, and compile your first native binary.">
+  <title>Get Started — LLIR</title>
+  <link rel="icon" href="../assets/llir-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=7">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner shell">
+      <a class="brand" href="index.html" aria-label="LLIR home"><img src="../assets/llir-logo.svg" alt="LLIR"></a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation"><span></span><span></span></button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation">
+        <a href="index.html#language">Syntax</a>
+        <a href="docs.html">Docs</a>
+        <a href="get-started.html" aria-current="page">Get started</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="https://github.com/DivyanshuxOP/llir-next">GitHub ↗</a>
+        <a class="nav-cta" href="downloads.html">Download ↓</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="interior-main shell">
+    <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="index.html">Home</a><span aria-hidden="true">/</span><span>Get started</span></nav>
+
+    <header class="page-header">
+      <h1>From source to native binary</h1>
+      <p>Install the compiler and a C11 toolchain, write or convert your source (<code>.llir</code> or <code>.llh</code>), and build a standalone executable.</p>
+      <div class="page-header-actions">
+        <a class="button button-primary" href="downloads.html">Download compiler ↓</a>
+        <a class="button button-outline" href="docs.html">Browse documentation →</a>
+      </div>
+    </header>
+
+    <section class="ruled-list" aria-label="Quick start steps">
+      <div class="ruled-row">
+        <h3>1. Install llirc &amp; C11</h3>
+        <p>Download the prebuilt archive for Windows (<code>llvm-mingw</code> Clang) or Linux (<code>gcc</code>).</p>
+        <a class="inline-link" href="downloads.html">Get archives ↓</a>
+      </div>
+      <div class="ruled-row">
+        <h3>2. Write .llir or .llh</h3>
+        <p>Create <code>hello.llir</code> with <code>(P "Hello from LLIR")</code> or <code>hello.llh</code> with <code>print("Hello from LLIR");</code>.</p>
+        <code>hello.llir / hello.llh</code>
+      </div>
+      <div class="ruled-row">
+        <h3>3. Type-check &amp; convert</h3>
+        <p>Validate without building via <code>llirc check</code>, or switch formats losslessly with <code>llirc convert</code>.</p>
+        <code>llirc convert hello.llir --to human -o hello.llh</code>
+      </div>
+      <div class="ruled-row">
+        <h3>4. Compile &amp; run</h3>
+        <p>Build a native binary directly from either <code>.llir</code> or <code>.llh</code> and execute it.</p>
+        <code>llirc hello.llh -o hello</code>
+      </div>
+    </section>
+
+    <section class="split-panels" aria-label="CLI commands">
+      <article class="panel">
+        <span class="panel-meta">Build &amp; run</span>
+        <h2>Compile either source format</h2>
+        <div class="cmd-box">
+          <code>llirc hello.llir -o hello &amp;&amp; ./hello</code>
+          <button class="copy-btn" type="button" data-copy="llirc hello.llir -o hello">Copy</button>
+        </div>
+        <div class="cmd-box">
+          <code>llirc check hello.llh</code>
+          <button class="copy-btn" type="button" data-copy="llirc check hello.llh">Copy</button>
+        </div>
+      </article>
+
+      <article class="panel">
+        <span class="panel-meta">Convert formats</span>
+        <h2>Round-trip .llir ↔ .llh</h2>
+        <div class="cmd-box">
+          <code>llirc convert hello.llir --to human -o hello.llh</code>
+          <button class="copy-btn" type="button" data-copy="llirc convert hello.llir --to human -o hello.llh">Copy</button>
+        </div>
+        <div class="cmd-box">
+          <code>llirc convert hello.llh --to compact -o hello.llir --force</code>
+          <button class="copy-btn" type="button" data-copy="llirc convert hello.llh --to compact -o hello.llir --force">Copy</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand"><img src="../assets/llir-logo.svg" alt="LLIR" style="height: 26px;"><p>Compact language. Native output.</p></div>
+        <div class="footer-cols">
+          <div><span>Learn</span><a href="docs.html">Documentation</a><a href="downloads.html">Downloads &amp; Skill</a><a href="changelog.html">Changelog</a></div>
+          <div><span>Project</span><a href="https://github.com/DivyanshuxOP/llir-next">GitHub repository ↗</a><a href="https://github.com/DivyanshuxOP/llir-next/issues">Report an issue ↗</a></div>
+        </div>
+      </div>
+      <div class="footer-bottom"><span>LLIR · MIT License</span><span>Compiler v1.0.0</span></div>
+    </div>
+  </footer>
+</body>
+</html>

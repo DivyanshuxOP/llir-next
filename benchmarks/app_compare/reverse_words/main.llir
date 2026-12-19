@@ -1,0 +1,7 @@
+(Set words (Words (FR "phrase.txt")))
+(Set reversed (V))
+(Set idx (- (VLen words) 1))
+(While (>= idx 0)
+    (Push reversed (Str (VGet words idx)))
+    (Set idx (- idx 1)))
+(P (Join reversed " "))

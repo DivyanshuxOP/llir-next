@@ -1,5 +1,7 @@
 # LLIR v0.2 Language & Parity Specification
 
+> Historical draft. For the current contract-to-test map, see [Language compatibility and regression matrix](LANGUAGE_COMPATIBILITY_MATRIX.md). This draft is not a complete normative reference for v1.0.0.
+
 **Date:** 2026-11-29  
 **Status:** Draft Specification  
 **Target Compatibility:** 100% backwards-compatible superset of LLIR v0.1

@@ -20,6 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check generated website documentation
+        run: python3 scripts/build_llir_docs_bundle.py --check
+      - name: Check documentation capability consistency
+        run: python3 scripts/check_docs_consistency.py
       - name: Check formatting and clippy
         run: |
           cargo fmt --all -- --check
@@ -29,6 +33,13 @@ jobs:
       # Cap concurrency for socket-heavy native integration tests.
       - name: Run workspace tests and native sanitizer harnesses
         run: cargo test --workspace --locked -- --test-threads=4
+      - name: Gate 3 bounded fuzzing and fault-injection checks
+        run: |
+          cargo test -p llir-syntax --test parser_tests --locked test_parser_and_formatter_fuzz_corpus_no_panic
+          cargo test -p llirc --test security_audit_tests --locked test_v04_fuzz_corpus_http_json_regex_csv_asan
+          cargo test -p llirc --test security_audit_tests --locked test_v10_request_array_oom_returns_error_without_crashing_server
+          cargo test -p llirc --test android_abi_tests --locked abi_v2_bytes_handles_lifecycle_and_sanitizers
+          cargo test -p llirc --test uuid_tests --locked test_uuid_standalone_asan_and_csprng_failure_fails_closed
       - name: Verify install.sh & strict C11 build
         run: |
           bash ./install.sh
@@ -41,22 +52,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check generated website documentation
+        run: python scripts/build_llir_docs_bundle.py --check
+      - name: Check documentation capability consistency
+        run: python scripts/check_docs_consistency.py
       - name: Install llvm-mingw (UCRT x86_64)
         shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          $headers = @{
-            Authorization = "Bearer $env:GITHUB_TOKEN"
-            Accept = "application/vnd.github+json"
-            "X-GitHub-Api-Version" = "2022-11-28"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip"
+          $expectedSha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+          $archive = "$env:RUNNER_TEMP\llvm-mingw.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "llvm-mingw SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
           }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -like '*ucrt-x86_64.zip' } | Select-Object -First 1
-          if (-not $asset) { throw "No x86_64 UCRT llvm-mingw archive in release $($rel.tag_name)" }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\llvm-mingw" | Out-Null
-          tar -xf "$env:RUNNER_TEMP\llvm-mingw.zip" -C "$env:RUNNER_TEMP\llvm-mingw"
+          tar -xf $archive -C "$env:RUNNER_TEMP\llvm-mingw"
           if ($LASTEXITCODE -ne 0) { throw "Could not extract llvm-mingw" }
           $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
           if (-not (Test-Path "$bin\clang.exe" -PathType Leaf)) { throw "llvm-mingw clang.exe is missing" }
@@ -132,20 +144,17 @@ jobs:
       - name: Install llvm-mingw (UCRT x86_64)
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          $headers = @{
-            Authorization = "Bearer $env:GITHUB_TOKEN"
-            Accept = "application/vnd.github+json"
-            "X-GitHub-Api-Version" = "2022-11-28"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip"
+          $expectedSha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+          $archive = "$env:RUNNER_TEMP\llvm-mingw.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "llvm-mingw SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
           }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -like '*ucrt-x86_64.zip' } | Select-Object -First 1
-          if (-not $asset) { throw "No x86_64 UCRT llvm-mingw archive in release $($rel.tag_name)" }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\llvm-mingw" | Out-Null
-          tar -xf "$env:RUNNER_TEMP\llvm-mingw.zip" -C "$env:RUNNER_TEMP\llvm-mingw"
+          tar -xf $archive -C "$env:RUNNER_TEMP\llvm-mingw"
           if ($LASTEXITCODE -ne 0) { throw "Could not extract llvm-mingw" }
           $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName + "\bin"
           if (-not (Test-Path "$bin\clang.exe" -PathType Leaf)) { throw "llvm-mingw clang.exe is missing" }

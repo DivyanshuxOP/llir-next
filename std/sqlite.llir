@@ -27,3 +27,20 @@
     (If (> (Len err_msg) 0)
         (Ret (Fail err_msg)))
     (Ret (Result (JDec raw))))
+
+(Fn db_configure_pragmas ((db_path Str) (busy_ms Int) (enable_wal Int)) -> Result
+    (If (> busy_ms 0)
+        (Try (Call db_exec_res db_path (Cat "PRAGMA busy_timeout = " (Str busy_ms)))))
+    (If (!= enable_wal 0)
+        (Do
+            (Try (Call db_exec_res db_path "PRAGMA journal_mode = WAL"))
+            (Try (Call db_exec_res db_path "PRAGMA synchronous = NORMAL"))))
+    (Ret (Ok 1)))
+
+(Fn db_health_check ((db_path Str)) -> Result
+    (ErrClr)
+    (Set raw (SQL db_path "SELECT 1 AS ok"))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail "database unavailable")))
+    (Ret (Ok 1)))

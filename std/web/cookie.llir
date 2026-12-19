@@ -1,13 +1,39 @@
 ; LLIR Web Framework: Cookie Parsing & Set-Cookie Builder (std/web/cookie.llir)
 
+(Fn web_cookie_name_safe ((s Str)) -> Int
+    (Set n (Len s))
+    (If (== n 0) (Ret 0))
+    (Set allow "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~")
+    (For i 0 n
+        (Set ch (Sub s i 1))
+        (If (< (Idx allow ch) 0)
+            (Ret 0)))
+    (Ret 1))
+
+(Fn web_cookie_val_safe ((s Str)) -> Int
+    (Set n (Len s))
+    (Set allow "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()*+-./:<=>?@[]^_`{|}~")
+    (For i 0 n
+        (Set ch (Sub s i 1))
+        (If (< (Idx allow ch) 0)
+            (Ret 0)))
+    (Ret 1))
+
+(Fn web_cookie_path_safe ((s Str)) -> Int
+    (Set n (Len s))
+    (If (== n 0) (Ret 0))
+    (If (== (Starts s "/") 0) (Ret 0))
+    (Set allow "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/")
+    (For i 0 n
+        (Set ch (Sub s i 1))
+        (If (< (Idx allow ch) 0)
+            (Ret 0)))
+    (Ret 1))
+
 (Fn web_cookie_token_safe ((s Str) (allow_empty Int)) -> Int
     (Set n (Len s))
     (If (And (== n 0) (== allow_empty 0)) (Ret 0))
-    (For i 0 n
-        (Set ch (Sub s i 1))
-        (If (Or (Or (EqS ch ";") (EqS ch "\r")) (Or (EqS ch "\n") (EqS ch "\t")))
-            (Ret 0)))
-    (Ret 1))
+    (Ret (Call web_cookie_val_safe s)))
 
 (Fn web_cookie_get ((cookie_hdr Str) (target Str)) -> Str
     (Set n (Len cookie_hdr))
@@ -27,9 +53,9 @@
     (Ret ""))
 
 (Fn web_cookie_build ((name Str) (val Str) (path Str) (max_age_sec Int) (http_only Int) (secure Int) (same_site Str)) -> Result
-    (If (Or (== (Call web_cookie_token_safe name 0) 0) (== (Call web_cookie_token_safe val 1) 0))
+    (If (Or (== (Call web_cookie_name_safe name) 0) (== (Call web_cookie_val_safe val) 0))
         (Ret (Fail "invalid cookie name or value")))
-    (If (Or (== (Call web_cookie_token_safe path 0) 0) (== (Call web_cookie_token_safe same_site 0) 0))
+    (If (Or (== (Call web_cookie_path_safe path) 0) (== (Call web_cookie_name_safe same_site) 0))
         (Ret (Fail "invalid cookie attribute")))
     (Set out (Cat name "=" val "; Path=" path))
     (If (>= max_age_sec 0)

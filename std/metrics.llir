@@ -1,0 +1,12 @@
+; LLIR Standard Library: Prometheus Text Exposition Helpers (std/metrics.llir)
+
+(Fn prom_help ((name Str) (kind Str) (help Str)) -> Str
+    (Set safe_help (Rep (Rep help "\r" "") "\n" " "))
+    (Ret (Cat "# HELP " name " " safe_help "\n# TYPE " name " " kind "\n")))
+
+(Fn prom_sample ((name Str) (value Int)) -> Str
+    (Ret (Cat name " " (Str value) "\n")))
+
+(Fn prom_sample_label ((name Str) (label_k Str) (label_v Str) (value Int)) -> Str
+    (Set safe_v (Rep (Rep (Rep label_v "\\" "\\\\") "\"" "\\\"") "\n" "\\n"))
+    (Ret (Cat name "{" label_k "=\"" safe_v "\"} " (Str value) "\n")))

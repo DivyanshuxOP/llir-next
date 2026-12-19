@@ -3,10 +3,12 @@
 //! Keep the module order stable: it controls both standalone source emission and
 //! cached object/archive construction.
 
+use super::{Capabilities, TargetProfile};
+
 pub(super) const RUNTIME_FWD_H: &str = include_str!("../runtime_fwd.h");
 pub(super) const RT_PRELUDE_H: &str = include_str!("../rt/rt_prelude.h");
 
-pub(super) const RUNTIME_MODULES: [(&str, &str); 11] = [
+pub(super) const RUNTIME_MODULES: [(&str, &str); 15] = [
     ("core", include_str!("../rt/rt_core.c")),
     ("threads", include_str!("../rt/rt_threads.c")),
     ("ffi", include_str!("../rt/rt_ffi.c")),
@@ -14,11 +16,50 @@ pub(super) const RUNTIME_MODULES: [(&str, &str); 11] = [
     ("fs", include_str!("../rt/rt_fs.c")),
     ("json", include_str!("../rt/rt_json.c")),
     ("net_sql", include_str!("../rt/rt_net_sql.c")),
+    ("http_client", include_str!("../rt/rt_http_client.c")),
+    ("process", include_str!("../rt/rt_process.c")),
+    ("sqlite", include_str!("../rt/rt_sqlite.c")),
+    ("ws", include_str!("../rt/rt_ws.c")),
     ("gpu", include_str!("../rt/rt_gpu.c")),
     ("regex_csv", include_str!("../rt/rt_regex_csv.c")),
     ("ui", include_str!("../rt/rt_ui.c")),
     ("ui_sdl3", include_str!("../rt/rt_ui_sdl3.c")),
 ];
+
+pub(super) fn select_runtime_modules(
+    target: TargetProfile,
+    caps: &Capabilities,
+) -> Vec<(&'static str, &'static str)> {
+    match target {
+        TargetProfile::Host => RUNTIME_MODULES
+            .iter()
+            .copied()
+            .filter(|(name, _)| match *name {
+                "core" | "threads" | "base64" | "json" | "regex_csv" | "ui" => true,
+                "fs" => caps.fs,
+                "net_sql" | "http_client" | "ws" => caps.net,
+                "sqlite" => caps.sqlite,
+                "process" => caps.sh,
+                "ffi" | "ui_sdl3" => caps.ffi,
+                "gpu" => caps.gpu,
+                _ => false,
+            })
+            .collect(),
+        TargetProfile::Android => RUNTIME_MODULES
+            .iter()
+            .copied()
+            .filter(|(name, _)| match *name {
+                "core" | "threads" | "base64" | "json" => true,
+                "fs" => caps.fs,
+                "net_sql" | "http_client" | "ws" => caps.net,
+                "sqlite" => caps.sqlite,
+                "ffi" => caps.ffi,
+                "process" | "gpu" | "regex_csv" | "ui" | "ui_sdl3" => false,
+                _ => false,
+            })
+            .collect(),
+    }
+}
 
 #[test]
 fn runtime_headers_and_modules_stay_in_sync() {

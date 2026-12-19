@@ -1,0 +1,116 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "toolchains": {
+    "llirc": "llirc 1.0.0",
+    "c_compiler": "clang version 22.1.7 (https://github.com/llvm/llvm-project.git a255c1ed36a1d06f79bd2633ba9f8d900153007c)",
+    "python": "3.12.10"
+  },
+  "samples_per_workload": 5,
+  "workloads": {
+    "keepalive_ping_100": {
+      "ok_ops": 500,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.2,
+        0.237,
+        0.18,
+        0.174,
+        0.211
+      ],
+      "p50_ms_median": 0.2,
+      "p95_ms_median": 0.597,
+      "p99_ms_median": 12.43
+    },
+    "fresh_ping_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.794,
+        1.715,
+        1.986,
+        1.961,
+        1.779
+      ],
+      "p50_ms_median": 1.794,
+      "p95_ms_median": 19.346,
+      "p99_ms_median": 28.592
+    },
+    "pipelined_ping_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.581,
+        2.566,
+        2.175,
+        1.914,
+        1.747
+      ],
+      "p50_ms_median": 1.914,
+      "p95_ms_median": 19.471,
+      "p99_ms_median": 21.049
+    },
+    "sqlite_keepalive_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.342,
+        1.172,
+        1.223,
+        1.274,
+        1.211
+      ],
+      "p50_ms_median": 1.223,
+      "p95_ms_median": 3.046,
+      "p99_ms_median": 11.94
+    },
+    "large_resp_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.193,
+        0.205,
+        0.199,
+        0.195,
+        0.193
+      ],
+      "p50_ms_median": 0.195,
+      "p95_ms_median": 0.493,
+      "p99_ms_median": 9.282
+    },
+    "closed_loop_mixed_320": {
+      "ok_ops": 1600,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.61,
+        0.939,
+        0.834,
+        0.562,
+        0.614
+      ],
+      "p50_ms_median": 0.614,
+      "p95_ms_median": 17.37,
+      "p99_ms_median": 20.832
+    },
+    "fixed_rate_150rps": {
+      "ok_ops": 750,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        1.914,
+        2.017,
+        2.024,
+        2.867,
+        11.862
+      ],
+      "p50_ms_median": 2.024,
+      "p95_ms_median": 20.507,
+      "p99_ms_median": 25.981
+    }
+  }
+}

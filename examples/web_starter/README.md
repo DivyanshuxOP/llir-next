@@ -5,7 +5,7 @@ Server-rendered LLIR web application using `std/web/{http,html,form,cookie,secur
 ## Build & Run
 
 ```bash
-llirc examples/web_starter/main.llir --cap=fs,net,sqlite -o web_starter
+llirc examples/web_starter/main.llir --cap=fs,net,sqlite,env -o web_starter
 LLIR_FS_ROOT=examples/web_starter ./web_starter
 ```
 

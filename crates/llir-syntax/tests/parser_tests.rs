@@ -237,6 +237,7 @@ fn test_timed_file_parse_counts_imported_sources_and_tokens() {
     assert!(measurements.token_count > 0);
     assert!(measurements.lex_ns > 0);
     assert!(measurements.parse_ns > 0);
+    assert_eq!(measurements.ast_nodes, 7);
     assert_eq!(program.exprs.len(), 2);
 }
 
@@ -327,11 +328,12 @@ fn test_parser_and_formatter_fuzz_corpus_no_panic() {
 }
 
 #[test]
-fn import_root_must_resolve() {
+fn import_root_is_resolved_only_when_imported() {
     use llir_syntax::parser::parse_with_imports;
     use std::path::Path;
     assert!(parse_with_imports("(Ret 0)", Some(Path::new(""))).is_ok());
     let missing = std::env::temp_dir().join(format!("llir-missing-root-{}", std::process::id()));
-    let err = parse_with_imports("(Ret 0)", Some(&missing)).unwrap_err();
+    assert!(parse_with_imports("(Ret 0)", Some(&missing)).is_ok());
+    let err = parse_with_imports("(Import \"missing.llir\")", Some(&missing)).unwrap_err();
     assert!(err.to_string().contains("Cannot resolve import root"));
 }

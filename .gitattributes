@@ -1,0 +1,3 @@
+# Syntax highlighting fallback on GitHub until upstream github-linguist/linguist adds LLIR (.llir / .llh)
+*.llir linguist-detectable=true linguist-language=Scheme
+*.llh linguist-detectable=true linguist-language=Rust

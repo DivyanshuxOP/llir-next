@@ -1,0 +1,3 @@
+(Set distance (Int (ArgGet 1)))
+(Set whole (/ (* distance 1000) 1609))
+(P (Cat "whole_miles=" (Str whole)))

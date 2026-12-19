@@ -174,6 +174,29 @@ fn test_cli_check_rejects_semantic_error() {
 }
 
 #[test]
+fn test_cli_check_rejects_undeclared_identifier_after_type_inference() {
+    let (input, _) = check_fixture(
+        "test_cli_check_undeclared_identifier",
+        "(P (+ missing_value 1)) (Ret 0)",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .arg("check")
+        .arg(&input)
+        .output()
+        .expect("failed to execute llirc check");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let _ = fs::remove_file(&input);
+    assert!(
+        !output.status.success(),
+        "check accepted an undeclared identifier"
+    );
+    assert!(
+        stderr.contains("Use of undeclared variable 'missing_value'"),
+        "expected an undeclared-variable diagnostic, got: {stderr}"
+    );
+}
+
+#[test]
 fn test_cli_check_enforces_capability_flags() {
     let (input, _) = check_fixture("test_cli_check_cap", "(P (FE \"missing.txt\")) (Ret 0)");
     let output = Command::new(env!("CARGO_BIN_EXE_llirc"))
@@ -935,6 +958,120 @@ fn test_cli_lsp_hover_and_definition() {
 }
 
 #[test]
+fn test_cli_lsp_multifile_imports() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = std::env::temp_dir().join(format!("llir_lsp_imp_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    let project_dir = temp.join("project with space");
+    fs::create_dir_all(&project_dir).unwrap();
+
+    let helper_path = project_dir.join("helper.llir");
+    let main_path = project_dir.join("main.llir");
+    fs::write(
+        &helper_path,
+        "(Fn mul_two ((x Int)) -> Int (Ret (* x 2)))\n",
+    )
+    .unwrap();
+    let main_src = "(Import \"helper.llir\")\n(P (Call mul_two 5))\n";
+    fs::write(&main_path, main_src).unwrap();
+
+    let to_uri = |p: &std::path::Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let mut encoded = String::with_capacity(s.len());
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        for byte in s.bytes() {
+            if byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':')
+            {
+                encoded.push(byte as char);
+            } else {
+                encoded.push('%');
+                encoded.push(HEX[(byte >> 4) as usize] as char);
+                encoded.push(HEX[(byte & 0x0f) as usize] as char);
+            }
+        }
+        if s.starts_with('/') {
+            format!("file://{}", encoded)
+        } else {
+            format!("file:///{}", encoded)
+        }
+    };
+    let main_uri = to_uri(&main_path);
+    let helper_uri = to_uri(&helper_path);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn llirc lsp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&frame_lsp_msg(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ))
+        .unwrap();
+    stdin
+        .write_all(&frame_lsp_msg(
+            r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+        ))
+        .unwrap();
+    let did_open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","languageId":"llir","version":1,"text":"(Import \"helper.llir\")\n(P (Call mul_two 5))\n"}}}}}}"#,
+        main_uri.replace('\\', "\\\\")
+    );
+    stdin.write_all(&frame_lsp_msg(&did_open)).unwrap();
+    let hover = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":1,"character":12}}}}}}"#,
+        main_uri.replace('\\', "\\\\")
+    );
+    stdin.write_all(&frame_lsp_msg(&hover)).unwrap();
+    let def = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":1,"character":12}}}}}}"#,
+        main_uri.replace('\\', "\\\\")
+    );
+    stdin.write_all(&frame_lsp_msg(&def)).unwrap();
+    let comp = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":1,"character":10}}}}}}"#,
+        main_uri.replace('\\', "\\\\")
+    );
+    stdin.write_all(&frame_lsp_msg(&comp)).unwrap();
+    stdin
+        .write_all(&frame_lsp_msg(
+            r#"{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}"#,
+        ))
+        .unwrap();
+    stdin
+        .write_all(&frame_lsp_msg(
+            r#"{"jsonrpc":"2.0","method":"exit","params":null}"#,
+        ))
+        .unwrap();
+    drop(stdin);
+
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let _ = fs::remove_dir_all(&temp);
+
+    assert!(output.status.success(), "llirc lsp failed: {stdout}");
+    assert!(
+        stdout.contains("(Fn mul_two (x))"),
+        "missing imported hover/completion signature: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("\"uri\":\"{}\"", helper_uri)),
+        "definition did not resolve to imported file URI {helper_uri}: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"label\":\"mul_two\""),
+        "missing imported completion item: {stdout}"
+    );
+}
+
+#[test]
 fn test_cli_lsp_completion() {
     use std::io::Write;
     use std::process::Stdio;
@@ -1358,7 +1495,7 @@ cap = "none"
 
 [dependencies]
 mylib = { path = "deps/mylib" }
-pinned = { git = "https://example.com/repo.git", rev = "deadbeef1234" }
+pinned = { git = "https://example.com/repo.git", rev = "deadbeef1234567890abcdef1234567890abcdef" }
 "#,
     )
     .unwrap();
@@ -1384,9 +1521,9 @@ pinned = { git = "https://example.com/repo.git", rev = "deadbeef1234" }
     );
     let lock_text = fs::read_to_string(dir.join("llir.lock")).expect("llir.lock written");
     assert!(lock_text.contains("name = \"mylib\""), "{lock_text}");
-    assert!(lock_text.contains("digest = \"fnv1a64:"), "{lock_text}");
+    assert!(lock_text.contains("digest = \"sha256:"), "{lock_text}");
     assert!(
-        lock_text.contains("digest = \"pinned:deadbeef1234\""),
+        lock_text.contains("digest = \"pinned:deadbeef1234567890abcdef1234567890abcdef\""),
         "{lock_text}"
     );
 
@@ -1569,4 +1706,420 @@ fn inspect_ast_expands_imports_without_execution() {
     assert!(tree.lines().last().unwrap().contains("Ret"));
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_cli_timings_json_schema_and_deterministic_counts() {
+    let dir = std::env::temp_dir().join(format!("llir-timings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let imp_src = "(Fn helper ((x Int)) -> Int (Ret (+ x 1)))\n";
+    let main_src = "(Import \"helper.llir\")\n(P (Call helper 41))\n(Ret 0)\n";
+    fs::write(dir.join("helper.llir"), imp_src).unwrap();
+    fs::write(dir.join("main.llir"), main_src).unwrap();
+
+    let run_check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+            .current_dir(&dir)
+            .args(["check", "main.llir", "--timings=json"])
+            .output()
+            .expect("run llirc check --timings=json");
+        assert!(
+            out.status.success(),
+            "check --timings=json failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stderr).unwrap()
+    };
+
+    let s1 = run_check();
+    let s2 = run_check();
+    let _ = fs::remove_dir_all(&dir);
+
+    for key in [
+        "\"schema_version\":1",
+        "\"status\":\"ok\"",
+        "\"mode\":\"check\"",
+        "\"phases_ns\":{",
+        "\"import\":",
+        "\"lex\":",
+        "\"parse\":",
+        "\"codegen\":",
+        "\"analysis\":",
+        "\"codegen_setup\":",
+        "\"type_inference\":",
+        "\"symbol_analysis\":",
+        "\"lower_emit\":",
+        "\"runtime_cache\":",
+        "\"native_compile_link\":",
+        "\"runtime_cache_hit\":",
+        "\"counts\":{",
+        "\"source_bytes\":",
+        "\"import_bytes\":",
+        "\"tokens\":",
+        "\"ast_nodes\":",
+        "\"generated_c_bytes\":",
+        "\"peak_rss_bytes\":",
+        "\"total_ns\":",
+    ] {
+        assert!(s1.contains(key), "missing timings key {key} in: {s1}");
+    }
+
+    let extract_counts = |line: &str| -> String {
+        let start = line.find("\"counts\":{").expect("counts section");
+        let rest = &line[start..];
+        let end = rest.find('}').expect("counts closing brace");
+        rest[..=end].to_string()
+    };
+    let c1 = extract_counts(&s1);
+    let c2 = extract_counts(&s2);
+    assert_eq!(c1, c2, "deterministic counts must match across runs");
+    assert!(
+        c1.contains(&format!("\"import_bytes\":{}", imp_src.len())),
+        "expected import_bytes={}, got {c1}",
+        imp_src.len()
+    );
+    assert!(
+        c1.contains(&format!(
+            "\"source_bytes\":{}",
+            main_src.len() + imp_src.len()
+        )),
+        "expected total source_bytes, got {c1}"
+    );
+}
+
+#[test]
+fn test_cli_capability_diagnostic_reports_exact_location() {
+    let dir = PathBuf::from(format!("target/test_cli_cap_diag_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("cap.llir");
+    fs::write(&src, "(Do (Sh \"echo ok\") (P \"ok\"))\n").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            "check",
+            src.to_str().unwrap(),
+            "--cap=none",
+            "--diagnostics=json",
+        ])
+        .output()
+        .expect("run llirc check --diagnostics=json");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("\"code\":\"E_CAPABILITY\""),
+        "expected E_CAPABILITY code: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"line\":1,\"column\":6"),
+        "expected exact line:1,column:6 in {stderr}"
+    );
+}
+
+#[test]
+fn test_cli_env_cap_gating_and_manifest_confinement() {
+    let dir = PathBuf::from(format!("target/test_cli_gate3_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let env_src = dir.join("env.llir");
+    fs::write(&env_src, "(P (Env \"PATH\" \"fallback\"))\n").unwrap();
+
+    let denied = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            "check",
+            env_src.to_str().unwrap(),
+            "--cap=none",
+            "--diagnostics=json",
+        ])
+        .output()
+        .expect("run env check --cap=none");
+    assert!(!denied.status.success());
+    let denied_err = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        denied_err.contains("\"code\":\"E_CAPABILITY\""),
+        "expected E_CAPABILITY for Env under --cap=none: {denied_err}"
+    );
+
+    let allowed = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["check", env_src.to_str().unwrap(), "--cap=env"])
+        .output()
+        .expect("run env check --cap=env");
+    assert!(
+        allowed.status.success(),
+        "expected Env to pass under --cap=env: {}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+
+    // Manifest traversal and non-SHA git rev must be rejected.
+    fs::write(dir.join("main.llir"), "(P 1)\n").unwrap();
+    fs::write(
+        dir.join("llir.toml"),
+        "name = \"bad\"\nentry = \"main.llir\"\n[dependencies]\nescape = { path = \"../outside\" }\n",
+    )
+    .unwrap();
+    let trav = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .current_dir(&dir)
+        .arg("check")
+        .output()
+        .expect("run traversal check");
+    assert!(!trav.status.success());
+
+    fs::write(
+        dir.join("llir.toml"),
+        "name = \"bad2\"\nentry = \"main.llir\"\n[dependencies]\nbranch = { git = \"https://example.com/r.git\", rev = \"main\" }\n",
+    )
+    .unwrap();
+    let nonsha = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .current_dir(&dir)
+        .arg("check")
+        .output()
+        .expect("run non-SHA git rev check");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!nonsha.status.success());
+}
+
+#[test]
+fn test_cli_new_std_sse_metrics_and_args_modules() {
+    let dir = PathBuf::from(format!("target/test_cli_new_std_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("mods.llir");
+    fs::write(
+        &src,
+        r#"(Import "std/http/sse.llir")
+(Import "std/metrics.llir")
+(Import "std/cli/args.llir")
+(P (Call sse_event "ping" "hi"))
+(P (Call prom_sample "up" 1))
+(P (Call cli_opt_or "--mode" "ok"))
+(Ret 0)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["run", src.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("run new std modules");
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "new std modules failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("event: ping\ndata: hi\n\n"), "{stdout}");
+    assert!(stdout.contains("up 1\n"), "{stdout}");
+    assert!(stdout.contains("ok"), "{stdout}");
+}
+
+#[test]
+fn test_cli_byte_at_and_chr_primitives() {
+    let dir = PathBuf::from(format!("target/test_cli_byte_chr_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("bc.llir");
+    fs::write(
+        &src,
+        r#"(P (Str (ByteAt "ABC" 0)))
+(P ",")
+(P (Str (ByteAt "ABC" 2)))
+(P ",")
+(P (Str (ByteAt "ABC" 3)))
+(P ",")
+(P (Str (ByteAt "ABC" -1)))
+(P ",")
+(P (Chr 65))
+(P (Chr 90))
+(P (Chr 0))
+(P (Chr 256))
+(Ret 0)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["run", src.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("run ByteAt/Chr test");
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "ByteAt/Chr failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "65,67,-1,-1,AZ");
+}
+
+#[test]
+fn test_cli_strbuf_growth_and_stale_handle_safety() {
+    let dir = PathBuf::from(format!("target/test_cli_strbuf_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("sb.llir");
+    fs::write(
+        &src,
+        r#"(Set b (SBNew))
+(For i 0 200
+    (SBPush b "ab"))
+(P (Str (SBLen b)))
+(P ",")
+(P (Str (ByteAt (SBStr b) 0)))
+(P ",")
+(P (Str (ByteAt (SBStr b) 399)))
+(P ",")
+(P (Str (SBFree b)))
+(P ",")
+(P (Str (SBFree b)))
+(P ",")
+(P (Str (SBPush b "x")))
+(P ",")
+(P (Str (SBLen b)))
+(P ",")
+(P (SBStr b))
+(Ret 0)
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["run", src.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("run StrBuf test");
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "StrBuf failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "400,97,98,1,0,-1,-1,");
+}
+
+#[test]
+fn test_cli_fsum_ints_streaming_and_cap_gate() {
+    let dir = PathBuf::from(format!("target/test_cli_fsum_ints_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let valid = dir.join("valid.txt");
+    let empty = dir.join("empty.txt");
+    let bad = dir.join("bad.txt");
+    let missing = dir.join("missing.txt");
+    fs::write(&valid, "10, -3\n  25\t-2\r\n12").unwrap();
+    fs::write(&empty, "").unwrap();
+    fs::write(&bad, "10 abc 20\n").unwrap();
+
+    let src = dir.join("sum.llir");
+    fs::write(
+        &src,
+        format!(
+            r#"(Set rv (FSumInts "{}"))
+(Set re (FSumInts "{}"))
+(Set rb (FSumInts "{}"))
+(Set rm (FSumInts "{}"))
+(P (Cat (Str (IsOk rv)) ":" (Str (ResultValue rv)) "|" (Str (IsOk re)) ":" (Str (ResultValue re)) "|" (Str (IsOk rb)) "|" (Str (IsOk rm))))
+(Ret 0)
+"#,
+            valid.to_str().unwrap().replace('\\', "/"),
+            empty.to_str().unwrap().replace('\\', "/"),
+            bad.to_str().unwrap().replace('\\', "/"),
+            missing.to_str().unwrap().replace('\\', "/"),
+        ),
+    )
+    .unwrap();
+
+    // Must fail without --cap=fs
+    let denied = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["check", src.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("check denied");
+    assert!(!denied.status.success(), "FSumInts must require --cap=fs");
+
+    // Must succeed with --cap=fs
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["run", src.to_str().unwrap(), "--cap=fs"])
+        .output()
+        .expect("run FSumInts test");
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "FSumInts failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "1:42|1:0|0|0");
+}
+
+#[test]
+fn test_cli_tagged_union_enum_variant_and_match() {
+    let dir = PathBuf::from(format!("target/test_cli_enum_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("enum.llir");
+    fs::write(
+        &src,
+        r#"(Enum Shape
+    (Circle Int)
+    (Rect Int Int)
+    (Label Str)
+    (Empty))
+
+(Set s1 (Variant Shape Circle 7))
+(Set s2 (Variant Shape Rect 6 7))
+(Set s3 (Variant Shape Label "ok"))
+(Set s4 (Variant Shape Empty))
+
+(Match Shape s1
+    (Circle r (P (Cat "C:" (Str r))))
+    (Rect w h (P (Cat "R:" (Str (* w h)))))
+    (Label t (P (Cat "L:" t)))
+    (Empty (P "E")))
+(Match Shape s2
+    (Circle r (P (Cat "C:" (Str r))))
+    (Rect w h (P (Cat "R:" (Str (* w h)))))
+    (Label t (P (Cat "L:" t)))
+    (Empty (P "E")))
+(Match Shape s3
+    (Label t (P (Cat "L:" t)))
+    (Else (P "OTHER")))
+(Match Shape s4
+    (Empty (P "E"))
+    (Else (P "OTHER")))
+(Ret 0)
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["run", src.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("run enum test");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "Enum/Match failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "C:7R:42L:okE");
+
+    // Non-exhaustive Match must be rejected at compile time
+    let bad = dir.join("bad_enum.llir");
+    fs::write(
+        &bad,
+        r#"(Enum Bit (Zero) (One))
+(Set b (Variant Bit Zero))
+(Match Bit b
+    (Zero (P 0)))
+"#,
+    )
+    .unwrap();
+    let denied = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args(["check", bad.to_str().unwrap(), "--cap=none"])
+        .output()
+        .expect("check non-exhaustive match");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        !denied.status.success(),
+        "Non-exhaustive Match must fail compile"
+    );
 }

@@ -1,0 +1,14 @@
+; LLIR Standard Library: Server-Sent Events Helpers (std/http/sse.llir)
+
+(Fn sse_event ((event Str) (data Str)) -> Str
+    (Set safe_ev (Rep (Rep event "\r" "") "\n" ""))
+    (Set safe_data (Rep (Rep data "\r" "") "\n" "\ndata: "))
+    (Ret (Cat "event: " safe_ev "\ndata: " safe_data "\n\n")))
+
+(Fn sse_data ((data Str)) -> Str
+    (Set safe_data (Rep (Rep data "\r" "") "\n" "\ndata: "))
+    (Ret (Cat "data: " safe_data "\n\n")))
+
+(Fn sse_retry ((ms Int)) -> Str
+    (If (< ms 0) (Set ms 0))
+    (Ret (Cat "retry: " (Str ms) "\n\n")))

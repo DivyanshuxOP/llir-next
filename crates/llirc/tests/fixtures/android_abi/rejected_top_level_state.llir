@@ -1,0 +1,4 @@
+(Set module_state 1)
+(Fn read_state () -> Int
+  (Ret module_state))
+(Export read_state)

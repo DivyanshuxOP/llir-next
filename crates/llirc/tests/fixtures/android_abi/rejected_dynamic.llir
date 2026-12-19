@@ -1,0 +1,3 @@
+(Fn passthrough ((value Dyn)) -> Dyn
+  (Ret value))
+(Export passthrough)

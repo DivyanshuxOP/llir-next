@@ -327,7 +327,7 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
     }
     llir_sdl_unlock();
 
-    LlirVal v = { LLIR_VAL_SDL_WIN, packed, 0.0, NULL, NULL, NULL, NULL };
+    LlirVal v = { .tag = LLIR_VAL_SDL_WIN, .i = packed };
     return llir_result_ok(v);
 }
 

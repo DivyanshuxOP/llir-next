@@ -13,9 +13,278 @@ pub(super) fn dispatch(command: &str, args: &[String]) -> Option<Result<(), Stri
     Some(match command {
         "inspect" => inspect(args),
         "explain" => explain(args),
+        "convert" => convert_cmd(args),
+        "init" => init_cmd(args),
         "bench" | "verify" => native(command, args),
         _ => return None,
     })
+}
+
+fn init_cmd(args: &[String]) -> Result<(), String> {
+    let usage = "Usage: llirc init --android [<dir>] [--llh] [--force]";
+    let mut is_android = false;
+    let mut use_llh = false;
+    let mut force = false;
+    let mut dir: Option<&str> = None;
+
+    for arg in args {
+        match arg.as_str() {
+            "--android" => is_android = true,
+            "--llh" => use_llh = true,
+            "--force" => force = true,
+            s if !s.starts_with('-') && dir.is_none() => dir = Some(s),
+            _ => return Err(usage.into()),
+        }
+    }
+    if !is_android {
+        return Err(usage.into());
+    }
+    let root = Path::new(dir.unwrap_or("."));
+
+    let mut files: Vec<(&str, String)> = vec![
+        (
+            ".gitignore",
+            include_str!("../../../templates/android/.gitignore").to_string(),
+        ),
+        (
+            "settings.gradle.kts",
+            include_str!("../../../templates/android/settings.gradle.kts").to_string(),
+        ),
+        (
+            "build.gradle.kts",
+            include_str!("../../../templates/android/build.gradle.kts").to_string(),
+        ),
+        (
+            "gradle.properties",
+            include_str!("../../../templates/android/gradle.properties").to_string(),
+        ),
+        (
+            "gradle/wrapper/gradle-wrapper.properties",
+            include_str!("../../../templates/android/gradle/wrapper/gradle-wrapper.properties")
+                .to_string(),
+        ),
+        (
+            "app/src/main/AndroidManifest.xml",
+            include_str!("../../../templates/android/app/src/main/AndroidManifest.xml").to_string(),
+        ),
+        (
+            "app/src/main/java/dev/llir/template/MainActivity.java",
+            include_str!(
+                "../../../templates/android/app/src/main/java/dev/llir/template/MainActivity.java"
+            )
+            .to_string(),
+        ),
+        (
+            "app/src/main/cpp/CMakeLists.txt",
+            include_str!("../../../templates/android/app/src/main/cpp/CMakeLists.txt").to_string(),
+        ),
+        (
+            "app/src/main/cpp/jni_bridge.c",
+            include_str!("../../../templates/android/app/src/main/cpp/jni_bridge.c").to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_host.h",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_host.h")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_host.c",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_host.c")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_net.h",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_net.h")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_net.c",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_net.c")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_audio.h",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_audio.h")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_audio.c",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_audio.c")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_ui.h",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_ui.h")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_ui.c",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_ui.c")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_services.h",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_services.h")
+                .to_string(),
+        ),
+        (
+            "app/src/main/cpp/llir_android_services.c",
+            include_str!("../../../templates/android/app/src/main/cpp/llir_android_services.c")
+                .to_string(),
+        ),
+        (
+            "app/proguard-rules.pro",
+            include_str!("../../../templates/android/app/proguard-rules.pro").to_string(),
+        ),
+    ];
+
+    let app_gradle = include_str!("../../../templates/android/app/build.gradle.kts");
+    let mod_llir = include_str!("../../../templates/android/app/src/main/llir/module.llir");
+    if use_llh {
+        files.push((
+            "app/build.gradle.kts",
+            app_gradle.replace("src/main/llir/module.llir", "src/main/llir/module.llh"),
+        ));
+        let mod_llh = llir_syntax::convert::llir_to_llh(mod_llir)?;
+        files.push(("app/src/main/llir/module.llh", mod_llh));
+    } else {
+        files.push(("app/build.gradle.kts", app_gradle.to_string()));
+        files.push(("app/src/main/llir/module.llir", mod_llir.to_string()));
+    }
+
+    if !force {
+        for (rel, _) in &files {
+            let dest = root.join(rel);
+            if dest.exists() {
+                return Err(format!(
+                    "Refusing to overwrite existing file {} (pass --force to overwrite)",
+                    dest.display()
+                ));
+            }
+        }
+    }
+
+    for (rel, content) in files {
+        let dest = root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&dest, content.as_bytes())
+            .map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+    }
+
+    println!("Initialized LLIR Android project in {}", root.display());
+    Ok(())
+}
+
+fn convert_cmd(args: &[String]) -> Result<(), String> {
+    let usage =
+        "Usage: llirc convert <input.llir|input.llh> --to <human|compact> (-o <output> | --stdout) [--force]";
+    let mut input: Option<&str> = None;
+    let mut to_mode: Option<&str> = None;
+    let mut output: Option<&str> = None;
+    let mut to_stdout = false;
+    let mut force = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(usage.into());
+                }
+                to_mode = Some(args[i].as_str());
+            }
+            "-o" | "--output" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(usage.into());
+                }
+                output = Some(args[i].as_str());
+            }
+            "--stdout" => to_stdout = true,
+            "--force" => force = true,
+            s if !s.starts_with('-') && input.is_none() => input = Some(s),
+            _ => return Err(usage.into()),
+        }
+        i += 1;
+    }
+    let (Some(in_str), Some(to)) = (input, to_mode) else {
+        return Err(usage.into());
+    };
+    if output.is_some() == to_stdout {
+        return Err(usage.into());
+    }
+    let in_path = Path::new(in_str);
+    let out_path = output.map(Path::new);
+    if let Some(op) = out_path {
+        if op.exists() && !force {
+            return Err(format!(
+                "Refusing to overwrite existing file {} (pass --force to overwrite)",
+                op.display()
+            ));
+        }
+    }
+    let src = std::fs::read_to_string(in_path)
+        .map_err(|e| format!("Failed reading {}: {e}", in_path.display()))?;
+    let in_is_llh = in_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("llh"))
+        .unwrap_or(false);
+    let converted = match to {
+        "human" => {
+            let llir = if in_is_llh {
+                llir_syntax::convert::llh_to_llir(&src)?
+            } else {
+                src
+            };
+            let relocated = if let Some(op) = out_path {
+                llir_syntax::convert::relocate_imports(&llir, in_path, op)?
+            } else {
+                llir
+            };
+            llir_syntax::convert::llir_to_llh(&relocated)?
+        }
+        "compact" => {
+            let llir = if in_is_llh {
+                llir_syntax::convert::llh_to_llir(&src)?
+            } else {
+                llir_syntax::formatter::format_source(&src)?
+            };
+            if let Some(op) = out_path {
+                llir_syntax::convert::relocate_imports(&llir, in_path, op)?
+            } else {
+                llir
+            }
+        }
+        _ => {
+            return Err(format!(
+                "Unsupported --to target '{to}'; use 'human' or 'compact'"
+            ))
+        }
+    };
+    if to_stdout {
+        print!("{converted}");
+        return Ok(());
+    }
+    let out_path = out_path.unwrap();
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+    }
+    let tmp_path = out_path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp_path, converted.as_bytes())
+        .map_err(|e| format!("Failed writing {}: {e}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed committing {}: {e}", out_path.display())
+    })?;
+    println!("Converted {} -> {}", in_path.display(), out_path.display());
+    Ok(())
 }
 
 fn explain(args: &[String]) -> Result<(), String> {

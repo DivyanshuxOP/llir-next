@@ -1128,3 +1128,94 @@ LLIR_FN void llir_append_file_str(const char* path, const char* content) {
     fclose(f);
 }
 
+LLIR_FN int llir_file_exists(const char* path) {
+    return llir_fs_exists_safe(path);
+}
+
+LLIR_FN LlirVal llir_file_sum_ints(const char* path) {
+    if (!path || path[0] == '\0') {
+        return llir_result_fail("invalid path");
+    }
+    FILE* f = llir_fs_fopen_safe(path, "rb");
+    if (!f) {
+        return llir_result_fail("cannot open file");
+    }
+    unsigned char buf[65536];
+    int64_t sum = 0;
+    int in_num = 0;
+    int neg = 0;
+    int saw_digit = 0;
+    uint64_t acc = 0U;
+    size_t n;
+    while ((n = fread(buf, 1U, sizeof(buf), f)) > 0U) {
+        for (size_t i = 0U; i < n; i++) {
+            unsigned char c = buf[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',') {
+                if (in_num) {
+                    if (!saw_digit) {
+                        fclose(f);
+                        return llir_result_fail("malformed integer");
+                    }
+                    int64_t v = neg ? -(int64_t)acc : (int64_t)acc;
+                    sum += v;
+                    in_num = 0;
+                    neg = 0;
+                    saw_digit = 0;
+                    acc = 0U;
+                }
+            } else if (c == '-' && !in_num) {
+                in_num = 1;
+                neg = 1;
+                saw_digit = 0;
+                acc = 0U;
+            } else if (c >= '0' && c <= '9') {
+                if (!in_num) {
+                    in_num = 1;
+                    neg = 0;
+                    acc = 0U;
+                }
+                uint64_t d = (uint64_t)(c - '0');
+                if (acc > (UINT64_MAX - d) / 10U) {
+                    fclose(f);
+                    return llir_result_fail("integer overflow");
+                }
+                acc = acc * 10U + d;
+                saw_digit = 1;
+            } else {
+                fclose(f);
+                return llir_result_fail("malformed integer");
+            }
+        }
+    }
+    if (ferror(f)) {
+        fclose(f);
+        return llir_result_fail("read error");
+    }
+    if (in_num) {
+        if (!saw_digit) {
+            fclose(f);
+            return llir_result_fail("malformed integer");
+        }
+        int64_t v = neg ? -(int64_t)acc : (int64_t)acc;
+        sum += v;
+    }
+    fclose(f);
+    return llir_result_ok(llir_val_int((long long)sum));
+}
+
+LLIR_FN int llir_mkdir(const char* path) {
+    return llir_fs_mkdir_safe(path);
+}
+
+static void llir_dir_list_emit(void* ctx, const char* name) {
+    llir_dynvec_push((LlirDynVec*)ctx, llir_val_str(name));
+}
+
+LLIR_FN LlirDynVec* llir_dir_list(const char* path) {
+    LlirDynVec* dv = llir_dynvec_new();
+    if (dv) {
+        llir_fs_dir_list_safe(path, llir_dir_list_emit, dv);
+    }
+    return dv;
+}
+

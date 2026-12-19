@@ -1,0 +1,11 @@
+(Import "std/android.llir")
+
+(Fn add ((left Int) (right Int)) -> Int (Ret (+ left right)))
+(Export add)
+
+(Fn echo ((text Str)) -> Str (Ret (Cat "hi:" text)))
+(Export echo)
+
+(Fn lifecycle_step ((cur_state Int) (ev_kind Int)) -> Int
+    (Ret (Call android_lifecycle_next_state cur_state ev_kind)))
+(Export lifecycle_step)

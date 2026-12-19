@@ -1,0 +1,6 @@
+(Set records (Split (Trim (FR "sales.txt")) "\n"))
+(Set total 0)
+(Each record records
+    (Set fields (Split (Str record) ","))
+    (Set total (+ total (* (Int (VGet fields 0)) (Int (VGet fields 1))))))
+(P (Cat "cents=" (Str total)))

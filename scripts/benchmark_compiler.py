@@ -36,6 +36,45 @@ def make_workloads(root, repository, include_examples=False):
         write_source(path, "\n".join(lines) + "\n")
         workloads[name] = path
 
+    float_lines = [
+        f"(Set float_value_{index:05d} {index}.125)" for index in range(2048)
+    ]
+    float_lines.append("(Ret 0)")
+    float_path = root / "float_literals.llir"
+    write_source(float_path, "\n".join(float_lines) + "\n")
+    workloads["float_literals"] = float_path
+
+    arithmetic_ops = ("+", "-", "*", "/", "%")
+    arithmetic_lines = ["(Set accumulator 0)"]
+    for index in range(2048):
+        op = arithmetic_ops[index % len(arithmetic_ops)]
+        arithmetic_lines.append(f"(Set accumulator ({op} accumulator 1))")
+    arithmetic_lines.append("(Ret 0)")
+    arithmetic_path = root / "integer_arithmetic.llir"
+    write_source(arithmetic_path, "\n".join(arithmetic_lines) + "\n")
+    workloads["integer_arithmetic"] = arithmetic_path
+
+    nested_arithmetic_lines = ["(Do", "(Set accumulator 0)"]
+    for index in range(2048):
+        op = arithmetic_ops[index % len(arithmetic_ops)]
+        nested_arithmetic_lines.append(f"(Set accumulator ({op} accumulator 1))")
+    nested_arithmetic_lines.extend((")", "(Ret 0)"))
+    nested_arithmetic_path = root / "integer_arithmetic_nested.llir"
+    write_source(nested_arithmetic_path, "\n".join(nested_arithmetic_lines) + "\n")
+    workloads["integer_arithmetic_nested"] = nested_arithmetic_path
+
+    float_arithmetic_ops = ("+", "-", "*", "/")
+    float_arithmetic_lines = ["(Set float_accumulator 0.125)"]
+    for index in range(2048):
+        op = float_arithmetic_ops[index % len(float_arithmetic_ops)]
+        float_arithmetic_lines.append(
+            f"(Set float_accumulator ({op} float_accumulator 1.125))"
+        )
+    float_arithmetic_lines.append("(Ret 0)")
+    float_arithmetic_path = root / "float_arithmetic.llir"
+    write_source(float_arithmetic_path, "\n".join(float_arithmetic_lines) + "\n")
+    workloads["float_arithmetic"] = float_arithmetic_path
+
     imports = root / "imports"
     imports.mkdir()
     import_lines = []

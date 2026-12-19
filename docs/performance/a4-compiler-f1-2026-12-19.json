@@ -1,0 +1,557 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "toolchains": {
+    "llirc": "llirc 1.0.0",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "c_compiler": "clang version 22.1.7 (https://github.com/llvm/llvm-project.git a255c1ed36a1d06f79bd2633ba9f8d900153007c)"
+  },
+  "check_fixtures": {
+    "1k_real": {
+      "size_bytes": 514,
+      "counts": {
+        "source_bytes": 514,
+        "import_bytes": 0,
+        "tokens": 209,
+        "ast_nodes": 160,
+        "generated_c_bytes": 19404
+      },
+      "wall_ms": {
+        "samples": [
+          6.234
+        ],
+        "median": 6.234,
+        "min": 6.234,
+        "max": 6.234
+      },
+      "lex_ms": {
+        "samples": [
+          0.009
+        ],
+        "median": 0.009,
+        "min": 0.009,
+        "max": 0.009
+      },
+      "parse_ms": {
+        "samples": [
+          0.039
+        ],
+        "median": 0.039,
+        "min": 0.039,
+        "max": 0.039
+      },
+      "codegen_ms": {
+        "samples": [
+          0.219
+        ],
+        "median": 0.219,
+        "min": 0.219,
+        "max": 0.219
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          5398528
+        ],
+        "median": 5398528,
+        "min": 5398528,
+        "max": 5398528
+      }
+    },
+    "100k_strings": {
+      "size_bytes": 104332,
+      "counts": {
+        "source_bytes": 104332,
+        "import_bytes": 0,
+        "tokens": 15347,
+        "ast_nodes": 11736,
+        "generated_c_bytes": 292478
+      },
+      "wall_ms": {
+        "samples": [
+          10.68
+        ],
+        "median": 10.68,
+        "min": 10.68,
+        "max": 10.68
+      },
+      "lex_ms": {
+        "samples": [
+          0.467
+        ],
+        "median": 0.467,
+        "min": 0.467,
+        "max": 0.467
+      },
+      "parse_ms": {
+        "samples": [
+          0.983
+        ],
+        "median": 0.983,
+        "min": 0.983,
+        "max": 0.983
+      },
+      "codegen_ms": {
+        "samples": [
+          2.341
+        ],
+        "median": 2.341,
+        "min": 2.341,
+        "max": 2.341
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          7544832
+        ],
+        "median": 7544832,
+        "min": 7544832,
+        "max": 7544832
+      }
+    },
+    "1m_short_forms": {
+      "size_bytes": 1065250,
+      "counts": {
+        "source_bytes": 1065250,
+        "import_bytes": 0,
+        "tokens": 199741,
+        "ast_nodes": 149806,
+        "generated_c_bytes": 1649366
+      },
+      "wall_ms": {
+        "samples": [
+          55.0
+        ],
+        "median": 55.0,
+        "min": 55.0,
+        "max": 55.0
+      },
+      "lex_ms": {
+        "samples": [
+          5.747
+        ],
+        "median": 5.747,
+        "min": 5.747,
+        "max": 5.747
+      },
+      "parse_ms": {
+        "samples": [
+          12.884
+        ],
+        "median": 12.884,
+        "min": 12.884,
+        "max": 12.884
+      },
+      "codegen_ms": {
+        "samples": [
+          22.143
+        ],
+        "median": 22.143,
+        "min": 22.143,
+        "max": 22.143
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          34816000
+        ],
+        "median": 34816000,
+        "min": 34816000,
+        "max": 34816000
+      }
+    },
+    "imports_tree": {
+      "size_bytes": 87,
+      "counts": {
+        "source_bytes": 741,
+        "import_bytes": 654,
+        "tokens": 228,
+        "ast_nodes": 161,
+        "generated_c_bytes": 20139
+      },
+      "wall_ms": {
+        "samples": [
+          6.674
+        ],
+        "median": 6.674,
+        "min": 6.674,
+        "max": 6.674
+      },
+      "lex_ms": {
+        "samples": [
+          0.024
+        ],
+        "median": 0.024,
+        "min": 0.024,
+        "max": 0.024
+      },
+      "parse_ms": {
+        "samples": [
+          0.041
+        ],
+        "median": 0.041,
+        "min": 0.041,
+        "max": 0.041
+      },
+      "codegen_ms": {
+        "samples": [
+          0.213
+        ],
+        "median": 0.213,
+        "min": 0.213,
+        "max": 0.213
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          5394432
+        ],
+        "median": 5394432,
+        "min": 5394432,
+        "max": 5394432
+      }
+    },
+    "near_limit_ok": {
+      "size_bytes": 15729842,
+      "counts": {
+        "source_bytes": 15729842,
+        "import_bytes": 0,
+        "tokens": 46921,
+        "ast_nodes": 35191,
+        "generated_c_bytes": 15880964
+      },
+      "wall_ms": {
+        "samples": [
+          75.743
+        ],
+        "median": 75.743,
+        "min": 75.743,
+        "max": 75.743
+      },
+      "lex_ms": {
+        "samples": [
+          15.667
+        ],
+        "median": 15.667,
+        "min": 15.667,
+        "max": 15.667
+      },
+      "parse_ms": {
+        "samples": [
+          7.31
+        ],
+        "median": 7.31,
+        "min": 7.31,
+        "max": 7.31
+      },
+      "codegen_ms": {
+        "samples": [
+          32.877
+        ],
+        "median": 32.877,
+        "min": 32.877,
+        "max": 32.877
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          45293568
+        ],
+        "median": 45293568,
+        "min": 45293568,
+        "max": 45293568
+      }
+    },
+    "over_limit_err": {
+      "expected_failure_rc": 1,
+      "wall_ms": 6.515,
+      "rejected": true,
+      "size_bytes": 16788148
+    }
+  },
+  "compile_cache": {
+    "1k_real": {
+      "cold_total_ms": {
+        "samples": [
+          133.516
+        ],
+        "median": 133.516,
+        "min": 133.516,
+        "max": 133.516
+      },
+      "warm_total_ms": {
+        "samples": [
+          127.584
+        ],
+        "median": 127.584,
+        "min": 127.584,
+        "max": 127.584
+      }
+    }
+  },
+  "provenance": {
+    "schema_version": 2,
+    "timestamp_utc": "2026-12-19T12:40:00Z",
+    "git_head": "b2266a8d925a0ed00f81189557edfb4e33a6199c",
+    "git_dirty": true,
+    "source_digest_sha256": "e4250ed6bc5384d038dd9cbb65961cb25f1e5219e964bd202d8d19b4336280a0",
+    "harness_version": "benchmark_compiler_f1/2.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binary_sha256": "97908d7c45552990a206b10f3c38628078c389d0da22c754f01a09d91428d1ed"
+  },
+  "output_valid": true,
+  "errors": 0,
+  "fixtures": {
+    "1k_real": {
+      "size_bytes": 514,
+      "counts": {
+        "source_bytes": 514,
+        "import_bytes": 0,
+        "tokens": 209,
+        "ast_nodes": 160,
+        "generated_c_bytes": 19404
+      },
+      "wall_ms": {
+        "samples": [
+          6.234
+        ],
+        "median": 6.234,
+        "min": 6.234,
+        "max": 6.234
+      },
+      "lex_ms": {
+        "samples": [
+          0.009
+        ],
+        "median": 0.009,
+        "min": 0.009,
+        "max": 0.009
+      },
+      "parse_ms": {
+        "samples": [
+          0.039
+        ],
+        "median": 0.039,
+        "min": 0.039,
+        "max": 0.039
+      },
+      "codegen_ms": {
+        "samples": [
+          0.219
+        ],
+        "median": 0.219,
+        "min": 0.219,
+        "max": 0.219
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          5398528
+        ],
+        "median": 5398528,
+        "min": 5398528,
+        "max": 5398528
+      }
+    },
+    "100k_strings": {
+      "size_bytes": 104332,
+      "counts": {
+        "source_bytes": 104332,
+        "import_bytes": 0,
+        "tokens": 15347,
+        "ast_nodes": 11736,
+        "generated_c_bytes": 292478
+      },
+      "wall_ms": {
+        "samples": [
+          10.68
+        ],
+        "median": 10.68,
+        "min": 10.68,
+        "max": 10.68
+      },
+      "lex_ms": {
+        "samples": [
+          0.467
+        ],
+        "median": 0.467,
+        "min": 0.467,
+        "max": 0.467
+      },
+      "parse_ms": {
+        "samples": [
+          0.983
+        ],
+        "median": 0.983,
+        "min": 0.983,
+        "max": 0.983
+      },
+      "codegen_ms": {
+        "samples": [
+          2.341
+        ],
+        "median": 2.341,
+        "min": 2.341,
+        "max": 2.341
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          7544832
+        ],
+        "median": 7544832,
+        "min": 7544832,
+        "max": 7544832
+      }
+    },
+    "1m_short_forms": {
+      "size_bytes": 1065250,
+      "counts": {
+        "source_bytes": 1065250,
+        "import_bytes": 0,
+        "tokens": 199741,
+        "ast_nodes": 149806,
+        "generated_c_bytes": 1649366
+      },
+      "wall_ms": {
+        "samples": [
+          55.0
+        ],
+        "median": 55.0,
+        "min": 55.0,
+        "max": 55.0
+      },
+      "lex_ms": {
+        "samples": [
+          5.747
+        ],
+        "median": 5.747,
+        "min": 5.747,
+        "max": 5.747
+      },
+      "parse_ms": {
+        "samples": [
+          12.884
+        ],
+        "median": 12.884,
+        "min": 12.884,
+        "max": 12.884
+      },
+      "codegen_ms": {
+        "samples": [
+          22.143
+        ],
+        "median": 22.143,
+        "min": 22.143,
+        "max": 22.143
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          34816000
+        ],
+        "median": 34816000,
+        "min": 34816000,
+        "max": 34816000
+      }
+    },
+    "imports_tree": {
+      "size_bytes": 87,
+      "counts": {
+        "source_bytes": 741,
+        "import_bytes": 654,
+        "tokens": 228,
+        "ast_nodes": 161,
+        "generated_c_bytes": 20139
+      },
+      "wall_ms": {
+        "samples": [
+          6.674
+        ],
+        "median": 6.674,
+        "min": 6.674,
+        "max": 6.674
+      },
+      "lex_ms": {
+        "samples": [
+          0.024
+        ],
+        "median": 0.024,
+        "min": 0.024,
+        "max": 0.024
+      },
+      "parse_ms": {
+        "samples": [
+          0.041
+        ],
+        "median": 0.041,
+        "min": 0.041,
+        "max": 0.041
+      },
+      "codegen_ms": {
+        "samples": [
+          0.213
+        ],
+        "median": 0.213,
+        "min": 0.213,
+        "max": 0.213
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          5394432
+        ],
+        "median": 5394432,
+        "min": 5394432,
+        "max": 5394432
+      }
+    },
+    "near_limit_ok": {
+      "size_bytes": 15729842,
+      "counts": {
+        "source_bytes": 15729842,
+        "import_bytes": 0,
+        "tokens": 46921,
+        "ast_nodes": 35191,
+        "generated_c_bytes": 15880964
+      },
+      "wall_ms": {
+        "samples": [
+          75.743
+        ],
+        "median": 75.743,
+        "min": 75.743,
+        "max": 75.743
+      },
+      "lex_ms": {
+        "samples": [
+          15.667
+        ],
+        "median": 15.667,
+        "min": 15.667,
+        "max": 15.667
+      },
+      "parse_ms": {
+        "samples": [
+          7.31
+        ],
+        "median": 7.31,
+        "min": 7.31,
+        "max": 7.31
+      },
+      "codegen_ms": {
+        "samples": [
+          32.877
+        ],
+        "median": 32.877,
+        "min": 32.877,
+        "max": 32.877
+      },
+      "peak_rss_bytes": {
+        "samples": [
+          45293568
+        ],
+        "median": 45293568,
+        "min": 45293568,
+        "max": 45293568
+      }
+    },
+    "over_limit_err": {
+      "expected_failure_rc": 1,
+      "wall_ms": 6.515,
+      "rejected": true,
+      "size_bytes": 16788148
+    }
+  }
+}

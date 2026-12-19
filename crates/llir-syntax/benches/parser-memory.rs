@@ -1,6 +1,7 @@
-use llir_syntax::parser::parse;
+use llir_syntax::parser::parse_with_imports;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FORM_COUNT: usize = 25_000;
@@ -110,28 +111,49 @@ fn median(mut values: Vec<usize>) -> usize {
     values[values.len() / 2]
 }
 
-fn main() {
+fn corpora() -> Vec<(&'static str, String)> {
     let row = r#"(Set sample "a moderately long literal value for parser allocation measurement")"#;
-    let source = format!("{row}\n").repeat(FORM_COUNT);
+    vec![
+        ("repeated_literals", format!("{row}\n").repeat(FORM_COUNT)),
+        (
+            "web_starter",
+            include_str!("../../../examples/web_starter/main.llir").to_owned(),
+        ),
+        (
+            "discord_bot",
+            include_str!("../../../examples/discord_bot.llir").to_owned(),
+        ),
+        (
+            "discord_stdlib",
+            include_str!("../../../std/discord.llir").to_owned(),
+        ),
+    ]
+}
 
-    for _ in 0..WARMUP_RUNS {
-        black_box(parse(black_box(&source)).expect("parse benchmark source"));
-    }
+fn main() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, source) in corpora() {
+        for _ in 0..WARMUP_RUNS {
+            black_box(
+                parse_with_imports(black_box(&source), Some(&root))
+                    .expect("parse benchmark source with imports"),
+            );
+        }
 
-    let mut samples = Vec::with_capacity(MEASURED_RUNS);
-    for _ in 0..MEASURED_RUNS {
-        let baseline = reset_counters();
-        let program = parse(black_box(&source)).expect("parse benchmark source");
-        black_box(&program);
-        drop(program);
-        samples.push(take_sample(baseline));
-    }
+        let mut samples = Vec::with_capacity(MEASURED_RUNS);
+        for _ in 0..MEASURED_RUNS {
+            let baseline = reset_counters();
+            let parsed = parse_with_imports(black_box(&source), Some(&root))
+                .expect("parse benchmark source with imports");
+            black_box(&parsed);
+            drop(parsed);
+            samples.push(take_sample(baseline));
+        }
 
-    println!(
-        "bytes={} forms={} tokens={} median_allocation_calls={} median_requested_bytes={} median_peak_live_bytes={}",
+        println!(
+        "fixture={} bytes={} median_allocation_calls={} median_requested_bytes={} median_peak_live_bytes={}",
+        name,
         source.len(),
-        FORM_COUNT,
-        FORM_COUNT * 5,
         median(samples.iter().map(|sample| sample.calls).collect()),
         median(
             samples
@@ -146,4 +168,5 @@ fn main() {
                 .collect()
         ),
     );
+    }
 }

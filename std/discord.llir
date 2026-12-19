@@ -13,6 +13,9 @@
     (Ret (+ (+ (Call discord_intent_guilds) (Call discord_intent_guild_messages))
             (Call discord_intent_direct_messages))))
 
+(Fn discord_intents_safe () -> Int
+    (Ret (Call discord_intents_default)))
+
 (Fn discord_intents_with_content () -> Int
     (Ret (+ (Call discord_intents_default) (Call discord_intent_message_content))))
 
@@ -41,66 +44,161 @@
 (Fn discord_route_interaction_callback ((interaction_id Str) (token Str)) -> Str
     (Ret (Cat "/interactions/" interaction_id "/" token "/callback")))
 
-; --- Client & REST v10 (with bounded 429 retry) ---
+; --- Client & REST v10 (with bounded 429/header-aware retry & safety checks) ---
 
-(Fn discord_client_with_base ((token Str) (base_url Str)) -> Dyn
-    (Ret (M "token" token "base_url" base_url)))
+(Fn discord_is_valid_snowflake ((id Str)) -> Int
+    (Set n (Len id))
+    (If (Or (< n 1) (> n 22)) (Ret 0))
+    (For i 0 n
+        (Set ch (Sub id i 1))
+        (If (< (Idx "0123456789" ch) 0)
+            (Ret 0)))
+    (Ret 1))
 
-(Fn discord_client ((token Str)) -> Dyn
-    (Ret (Call discord_client_with_base token "https://discord.com/api/v10")))
+(Fn discord_is_trusted_url ((url Str)) -> Int
+    (Set low (Lower (Trim url)))
+    (If (== (Starts low "https://discord.com/api/") 1) (Ret 1))
+    (If (== (Starts low "https://discordapp.com/api/") 1) (Ret 1))
+    (Ret 0))
 
-(Fn discord_headers ((client Dyn)) -> Dyn
+(Fn discord_no_mentions () -> Dyn
+    (Ret (M "parse" (V))))
+
+(Fn discord_make_headers ((token Str)) -> Dyn
     (Ret (M
-        "Authorization" (Cat "Bot " (Str (MGet client "token")))
+        "Authorization" (Cat "Bot " token)
         "Content-Type" "application/json"
         "User-Agent" "LLIR-Discord/1.0")))
 
+(Fn discord_client_with_base ((token Str) (base_url Str)) -> Dyn
+    (Ret (M
+        "token" token
+        "base_url" base_url
+        "strict_base" 1
+        "headers" (Call discord_make_headers token))))
+
+; Explicitly unsafe: local mock servers only. Never use with a real bot token.
+(Fn discord_client_with_untrusted_base_for_tests ((token Str) (base_url Str)) -> Dyn
+    (Ret (M
+        "token" token
+        "base_url" base_url
+        "strict_base" 0
+        "headers" (Call discord_make_headers token))))
+
+(Fn discord_client ((token Str)) -> Dyn
+    (Ret (M
+        "token" token
+        "base_url" "https://discord.com/api/v10"
+        "strict_base" 1
+        "headers" (Call discord_make_headers token))))
+
+(Fn discord_headers ((client Dyn)) -> Dyn
+    (If (MHas client "headers")
+        (Ret (MGet client "headers")))
+    (Ret (Call discord_make_headers (Str (MGet client "token")))))
+
+(Fn discord_parse_retry_ms ((resp Str)) -> Int
+    (Set ra_hdr (Trim (HttpRespHeader "retry-after")))
+    (Set reset_hdr (Trim (HttpRespHeader "x-ratelimit-reset-after")))
+    (Set ra_json (Trim (JGet resp "retry_after")))
+    (Set sec_f 0.0)
+    (If (> (Len ra_json) 0)
+        (Set sec_f (Flt ra_json))
+        (If (> (Len ra_hdr) 0)
+            (Set sec_f (Flt ra_hdr))
+            (If (> (Len reset_hdr) 0)
+                (Set sec_f (Flt reset_hdr)))))
+    (Set ms (Int (* sec_f 1000.0)))
+    (If (< ms 100) (Set ms 100))
+    (If (> ms 10000) (Set ms 10000))
+    (Ret ms))
+
 (Fn discord_request ((client Dyn) (method Str) (path Str) (body_json Str)) -> Result
-    (Set url (Cat (Str (MGet client "base_url")) path))
+    (Set base (Str (MGet client "base_url")))
+    (If (== (Int (MGet client "strict_base")) 1)
+        (If (== (Call discord_is_trusted_url (Cat base "/")) 0)
+            (Ret (Fail "Discord client rejected untrusted base_url (must be https://discord.com/api/)"))))
+    (If (== (Starts path "/") 0)
+        (Ret (Fail "Discord API path must start with '/'")))
+    (Set url (Cat base path))
     (Set hdrs (Call discord_headers client))
     (Set attempt 0)
     (While (< attempt 3)
+        (ErrClr)
         (Set resp (Http method url body_json hdrs))
         (Set st (HttpStatus))
         (If (And (>= st 200) (< st 300))
             (Ret (Ok resp)))
-        (If (And (>= st 429) (<= st 429))
+        (If (== st 429)
             (Do
-                (Set ra_raw (JGet resp "retry_after"))
-                (Set wait_ms (* (Int ra_raw) 1000))
-                (If (< wait_ms 100) (Set wait_ms 100))
-                (If (> wait_ms 5000) (Set wait_ms 5000))
+                (Set wait_ms (Call discord_parse_retry_ms resp))
                 (Sleep wait_ms)
                 (Set attempt (+ attempt 1)))
-            (Ret (Fail (Cat "Discord HTTP " (Str st) ": " resp)))))
-    (Ret (Fail "Discord HTTP 429: rate limit retries exhausted")))
+            (If (And (EqS method "GET") (Or (== st 500) (Or (== st 502) (Or (== st 503) (== st 504)))))
+                (Do
+                    (Sleep (* (+ attempt 1) 250))
+                    (Set attempt (+ attempt 1)))
+                (Do
+                    (Set bucket (HttpRespHeader "x-ratelimit-bucket"))
+                    (If (> (Len bucket) 0)
+                        (Ret (Fail (Cat "Discord HTTP " (Str st) " [bucket=" bucket "]: " resp)))
+                        (Ret (Fail (Cat "Discord HTTP " (Str st) ": " resp))))))))
+    (Ret (Fail "Discord HTTP 429/5xx: retries exhausted")))
 
 (Fn discord_get_me ((client Dyn)) -> Result
     (Ret (Call discord_request client "GET" "/users/@me" "")))
 
 (Fn discord_get_channel ((client Dyn) (channel_id Str)) -> Result
+    (If (== (Call discord_is_valid_snowflake channel_id) 0)
+        (Ret (Fail "invalid channel_id snowflake")))
     (Ret (Call discord_request client "GET" (Cat "/channels/" channel_id) "")))
 
 (Fn discord_send_message ((client Dyn) (channel_id Str) (content Str)) -> Result
-    (Set body (JEnc (M "content" content)))
+    (If (== (Call discord_is_valid_snowflake channel_id) 0)
+        (Ret (Fail "invalid channel_id snowflake")))
+    (If (Or (== (Len content) 0) (> (Len content) 2000))
+        (Ret (Fail "message content must be 1..=2000 bytes")))
+    (Set body (JEnc (M "content" content "allowed_mentions" (Call discord_no_mentions))))
+    (Ret (Call discord_request client "POST" (Call discord_route_channel_messages channel_id) body)))
+
+(Fn discord_send_message_with_mentions ((client Dyn) (channel_id Str) (content Str) (allowed_mentions Dyn)) -> Result
+    (If (== (Call discord_is_valid_snowflake channel_id) 0)
+        (Ret (Fail "invalid channel_id snowflake")))
+    (If (Or (== (Len content) 0) (> (Len content) 2000))
+        (Ret (Fail "message content must be 1..=2000 bytes")))
+    (Set body (JEnc (M "content" content "allowed_mentions" allowed_mentions)))
     (Ret (Call discord_request client "POST" (Call discord_route_channel_messages channel_id) body)))
 
 (Fn discord_reply_message ((client Dyn) (channel_id Str) (message_id Str) (content Str)) -> Result
+    (If (Or (== (Call discord_is_valid_snowflake channel_id) 0) (== (Call discord_is_valid_snowflake message_id) 0))
+        (Ret (Fail "invalid channel_id or message_id snowflake")))
+    (If (Or (== (Len content) 0) (> (Len content) 2000))
+        (Ret (Fail "message content must be 1..=2000 bytes")))
     (Set ref (M "message_id" message_id))
-    (Set body (JEnc (M "content" content "message_reference" ref)))
+    (Set body (JEnc (M "content" content "message_reference" ref "allowed_mentions" (Call discord_no_mentions))))
     (Ret (Call discord_request client "POST" (Call discord_route_channel_messages channel_id) body)))
 
 (Fn discord_edit_message ((client Dyn) (channel_id Str) (message_id Str) (content Str)) -> Result
-    (Set body (JEnc (M "content" content)))
+    (If (Or (== (Call discord_is_valid_snowflake channel_id) 0) (== (Call discord_is_valid_snowflake message_id) 0))
+        (Ret (Fail "invalid channel_id or message_id snowflake")))
+    (If (Or (== (Len content) 0) (> (Len content) 2000))
+        (Ret (Fail "message content must be 1..=2000 bytes")))
+    (Set body (JEnc (M "content" content "allowed_mentions" (Call discord_no_mentions))))
     (Ret (Call discord_request client "PATCH" (Call discord_route_message channel_id message_id) body)))
 
 (Fn discord_delete_message ((client Dyn) (channel_id Str) (message_id Str)) -> Result
+    (If (Or (== (Call discord_is_valid_snowflake channel_id) 0) (== (Call discord_is_valid_snowflake message_id) 0))
+        (Ret (Fail "invalid channel_id or message_id snowflake")))
     (Ret (Call discord_request client "DELETE" (Call discord_route_message channel_id message_id) "")))
 
 (Fn discord_send_embed ((client Dyn) (channel_id Str) (title Str) (description Str) (color Int)) -> Result
+    (If (== (Call discord_is_valid_snowflake channel_id) 0)
+        (Ret (Fail "invalid channel_id snowflake")))
+    (If (Or (> (Len title) 256) (> (Len description) 4096))
+        (Ret (Fail "embed title (<=256) or description (<=4096) exceeds limit")))
     (Set embed (M "title" title "description" description "color" color))
     (Set embeds (V embed))
-    (Set body (JEnc (M "embeds" embeds)))
+    (Set body (JEnc (M "embeds" embeds "allowed_mentions" (Call discord_no_mentions))))
     (Ret (Call discord_request client "POST" (Call discord_route_channel_messages channel_id) body)))
 
 ; --- Phase 2: Composable EmbedBuilder & Extended REST ---
@@ -375,15 +473,24 @@
     (Ret 1))
 
 (Fn discord_webhook_send ((webhook_url Str) (content Str) (username Str)) -> Result
+    (If (Or (== (Len content) 0) (> (Len content) 2000))
+        (Ret (Fail "webhook content must be 1..=2000 bytes")))
     (Set payload (If (> (Len username) 0)
-        (M "content" content "username" username)
-        (M "content" content)))
+        (M "content" content "username" username "allowed_mentions" (Call discord_no_mentions))
+        (M "content" content "allowed_mentions" (Call discord_no_mentions))))
     (Set hdrs (M "Content-Type" "application/json" "User-Agent" "LLIR-Discord/1.0"))
     (Set resp (Http "POST" webhook_url (JEnc payload) hdrs))
     (Set st (HttpStatus))
     (If (And (>= st 200) (< st 300))
         (Ret (Ok resp)))
     (Ret (Fail (Cat "Discord Webhook HTTP " (Str st) ": " resp))))
+
+(Fn discord_webhook_send_verified ((webhook_url Str) (content Str) (username Str)) -> Result
+    (Set low (Lower (Trim webhook_url)))
+    (If (And (== (Starts low "https://discord.com/api/webhooks/") 0)
+             (== (Starts low "https://discordapp.com/api/webhooks/") 0))
+        (Ret (Fail "untrusted webhook_url (must be https://discord.com/api/webhooks/...)")))
+    (Ret (Call discord_webhook_send webhook_url content username)))
 
 ; --- Gateway WebSocket Helpers ---
 
@@ -422,9 +529,9 @@
         (Do
             (Set msg (WSRecv ws))
             (If (And (EqS msg "") (WSEof ws))
-                (Ret (Fail "Discord Gateway closed")))
+                (Ret (Fail (Cat "Discord Gateway closed code=" (Str (WSCloseCode ws))))))
             (Ret (Ok msg))))
-    (If (WSEof ws)
+    (If (< ready 0)
         (Ret (Fail "Discord Gateway closed")))
     (Ret (Ok "")))
 
@@ -471,3 +578,228 @@
     (Set b (JGet raw_json "d.author.bot"))
     (If (Or (EqS b "true") (EqS b "1")) (Ret 1))
     (Ret 0))
+
+; --- Step 7: Single-Shard Gateway Supervisor & Lifecycle State Machine ---
+
+(Fn discord_get_gateway_bot ((client Dyn)) -> Result
+    (Ret (Call discord_request client "GET" "/gateway/bot" "")))
+
+(Fn discord_gateway_should_resume ((close_code Int)) -> Int
+    (If (Or (Or (== close_code 4004) (== close_code 4010))
+            (Or (Or (== close_code 4011) (== close_code 4012))
+                (Or (== close_code 4013) (== close_code 4014))))
+        (Ret -1))
+    (If (Or (== close_code 4007) (== close_code 4009))
+        (Ret 0))
+    (Ret 1))
+
+(Fn discord_gateway_close_is_terminal ((close_code Int)) -> Int
+    (Ret (== (Call discord_gateway_should_resume close_code) -1)))
+
+(Fn discord_gateway_backoff_ms ((attempt Int)) -> Int
+    (Set base 1000)
+    (Set k attempt)
+    (If (< k 0) (Set k 0))
+    (If (> k 5) (Set k 5))
+    (For i 0 k
+        (Set base (* base 2)))
+    (If (> base 30000) (Set base 30000))
+    (Set jitter (% (* (Epoch) 137) 400))
+    (Ret (+ base jitter)))
+
+(Fn discord_gateway_state_new ((token Str) (intents Int) (gateway_url Str)) -> Dyn
+    (Ret (M
+        "state" "disconnected"
+        "ws" -1
+        "seq" -1
+        "session_id" ""
+        "gateway_url" gateway_url
+        "resume_url" gateway_url
+        "token" token
+        "intents" intents
+        "hb_interval_ms" 45000
+        "next_hb_ms" 0
+        "last_hb_sent_ms" 0
+        "last_ack_ms" 0
+        "hb_pending" 0
+        "reconnect_attempts" 0
+        "last_action" "idle"
+        "last_event" ""
+        "stop" 0)))
+
+(Fn discord_gateway_last_event ((st Dyn)) -> Str
+    (Ret (Str (MGet st "last_event"))))
+
+(Fn discord_gateway_serialize_session ((st Dyn)) -> Str
+    (Ret (JEnc (M
+        "session_id" (Str (MGet st "session_id"))
+        "resume_url" (Str (MGet st "resume_url"))
+        "seq" (Int (MGet st "seq"))))))
+
+(Fn discord_gateway_restore_session ((st Dyn) (raw_json Str)) -> Result
+    (Set sid (JGet raw_json "session_id"))
+    (Set rurl (JGet raw_json "resume_url"))
+    (Set seq_s (JGet raw_json "seq"))
+    (If (== (Len sid) 0) (Ret (Fail "missing session_id in saved session")))
+    (MSet st "session_id" sid)
+    (If (> (Len rurl) 0) (MSet st "resume_url" rurl))
+    (If (> (Len seq_s) 0) (MSet st "seq" (Int seq_s)))
+    (Ret (Ok 1)))
+
+; Zero-allocation Gateway state machine step: mutates st in-place and returns the action string.
+; Call discord_gateway_last_event(st) for event name when action is "dispatch".
+(Fn discord_gateway_step_action ((st Dyn) (now_ms Int) (raw_frame Str)) -> Str
+    (Set hb_int (Int (MGet st "hb_interval_ms")))
+    (Set next_hb (Int (MGet st "next_hb_ms")))
+    (Set hb_pend (Int (MGet st "hb_pending")))
+    (Set last_hb (Int (MGet st "last_hb_sent_ms")))
+
+    (If (== (Len raw_frame) 0)
+        (Do
+            (MSet st "last_event" "")
+            (If (And (== hb_pend 1) (And (> next_hb 0) (>= (- now_ms last_hb) hb_int)))
+                (Do
+                    (MSet st "state" "reconnecting")
+                    (MSet st "last_action" "reconnect_zombie")
+                    (Ret "reconnect_zombie")))
+            (If (And (> next_hb 0) (>= now_ms next_hb))
+                (Do
+                    (MSet st "hb_pending" 1)
+                    (MSet st "last_hb_sent_ms" now_ms)
+                    (MSet st "next_hb_ms" (+ now_ms hb_int))
+                    (MSet st "last_action" "send_heartbeat")
+                    (Ret "send_heartbeat")))
+            (MSet st "last_action" "idle")
+            (Ret "idle")))
+
+    (Set op (Call discord_event_op raw_frame))
+    (Set s (Call discord_event_seq raw_frame))
+    (If (>= s 0)
+        (MSet st "seq" s))
+
+    (MSet st "last_event" "")
+    (If (== op 0)
+        (Do
+            (Set ev_t (Call discord_event_type raw_frame))
+            (MSet st "last_event" ev_t)
+            (If (EqS ev_t "READY")
+                (Do
+                    (Set rsid (Call discord_ready_session_id raw_frame))
+                    (Set rurl (Call discord_ready_resume_url raw_frame))
+                    (If (> (Len rsid) 0) (MSet st "session_id" rsid))
+                    (If (> (Len rurl) 0) (MSet st "resume_url" rurl))
+                    (MSet st "state" "ready")
+                    (MSet st "reconnect_attempts" 0)))
+            (If (EqS ev_t "RESUMED")
+                (Do
+                    (MSet st "state" "ready")
+                    (MSet st "reconnect_attempts" 0)))
+            (MSet st "last_action" "dispatch")
+            (Ret "dispatch")))
+
+    (If (== op 10)
+        (Do
+            (Set new_int (Call discord_hello_heartbeat_ms raw_frame))
+            (If (< new_int 1000) (Set new_int 45000))
+            (Set jitter_pct (+ 20 (% (Epoch) 60)))
+            (Set first_hb (+ now_ms (/ (* new_int jitter_pct) 100)))
+            (MSet st "hb_interval_ms" new_int)
+            (MSet st "next_hb_ms" first_hb)
+            (MSet st "hb_pending" 0)
+            (MSet st "state" "identifying")
+            (Set sid (Str (MGet st "session_id")))
+            (If (And (> (Len sid) 0) (>= (Int (MGet st "seq")) 0))
+                (Do
+                    (MSet st "last_action" "resume")
+                    (Ret "resume"))
+                (Do
+                    (MSet st "last_action" "identify")
+                    (Ret "identify")))))
+
+    (If (== op 11)
+        (Do
+            (MSet st "hb_pending" 0)
+            (MSet st "last_ack_ms" now_ms)
+            (MSet st "last_action" "ack")
+            (Ret "ack")))
+
+    (If (== op 1)
+        (Do
+            (MSet st "last_action" "send_heartbeat")
+            (Ret "send_heartbeat")))
+
+    (If (== op 7)
+        (Do
+            (MSet st "state" "reconnecting")
+            (MSet st "last_action" "reconnect_resume")
+            (Ret "reconnect_resume")))
+
+    (If (== op 9)
+        (Do
+            (Set resumable (JGet raw_frame "d"))
+            (MSet st "state" "reconnecting")
+            (If (Or (EqS resumable "true") (EqS resumable "1"))
+                (Do
+                    (MSet st "last_action" "reconnect_resume")
+                    (Ret "reconnect_resume")))
+            (MSet st "session_id" "")
+            (MSet st "seq" -1)
+            (MSet st "resume_url" (Str (MGet st "gateway_url")))
+            (MSet st "last_action" "reconnect_identify")
+            (Ret "reconnect_identify")))
+
+    (MSet st "last_action" "noop")
+    (Ret "noop"))
+
+(Fn discord_gateway_step ((st Dyn) (now_ms Int) (raw_frame Str)) -> Dyn
+    (Set act (Call discord_gateway_step_action st now_ms raw_frame))
+    (Ret (M
+        "action" act
+        "event" (Str (MGet st "last_event"))
+        "seq" (Int (MGet st "seq")))))
+
+; --- Step 8: Interaction Budget, Permission Checks & Bounded Cooldowns ---
+
+(Fn discord_interaction_within_budget ((received_ms Int) (now_ms Int) (budget_ms Int)) -> Int
+    (Set elapsed (- now_ms received_ms))
+    (If (< elapsed 0) (Ret 0))
+    (If (<= elapsed budget_ms) (Ret 1))
+    (Ret 0))
+
+(Fn discord_interaction_permissions ((raw_json Str)) -> Int
+    (Set p (JGet raw_json "d.member.permissions"))
+    (If (== (Len p) 0) (Ret 0))
+    (Ret (Int p)))
+
+(Fn discord_interaction_has_permission ((raw_json Str) (perm_bit Int)) -> Int
+    (If (<= perm_bit 0) (Ret 0))
+    (Set perms (Call discord_interaction_permissions raw_json))
+    (If (== (% (/ perms perm_bit) 2) 1) (Ret 1))
+    (Ret 0))
+
+(Fn discord_component_is_authorized ((raw_json Str) (expected_user_id Str) (expected_custom_id Str)) -> Int
+    (Set cid (Call discord_component_custom_id raw_json))
+    (If (Not (EqS cid expected_custom_id)) (Ret 0))
+    (Set uid (Call discord_interaction_user_id raw_json))
+    (If (Or (== (Len uid) 0) (Not (EqS uid expected_user_id))) (Ret 0))
+    (Ret 1))
+
+(Fn discord_cooldown_check_bounded ((cd_map Dyn) (cd_key Str) (cooldown_ms Int)) -> Int
+    (Set now (Epoch))
+    (Set cd_sec (/ (+ cooldown_ms 999) 1000))
+    (Set prev_s (Str (MGet cd_map cd_key)))
+    (If (> (Len prev_s) 0)
+        (If (< (- now (Int prev_s)) cd_sec)
+            (Ret 0)))
+    (If (>= (Len cd_map) 1024)
+        (Do
+            (Set keys (MKeys cd_map))
+            (For i 0 (VLen keys)
+                (Set k (Str (VGet keys i)))
+                (Set ts (Int (MGet cd_map k)))
+                (If (>= (- now ts) cd_sec)
+                    (MDel cd_map k)))))
+    (If (>= (Len cd_map) 1024)
+        (Ret 0))
+    (MSet cd_map cd_key now)
+    (Ret 1))

@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Component, Path, PathBuf};
 
 use llir_syntax::ast::{Expr, Opcode};
 use llir_syntax::formatter::format_source;
@@ -236,31 +237,101 @@ fn write_lsp_message(out: &mut impl Write, json: &str) -> io::Result<()> {
 }
 
 const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LSP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_LSP_HEADER_LINES: usize = 64;
+
+fn read_lsp_header_line(
+    reader: &mut impl BufRead,
+    total_bytes: &mut usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let budget = MAX_LSP_HEADER_BYTES.saturating_sub(*total_bytes);
+        if budget == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP headers exceed 16 KiB limit",
+            ));
+        }
+        let (take, found_newline, eof) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                if line.is_empty() && *total_bytes == 0 {
+                    return Ok(None);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "EOF inside LSP headers",
+                ));
+            }
+            let limit = available.len().min(budget);
+            let newline = available[..limit].iter().position(|b| *b == b'\n');
+            let take = newline.map_or(limit, |idx| idx + 1);
+            line.extend_from_slice(&available[..take]);
+            (take, newline.is_some(), take < available.len())
+        };
+        reader.consume(take);
+        *total_bytes += take;
+        if found_newline {
+            return Ok(Some(line));
+        }
+        if eof || *total_bytes >= MAX_LSP_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP headers exceed 16 KiB limit",
+            ));
+        }
+    }
+}
 
 fn read_lsp_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut content_length: Option<usize> = None;
+    let mut header_bytes = 0usize;
+    let mut header_lines = 0usize;
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
+        let Some(line) = read_lsp_header_line(reader, &mut header_bytes)? else {
             return Ok(None);
+        };
+        header_lines += 1;
+        if header_lines > MAX_LSP_HEADER_LINES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP headers exceed 64 lines",
+            ));
         }
+        let line = std::str::from_utf8(&line).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP headers must be ASCII/UTF-8",
+            )
+        })?;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
-        if let Some((hname, rest)) = trimmed.split_once(':') {
-            if hname.trim().eq_ignore_ascii_case("Content-Length") {
-                if let Ok(len) = rest.trim().parse::<usize>() {
-                    if len > MAX_LSP_MESSAGE_BYTES {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "LSP Content-Length exceeds 16 MiB limit",
-                        ));
-                    }
-                    content_length = Some(len);
-                }
+        let Some((hname, rest)) = trimmed.split_once(':') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "malformed LSP header",
+            ));
+        };
+        if hname.trim().eq_ignore_ascii_case("Content-Length") {
+            if content_length.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "duplicate LSP Content-Length",
+                ));
             }
+            let len = rest.trim().parse::<usize>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid LSP Content-Length")
+            })?;
+            if len > MAX_LSP_MESSAGE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "LSP Content-Length exceeds 16 MiB limit",
+                ));
+            }
+            content_length = Some(len);
         }
     }
     let Some(len) = content_length else {
@@ -268,7 +339,9 @@ fn read_lsp_message(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     };
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "LSP body must be valid UTF-8"))
 }
 
 fn strip_loc(msg: &str) -> (usize, usize, &str) {
@@ -287,13 +360,40 @@ fn strip_loc(msg: &str) -> (usize, usize, &str) {
 
 fn uri_base_dir(uri: &str) -> Option<std::path::PathBuf> {
     let raw = uri.strip_prefix("file:///")?;
+    let decoded = percent_decode_uri_path(raw)?;
     let path_str = if cfg!(windows) {
-        raw.replace('/', "\\")
+        decoded.replace('/', "\\")
     } else {
-        format!("/{}", raw)
+        format!("/{}", decoded)
     };
     let p = std::path::Path::new(&path_str);
     p.parent().map(|d| d.to_path_buf())
+}
+
+fn percent_decode_uri_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = *bytes.get(i + 1)?;
+            let lo = *bytes.get(i + 2)?;
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            decoded.push((hex(hi)? << 4) | hex(lo)?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 fn parse_for_uri(
@@ -374,6 +474,7 @@ fn collect_symbols(text: &str) -> String {
         let (kind, sym_name) = match (parts.first(), parts.get(1)) {
             (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(name))) => (12, name),
             (Some(Expr::Atom(Opcode::Struct)), Some(Expr::Ident(name))) => (23, name),
+            (Some(Expr::Atom(Opcode::Enum)), Some(Expr::Ident(name))) => (10, name),
             _ => continue,
         };
         let sp = spans.get(idx).map(|s| s.span());
@@ -396,7 +497,28 @@ fn collect_symbols(text: &str) -> String {
     format!("[{}]", items.join(","))
 }
 
+fn path_to_file_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(s.len());
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    if s.starts_with('/') {
+        format!("file://{}", encoded)
+    } else {
+        format!("file:///{}", encoded)
+    }
+}
+
 struct SymbolDef {
+    uri: String,
     name: String,
     kind: u8,
     signature: String,
@@ -404,11 +526,22 @@ struct SymbolDef {
     col: usize,
 }
 
-fn extract_symbol_defs(text: &str) -> Vec<SymbolDef> {
+fn collect_defs_from_source(
+    uri: &str,
+    text: &str,
+    base_dir: Option<&Path>,
+    visited: &mut HashSet<PathBuf>,
+    depth: usize,
+    defs: &mut Vec<SymbolDef>,
+    seen_names: &mut HashSet<String>,
+) {
+    if depth > 16 {
+        return;
+    }
     let Ok((program, spans)) = parse_with_spans(text) else {
-        return Vec::new();
+        return;
     };
-    let mut defs = Vec::new();
+    let mut import_paths = Vec::new();
     for (idx, expr) in program.exprs.iter().enumerate() {
         let Expr::List(parts) = expr else {
             continue;
@@ -418,27 +551,37 @@ fn extract_symbol_defs(text: &str) -> Vec<SymbolDef> {
         let col = sp.map(|s| s.col.saturating_sub(1)).unwrap_or(0);
         match (parts.first(), parts.get(1)) {
             (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(name))) => {
-                let params = match parts.get(2) {
-                    Some(Expr::List(p_list)) => p_list
-                        .iter()
-                        .filter_map(|p| match p {
-                            Expr::Ident(s) => Some(s.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    _ => String::new(),
-                };
-                defs.push(SymbolDef {
-                    name: name.clone(),
-                    kind: 3,
-                    signature: format!("(Fn {} ({}))", name, params),
-                    line,
-                    col,
-                });
+                if seen_names.insert(name.clone()) {
+                    let params = match parts.get(2) {
+                        Some(Expr::List(p_list)) => p_list
+                            .iter()
+                            .filter_map(|p| match p {
+                                Expr::Ident(s) => Some(s.as_str()),
+                                Expr::List(typed) => match typed.first() {
+                                    Some(Expr::Ident(s)) => Some(s.as_str()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        _ => String::new(),
+                    };
+                    defs.push(SymbolDef {
+                        uri: uri.to_string(),
+                        name: name.clone(),
+                        kind: 3,
+                        signature: format!("(Fn {} ({}))", name, params),
+                        line,
+                        col,
+                    });
+                }
             }
-            (Some(Expr::Atom(Opcode::Struct)), Some(Expr::Ident(name))) => {
+            (Some(Expr::Atom(Opcode::Struct)), Some(Expr::Ident(name)))
+                if seen_names.insert(name.clone()) =>
+            {
                 defs.push(SymbolDef {
+                    uri: uri.to_string(),
                     name: name.clone(),
                     kind: 22,
                     signature: format!("(Struct {})", name),
@@ -446,7 +589,135 @@ fn extract_symbol_defs(text: &str) -> Vec<SymbolDef> {
                     col,
                 });
             }
+            (Some(Expr::Atom(Opcode::Enum)), Some(Expr::Ident(name)))
+                if seen_names.insert(name.clone()) =>
+            {
+                defs.push(SymbolDef {
+                    uri: uri.to_string(),
+                    name: name.clone(),
+                    kind: 13,
+                    signature: format!("(Enum {})", name),
+                    line,
+                    col,
+                });
+            }
+            (Some(Expr::Atom(Opcode::Import)), Some(Expr::Atom(Opcode::ConstStr(rel)))) => {
+                import_paths.push(rel.clone());
+            }
             _ => {}
+        }
+    }
+
+    if let Some(base) = base_dir {
+        for rel in import_paths {
+            if rel.starts_with("std/") {
+                continue;
+            }
+            let rel_path = Path::new(&rel);
+            if rel_path.is_absolute()
+                || rel_path.components().any(|c| {
+                    matches!(
+                        c,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+            {
+                continue;
+            }
+            let target = base.join(rel_path);
+            let canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+            if !visited.insert(canon) {
+                continue;
+            }
+            if let Ok(imp_text) = std::fs::read_to_string(&target) {
+                let imp_uri = path_to_file_uri(&target);
+                collect_defs_from_source(
+                    &imp_uri,
+                    &imp_text,
+                    target.parent(),
+                    visited,
+                    depth + 1,
+                    defs,
+                    seen_names,
+                );
+            }
+        }
+    }
+}
+
+fn extract_symbol_defs_for_uri(uri: &str, text: &str) -> Vec<SymbolDef> {
+    let mut defs = Vec::new();
+    let mut seen_names = HashSet::new();
+    let mut visited = HashSet::new();
+    let base_dir = uri_base_dir(uri);
+    collect_defs_from_source(
+        uri,
+        text,
+        base_dir.as_deref(),
+        &mut visited,
+        0,
+        &mut defs,
+        &mut seen_names,
+    );
+    // Also include std/ or any remaining imported symbols resolved by parse_for_uri
+    if let Ok((program, spans)) = parse_for_uri(uri, text) {
+        for (idx, expr) in program.exprs.iter().enumerate() {
+            let Expr::List(parts) = expr else {
+                continue;
+            };
+            let sp = spans.get(idx).map(|s| s.span());
+            let line = sp.map(|s| s.line.saturating_sub(1)).unwrap_or(0);
+            let col = sp.map(|s| s.col.saturating_sub(1)).unwrap_or(0);
+            match (parts.first(), parts.get(1)) {
+                (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(name))) => {
+                    if seen_names.insert(name.clone()) {
+                        let params = match parts.get(2) {
+                            Some(Expr::List(p_list)) => p_list
+                                .iter()
+                                .filter_map(|p| match p {
+                                    Expr::Ident(s) => Some(s.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            _ => String::new(),
+                        };
+                        defs.push(SymbolDef {
+                            uri: uri.to_string(),
+                            name: name.clone(),
+                            kind: 3,
+                            signature: format!("(Fn {} ({}))", name, params),
+                            line,
+                            col,
+                        });
+                    }
+                }
+                (Some(Expr::Atom(Opcode::Struct)), Some(Expr::Ident(name)))
+                    if seen_names.insert(name.clone()) =>
+                {
+                    defs.push(SymbolDef {
+                        uri: uri.to_string(),
+                        name: name.clone(),
+                        kind: 22,
+                        signature: format!("(Struct {})", name),
+                        line,
+                        col,
+                    });
+                }
+                (Some(Expr::Atom(Opcode::Enum)), Some(Expr::Ident(name)))
+                    if seen_names.insert(name.clone()) =>
+                {
+                    defs.push(SymbolDef {
+                        uri: uri.to_string(),
+                        name: name.clone(),
+                        kind: 13,
+                        signature: format!("(Enum {})", name),
+                        line,
+                        col,
+                    });
+                }
+                _ => {}
+            }
         }
     }
     defs
@@ -481,7 +752,19 @@ fn word_at_position(text: &str, line: usize, character: usize) -> Option<String>
 fn builtin_hover_doc(word: &str) -> Option<&'static str> {
     match word {
         "Fn" => Some("(Fn name (params...) body...) — Define a function"),
+        "Export" => Some("(Export function) — Export a function from a C library module"),
         "Struct" => Some("(Struct Name (field Type)...) — Define a typed struct"),
+        "Enum" => Some("(Enum Name (Variant [Type...])...) — Define a tagged-union enum"),
+        "Variant" => Some("(Variant EnumName VariantName args...) — Construct a tagged-union variant"),
+        "Match" => Some("(Match EnumName expr (Variant [binds...] body)... [(Else body)]) — Exhaustive pattern match"),
+        "ByteAt" => Some("(ByteAt str idx) — Return byte value 0..255 at index, or -1 if out of bounds"),
+        "Chr" => Some("(Chr code) — Return 1-byte string for code 1..255"),
+        "SBNew" => Some("(SBNew) — Allocate a thread-local generation-checked StrBuf handle"),
+        "SBPush" => Some("(SBPush handle str) — Append string to StrBuf (returns length or -1 if stale)"),
+        "SBStr" => Some("(SBStr handle) — Materialize StrBuf contents as a Str"),
+        "SBLen" => Some("(SBLen handle) — Return current byte length of StrBuf, or -1 if stale"),
+        "SBFree" => Some("(SBFree handle) — Free StrBuf handle (returns 1 on free, 0 if stale/double-free)"),
+        "FSumInts" => Some("(FSumInts path) — Stream-sum delimited Ints using a 64 KiB stack buffer (requires --cap=fs, returns Result)"),
         "Set" => Some("(Set var expr) — Bind or update a variable"),
         "If" => Some("(If cond then_expr [else_expr]) — Conditional branch"),
         "Do" => Some("(Do expr...) — Sequential block"),
@@ -500,11 +783,11 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
     }
 }
 
-fn build_hover_result(text: &str, line: usize, character: usize) -> String {
+fn build_hover_result(uri: &str, text: &str, line: usize, character: usize) -> String {
     let Some(word) = word_at_position(text, line, character) else {
         return "null".to_string();
     };
-    let defs = extract_symbol_defs(text);
+    let defs = extract_symbol_defs_for_uri(uri, text);
     if let Some(def) = defs.iter().find(|d| d.name == word) {
         return format!(
             "{{\"contents\":{{\"kind\":\"markdown\",\"value\":\"```llir\\n{}\\n```\"}}}}",
@@ -524,13 +807,13 @@ fn build_definition_result(uri: &str, text: &str, line: usize, character: usize)
     let Some(word) = word_at_position(text, line, character) else {
         return "null".to_string();
     };
-    let defs = extract_symbol_defs(text);
+    let defs = extract_symbol_defs_for_uri(uri, text);
     let Some(def) = defs.iter().find(|d| d.name == word) else {
         return "null".to_string();
     };
     format!(
         "{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}}}",
-        json_escape(uri),
+        json_escape(&def.uri),
         def.line,
         def.col,
         def.line,
@@ -538,9 +821,9 @@ fn build_definition_result(uri: &str, text: &str, line: usize, character: usize)
     )
 }
 
-fn build_completion_result(text: &str) -> String {
+fn build_completion_result(uri: &str, text: &str) -> String {
     let mut items = Vec::new();
-    for def in extract_symbol_defs(text) {
+    for def in extract_symbol_defs_for_uri(uri, text) {
         items.push(format!(
             "{{\"label\":\"{}\",\"kind\":{},\"detail\":\"{}\"}}",
             json_escape(&def.name),
@@ -550,7 +833,19 @@ fn build_completion_result(text: &str) -> String {
     }
     const OPCODES: &[&str] = &[
         "Fn",
+        "Export",
         "Struct",
+        "Enum",
+        "Variant",
+        "Match",
+        "ByteAt",
+        "Chr",
+        "SBNew",
+        "SBPush",
+        "SBStr",
+        "SBLen",
+        "SBFree",
+        "FSumInts",
         "New",
         "Field",
         "Set",
@@ -640,6 +935,8 @@ fn build_completion_result(text: &str) -> String {
         "std/log.llir",
         "std/crypto.llir",
         "std/discord.llir",
+        "std/android.llir",
+        "std/android/audio.llir",
         "std/net.llir",
         "std/sync.llir",
         "std/channel.llir",
@@ -652,6 +949,9 @@ fn build_completion_result(text: &str) -> String {
         "std/web/http.llir",
         "std/web/security.llir",
         "std/web/static.llir",
+        "std/http/sse.llir",
+        "std/metrics.llir",
+        "std/cli/args.llir",
         "std/ui.llir",
     ];
     for m in STD_MODULES {
@@ -798,7 +1098,7 @@ pub fn run_lsp_stdio() -> i32 {
                     .unwrap_or(0);
                 let result_json = docs
                     .get(uri)
-                    .map(|t| build_hover_result(t, line, ch))
+                    .map(|t| build_hover_result(uri, t, line, ch))
                     .unwrap_or_else(|| "null".to_string());
                 let resp = format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
@@ -846,8 +1146,8 @@ pub fn run_lsp_stdio() -> i32 {
                     .unwrap_or("");
                 let result_json = docs
                     .get(uri)
-                    .map(|t| build_completion_result(t))
-                    .unwrap_or_else(|| build_completion_result(""));
+                    .map(|t| build_completion_result(uri, t))
+                    .unwrap_or_else(|| build_completion_result(uri, ""));
                 let resp = format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
                     format_id(id),
@@ -883,4 +1183,68 @@ pub fn run_lsp_stdio() -> i32 {
     }
 
     0
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::read_lsp_message;
+    use std::io::{BufReader, Cursor, ErrorKind};
+
+    #[test]
+    fn accepts_valid_utf8_message_and_clean_eof() {
+        let mut input = BufReader::new(Cursor::new(b"Content-Length: 2\r\n\r\n{}".as_slice()));
+        assert_eq!(read_lsp_message(&mut input).unwrap().as_deref(), Some("{}"));
+        assert_eq!(read_lsp_message(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn rejects_unterminated_oversized_header_without_unbounded_read() {
+        let input = vec![b'X'; 16 * 1024 + 1];
+        let mut reader = BufReader::new(Cursor::new(input));
+        let err = read_lsp_message(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn rejects_too_many_header_lines() {
+        let mut input = String::from("Content-Length: 2\r\n");
+        for _ in 0..64 {
+            input.push_str("X: y\r\n");
+        }
+        input.push_str("\r\n{}");
+        let mut reader = BufReader::new(Cursor::new(input.into_bytes()));
+        let err = read_lsp_message(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn rejects_duplicate_or_invalid_content_length() {
+        for input in [
+            b"Content-Length: 0\r\ncontent-length: 0\r\n\r\n".as_slice(),
+            b"Content-Length: nope\r\n\r\n".as_slice(),
+            b"Content-Length: -1\r\n\r\n".as_slice(),
+        ] {
+            let mut reader = BufReader::new(Cursor::new(input));
+            assert_eq!(
+                read_lsp_message(&mut reader).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_utf8_bodies() {
+        let mut truncated = BufReader::new(Cursor::new(b"Content-Length: 2\r\n\r\n{".as_slice()));
+        assert_eq!(
+            read_lsp_message(&mut truncated).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+
+        let mut invalid_utf8 =
+            BufReader::new(Cursor::new(b"Content-Length: 1\r\n\r\n\xff".as_slice()));
+        assert_eq!(
+            read_lsp_message(&mut invalid_utf8).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
 }

@@ -252,6 +252,37 @@ LLIR_FN const char* llir_json_extract_value(const char* p) {
     return llir_scratch_strndup(start, (size_t)(end - start));
 }
 
+static int llir_json_match_key(const char** pp, const char* kpos, size_t seg_len, int* out_match) {
+    const char* p = *pp;
+    if (*p != '"') {
+        return 0;
+    }
+    p++;
+    const char* scan = p;
+    while (*scan != '\0' && *scan != '"') {
+        if (*scan == '\\') {
+            char* field_name = llir_json_parse_string(pp);
+            if (!field_name) {
+                return 0;
+            }
+            *out_match = (strlen(field_name) == seg_len &&
+                          memcmp(field_name, kpos, seg_len) == 0);
+            return 1;
+        }
+        if ((unsigned char)*scan < 0x20) {
+            return 0;
+        }
+        scan++;
+    }
+    if (*scan != '"') {
+        return 0;
+    }
+    size_t flen = (size_t)(scan - p);
+    *out_match = (flen == seg_len && memcmp(p, kpos, seg_len) == 0);
+    *pp = scan + 1;
+    return 1;
+}
+
 LLIR_FN const char* llir_json_get(const char* json, const char* key) {
     if (!json || !key || key[0] == '\0') {
         return NULL;
@@ -284,12 +315,10 @@ LLIR_FN const char* llir_json_get(const char* json, const char* key) {
             if (*obj != '"') {
                 return NULL;
             }
-            char* field_name = llir_json_parse_string(&obj);
-            if (!field_name) {
+            int key_match = 0;
+            if (!llir_json_match_key(&obj, kpos, seg_len, &key_match)) {
                 return NULL;
             }
-            int key_match = (strlen(field_name) == seg_len &&
-                             memcmp(field_name, kpos, seg_len) == 0);
 
             obj = llir_json_skip_ws(obj);
             if (*obj != ':') {
@@ -401,9 +430,16 @@ LLIR_FN void llir_sb_append(LlirSB* sb, const char* s) {
 LLIR_FN void llir_sb_append_json_str(LlirSB* sb, const char* s) {
     llir_sb_append_n(sb, "\"", 1);
     if (s) {
-        const unsigned char* p = (const unsigned char*)s;
+        const unsigned char* run = (const unsigned char*)s;
+        const unsigned char* p = run;
         while (*p) {
-            unsigned char c = *p++;
+            unsigned char c = *p;
+            if (c >= 0x20 && c != '"' && c != '\\') {
+                p++;
+                continue;
+            }
+
+            if (p > run) llir_sb_append_n(sb, (const char*)run, (size_t)(p - run));
             switch (c) {
                 case '"':  llir_sb_append_n(sb, "\\\"", 2); break;
                 case '\\': llir_sb_append_n(sb, "\\\\", 2); break;
@@ -412,18 +448,17 @@ LLIR_FN void llir_sb_append_json_str(LlirSB* sb, const char* s) {
                 case '\n': llir_sb_append_n(sb, "\\n", 2); break;
                 case '\r': llir_sb_append_n(sb, "\\r", 2); break;
                 case '\t': llir_sb_append_n(sb, "\\t", 2); break;
-                default:
-                    if (c < 0x20) {
-                        char esc[8];
-                        snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-                        llir_sb_append(sb, esc);
-                    } else {
-                        char ch = (char)c;
-                        llir_sb_append_n(sb, &ch, 1);
-                    }
+                default: {
+                    static const char hex[] = "0123456789abcdef";
+                    char esc[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 0x0f]};
+                    llir_sb_append_n(sb, esc, sizeof(esc));
                     break;
+                }
             }
+            p++;
+            run = p;
         }
+        if (p > run) llir_sb_append_n(sb, (const char*)run, (size_t)(p - run));
     }
     llir_sb_append_n(sb, "\"", 1);
 }
@@ -455,7 +490,7 @@ LLIR_FN void llir_sb_encode_val(LlirSB* sb, LlirVal v, int depth) {
             if (v.v) {
                 for (size_t i = 0; i < v.v->len; i++) {
                     if (i > 0) llir_sb_append_n(sb, ",", 1);
-                    llir_sb_encode_val(sb, v.v->items[i], depth + 1);
+                    llir_sb_encode_val(sb, llir_dynvec_get(v.v, i), depth + 1);
                 }
             }
             llir_sb_append_n(sb, "]", 1);
@@ -751,6 +786,19 @@ LLIR_FN LlirDynVec* llir_str_split(const char* s, const char* sep) {
     return dv;
 }
 
+LLIR_FN int llir_str_word_count(const char* s) {
+    if (!s) return 0;
+    int count = 0;
+    const char* p = s;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (!*p) break;
+        count++;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+    }
+    return count;
+}
+
 LLIR_FN LlirDynVec* llir_str_words(const char* s) {
     LlirDynVec* dv = llir_dynvec_new();
     if (!dv || !s) return dv;
@@ -773,7 +821,7 @@ LLIR_FN const char* llir_str_join(const LlirDynVec* dv, const char* sep) {
     llir_sb_init(&sb);
     for (size_t i = 0; i < dv->len; i++) {
         if (i > 0) llir_sb_append(&sb, sp);
-        llir_sb_append(&sb, llir_val_to_str(dv->items[i]));
+        llir_sb_append(&sb, llir_val_to_str(llir_dynvec_get(dv, i)));
     }
     return llir_sb_finish_scratch(&sb);
 }

@@ -1,0 +1,15 @@
+; Pinned v1.0.0 native adapter example (--cap=ffi)
+(Import "std/ffi.llir")
+
+(Fn safe_add ((lib Str) (a Int) (b Int)) -> Result
+    (Set h (Try (Call ffi_open lib)))
+    (Set sym_ver (Try (Call ffi_sym h "adapter_v1_version")))
+    (Set ver (Try (Call ffi_call0 sym_ver)))
+    (If (!= (Int ver) 100)
+        (Do
+            (Call ffi_close h)
+            (Ret (Fail "adapter version mismatch"))))
+    (Set sym_add (Try (Call ffi_sym h "adapter_v1_clamp_add")))
+    (Set res (Try (Call ffi_call2 sym_add a b)))
+    (Call ffi_close h)
+    (Ret (Ok (Int res))))

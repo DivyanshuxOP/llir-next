@@ -1,0 +1,3 @@
+(Fn greet ((name Str)) -> Str
+  (Ret (Cat "Hello, " name)))
+(Export greet)

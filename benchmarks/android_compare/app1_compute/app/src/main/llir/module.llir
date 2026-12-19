@@ -1,0 +1,15 @@
+(Fn collatz_sum ((limit Int)) -> Int
+    (Set total 0)
+    (For n 1 limit
+        (Set x n)
+        (While (> x 1)
+            (If (== (% x 2) 0)
+                (Set x (/ x 2))
+                (Set x (+ (* 3 x) 1)))
+            (Set total (+ total 1))))
+    (Ret total))
+(Export collatz_sum)
+
+(Fn echo_tag ((text Str)) -> Str
+    (Ret (Cat "hi:" text)))
+(Export echo_tag)

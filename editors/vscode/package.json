@@ -1,0 +1,53 @@
+{
+  "name": "llir-lang",
+  "displayName": "LLIR Language Support",
+  "description": "Syntax highlighting and language configuration for LLIR (.llir) and human-readable LLH (.llh) files.",
+  "version": "1.0.0",
+  "publisher": "llir",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "llir",
+        "aliases": [
+          "LLIR",
+          "llir"
+        ],
+        "extensions": [
+          ".llir"
+        ],
+        "configuration": "./language-configuration.llir.json"
+      },
+      {
+        "id": "llh",
+        "aliases": [
+          "LLH",
+          "LLIR Human",
+          "llh"
+        ],
+        "extensions": [
+          ".llh"
+        ],
+        "configuration": "./language-configuration.llh.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "llir",
+        "scopeName": "source.llir",
+        "path": "./syntaxes/llir.tmLanguage.json"
+      },
+      {
+        "language": "llh",
+        "scopeName": "source.llh",
+        "path": "./syntaxes/llh.tmLanguage.json"
+      }
+    ]
+  }
+}

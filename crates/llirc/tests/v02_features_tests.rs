@@ -309,6 +309,35 @@ fn test_v02_typed_fn_floats_strings_time_json_and_collections() {
 }
 
 #[test]
+fn test_v02_json_string_encoder_escapes_controls_and_preserves_utf8() {
+    let src = r#"
+        (Set decoded (JDec "{\"s\":\"plain\\u0001line\\n\\t\\\\\\\"é🙂\"}"))
+        (Set encoded (JEnc decoded))
+        (If (Not (EqS encoded "{\"s\":\"plain\\u0001line\\n\\t\\\\\\\"é🙂\"}")) (Ret 1))
+        (P "JSON_STRING_ENCODING_OK\n")
+        (Ret 0)
+    "#;
+
+    let prog = parse(src).expect("Failed to parse JSON string encoder test");
+    let out_exe = Path::new("target/test_v02_json_string_encoding.exe");
+    Compiler::compile_to_binary(&prog, out_exe)
+        .expect("Failed to compile JSON string encoder test");
+
+    let output = Command::new(out_exe)
+        .output()
+        .expect("Failed to run JSON string encoder test");
+    let _ = std::fs::remove_file(out_exe);
+
+    assert!(
+        output.status.success(),
+        "JSON string escaping/UTF-8 test failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("JSON_STRING_ENCODING_OK"));
+}
+
+#[test]
 fn test_v02_serve_routes_params_headers_and_auth() {
     let src = r#"
         (Fn require_auth ()
@@ -930,6 +959,58 @@ fn test_v03_websocket_client_e2e() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("WS_CONTROL_REJECTED"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let close_port = listener.local_addr().unwrap().port();
+    let close_server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut client_key = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("sec-websocket-key:") {
+                client_key = line.split_once(':').unwrap().1.trim().to_owned();
+            }
+        }
+        let accept_input = format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", client_key);
+        let accept = ws_b64(&ws_sha1(accept_input.as_bytes()));
+        let handshake = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            accept
+        );
+        stream.write_all(handshake.as_bytes()).unwrap();
+        stream.write_all(&[0x88, 0x02, 0x0f, 0xa4]).unwrap(); // Close code 4004
+    });
+    let close_src = parse(&format!(
+        r#"
+        (Set ws (WSConnect "ws://127.0.0.1:{close_port}/gateway"))
+        (If (< ws 0) (Ret 1))
+        (If (Not (== (WSPoll ws 2000) 1)) (Ret 2))
+        (If (Not (EqS (WSRecv ws) "")) (Ret 3))
+        (Set close_code (WSCloseCode ws))
+        (WSClose ws)
+        (If (!= close_code 4004) (Ret 4))
+        (P "WS_CLOSE_CODE_OK\\n")
+        (Ret 0)
+        "#
+    ))
+    .unwrap();
+    let close_exe = Path::new("target/test_v10_ws_close_code.exe");
+    Compiler::compile_to_binary(&close_src, close_exe).unwrap();
+    let close_out = Command::new(close_exe).output().unwrap();
+    let _ = std::fs::remove_file(close_exe);
+    close_server.join().unwrap();
+    assert!(
+        close_out.status.success()
+            && String::from_utf8_lossy(&close_out.stdout).contains("WS_CLOSE_CODE_OK"),
+        "WebSocket close code was not retained: exit={:?}, stdout={}, stderr={}",
+        close_out.status.code(),
+        String::from_utf8_lossy(&close_out.stdout),
+        String::from_utf8_lossy(&close_out.stderr)
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1220,6 +1301,27 @@ fn test_v03_gpu_acceleration_opencl_and_fallback() {
         ; MatMul [[1,2],[3,4]] * [[10,20],[30,40]] = [[70,100],[150,220]]
         (If (!= (Round (Flt (VGet mm 0))) 70) (Ret 4))
         (If (!= (Round (Flt (VGet mm 3))) 220) (Ret 5))
+        (If (Not (Has (JEnc mm) "150")) (Ret 8))
+        ; Reuse a packed result as both inputs, ignoring the unused tail.
+        (Set chained (GPUMatMul mm mm 1 2 1))
+        (If (!= (Int (VGet chained 0)) 14900) (Ret 11))
+        ; Mixed vectors still convert the requested numeric strings.
+        (Set mixed (GPUMatMul (V "2.5" 99) (V 4 99) 1 1 1))
+        (If (!= (Int (VGet mixed 0)) 10) (Ret 12))
+        ; Cross the 64-column tile boundary and exercise the scalar tail.
+        (Set wide (V))
+        (For col 0 67 (Push wide (+ col 1)))
+        (For col 0 67 (Push wide col))
+        (For col 0 67 (Push wide -2))
+        (Set wide_out (GPUMatMul (V 0.5 -2.0 1.5) wide 1 3 67))
+        (Set packed_wide_out (GPUMatMul (V 1 -2 3) wide 1 3 67))
+        (For col 0 67
+            (If (!= (Int (* 2.0 (Flt (VGet wide_out col)))) (- -5 (* 3 col))) (Ret 13))
+            (If (!= (Int (VGet packed_wide_out col)) (- -5 col)) (Ret 14)))
+        (VSet mm 1 16777217)
+        (If (!= (Int (VGet mm 1)) 16777217) (Ret 9))
+        (Push added "materialized")
+        (If (Not (Has (JEnc added) "\"materialized\"")) (Ret 10))
 
         (If (== avail 1)
             (Do
@@ -1364,10 +1466,31 @@ fn test_v03_regex_csv_and_serve_tls_e2e() {
     let _ = std::fs::remove_file(tls_exe);
 }
 
+#[test]
+fn test_tls_minimum_version_fails_closed_when_provider_lacks_ctx_ctrl() {
+    let runtime = include_str!("../src/rt/rt_ws.c");
+    assert!(
+        runtime.contains("g_llir_ssl.ctx_ctrl && g_llir_ssl.ssl_new"),
+        "TLS client initialization must require SSL_CTX_ctrl"
+    );
+    assert!(
+        runtime.contains("if (min_tls_ok)"),
+        "TLS client context must not become usable when the TLS 1.2 minimum fails"
+    );
+    assert!(
+        runtime.contains("!g_llir_ssl.ctx_ctrl || !g_llir_ssl.ctx_use_chain"),
+        "TLS server setup must fail when SSL_CTX_ctrl is unavailable"
+    );
+    assert!(
+        !runtime.contains("if (g_llir_ssl.ctx_ctrl &&"),
+        "TLS minimum enforcement must not be conditional on symbol availability"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn test_v10_guarded_curl_source_policy_is_fail_closed() {
-    let rt = include_str!("../src/rt/rt_net_sql.c");
+    let rt = include_str!("../src/rt/rt_http_client.c");
     assert!(rt.contains("GetSystemDirectoryA(system_dir, MAX_PATH)"));
     assert!(rt.contains("tool = trusted_curl;"));
     assert!(rt.contains("attrs & FILE_ATTRIBUTE_REPARSE_POINT"));
@@ -1416,7 +1539,7 @@ static void llir_test_v10_csprng_fail_closed(void) {
     let main_pos = c_code.find(marker).expect("generated native C main") + marker.len();
     c_code.insert_str(main_pos, "    llir_test_v10_csprng_fail_closed();\n");
 
-    let rt = include_str!("../src/rt/rt_net_sql.c");
+    let rt = include_str!("../src/rt/rt_ws.c");
     let ws_connect = rt
         .split("LLIR_FN int llir_ws_connect(const char* url) {")
         .nth(1)
@@ -1476,4 +1599,31 @@ static void llir_test_v10_csprng_fail_closed(void) {
         "RNG failure was not closed safely: {}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn vlen_words_streaming_matches_materialized_words() {
+    let src = r#"
+(Set s1 "")
+(Set s2 "   \t\r\n  ")
+(Set s3 "  alpha  beta\tgamma\r\ndelta ")
+(Set w1 (Words s1))
+(Set w2 (Words s2))
+(Set w3 (Words s3))
+(P (Cat
+    (Str (VLen (Words s1))) ":" (Str (VLen w1)) ","
+    (Str (VLen (Words s2))) ":" (Str (VLen w2)) ","
+    (Str (VLen (Words s3))) ":" (Str (VLen w3))))
+"#;
+    let prog = parse(src).expect("parse vlen_words test");
+    let exe = std::env::temp_dir().join(format!(
+        "llir_vlen_words_{}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    Compiler::compile_to_binary(&prog, &exe).expect("compile vlen_words test");
+    let out = Command::new(&exe).output().expect("run vlen_words test");
+    let _ = std::fs::remove_file(&exe);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0:0,0:0,4:4");
 }

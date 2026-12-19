@@ -12,6 +12,7 @@ pub struct Capabilities {
     pub sh: bool,
     pub fs: bool,
     pub ffi: bool,
+    pub env: bool,
     pub fs_root: Option<String>,
 }
 
@@ -30,6 +31,7 @@ impl Capabilities {
             sh: true,
             fs: true,
             ffi: true,
+            env: true,
             fs_root: None,
         }
     }
@@ -42,6 +44,7 @@ impl Capabilities {
             sh: false,
             fs: false,
             ffi: false,
+            env: false,
             fs_root: None,
         }
     }
@@ -67,11 +70,12 @@ impl Capabilities {
                 "sh" => caps.sh = true,
                 "fs" => caps.fs = true,
                 "ffi" => caps.ffi = true,
+                "env" => caps.env = true,
                 "all" => caps = Self::all(),
                 "none" => {}
                 _ => {
                     return Err(format!(
-                    "Unknown capability '{}' (expected net, sqlite, gpu, sh, fs, ffi, all, none)",
+                    "Unknown capability '{}' (expected net, sqlite, gpu, sh, fs, ffi, env, all, none)",
                     part.trim()
                 ))
                 }

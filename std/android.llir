@@ -1,0 +1,228 @@
+; LLIR Standard Library: Core Android Lifecycle & Host Bridge Helpers (std/android.llir)
+; Pure scalar/string helpers compatible with --target=android --library (ABI v1).
+
+; --- Typed Lifecycle Event Constants ---
+
+(Fn android_ev_create () -> Int (Ret 1))
+(Fn android_ev_start () -> Int (Ret 2))
+(Fn android_ev_resume () -> Int (Ret 3))
+(Fn android_ev_pause () -> Int (Ret 4))
+(Fn android_ev_stop () -> Int (Ret 5))
+(Fn android_ev_destroy () -> Int (Ret 6))
+(Fn android_ev_recreate () -> Int (Ret 7))
+(Fn android_ev_permission () -> Int (Ret 8))
+
+; --- Typed App Lifecycle State Constants ---
+
+(Fn android_state_uninitialized () -> Int (Ret 0))
+(Fn android_state_created () -> Int (Ret 1))
+(Fn android_state_started () -> Int (Ret 2))
+(Fn android_state_resumed () -> Int (Ret 3))
+(Fn android_state_paused () -> Int (Ret 4))
+(Fn android_state_stopped () -> Int (Ret 5))
+(Fn android_state_destroyed () -> Int (Ret 6))
+
+; --- Typed Permission Result Constants ---
+
+(Fn android_perm_granted () -> Int (Ret 1))
+(Fn android_perm_denied () -> Int (Ret 0))
+(Fn android_perm_permanently_denied () -> Int (Ret -1))
+
+; --- Validation & State Machine ---
+
+(Fn android_is_valid_event ((ev_kind Int)) -> Int
+    (If (And (>= ev_kind 1) (<= ev_kind 8)) (Ret 1))
+    (Ret 0))
+
+(Fn android_is_valid_perm_result ((perm_res Int)) -> Int
+    (If (And (>= perm_res -1) (<= perm_res 1)) (Ret 1))
+    (Ret 0))
+
+(Fn android_lifecycle_next_state ((cur_state Int) (ev_kind Int)) -> Int
+    (If (== (Call android_is_valid_event ev_kind) 0) (Ret -1))
+    (If (== ev_kind 1) (Ret 1))
+    (If (== ev_kind 2) (Ret 2))
+    (If (== ev_kind 3) (Ret 3))
+    (If (== ev_kind 4) (Ret 4))
+    (If (== ev_kind 5) (Ret 5))
+    (If (== ev_kind 6) (Ret 6))
+    (If (== ev_kind 7) (Ret 1))
+    (Ret cur_state))
+
+; --- Bounded Event Record Encoding (ev_kind|seq|arg0|label, label <= 127 bytes) ---
+
+(Fn android_encode_event ((ev_kind Int) (seq Int) (arg0 Int) (label Str)) -> Str
+    (If (== (Call android_is_valid_event ev_kind) 0) (Ret ""))
+    (Set safe_label label)
+    (If (> (Len safe_label) 127)
+        (Set safe_label (Sub safe_label 0 127)))
+    (Set safe_label (Rep safe_label "|" "_"))
+    (Ret (Cat (Str ev_kind) "|" (Str seq) "|" (Str arg0) "|" safe_label)))
+
+(Fn android_event_kind ((encoded Str)) -> Int
+    (Set p1 (Idx encoded "|"))
+    (If (<= p1 0) (Ret -1))
+    (Ret (Int (Sub encoded 0 p1))))
+
+(Fn android_event_seq ((encoded Str)) -> Int
+    (Set p1 (Idx encoded "|"))
+    (If (< p1 0) (Ret -1))
+    (Set rest1 (Sub encoded (+ p1 1) (- (- (Len encoded) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (<= p2 0) (Ret -1))
+    (Ret (Int (Sub rest1 0 p2))))
+
+(Fn android_event_arg0 ((encoded Str)) -> Int
+    (Set p1 (Idx encoded "|"))
+    (If (< p1 0) (Ret 0))
+    (Set rest1 (Sub encoded (+ p1 1) (- (- (Len encoded) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (< p2 0) (Ret 0))
+    (Set rest2 (Sub rest1 (+ p2 1) (- (- (Len rest1) p2) 1)))
+    (Set p3 (Idx rest2 "|"))
+    (If (<= p3 0) (Ret 0))
+    (Ret (Int (Sub rest2 0 p3))))
+
+(Fn android_event_label ((encoded Str)) -> Str
+    (Set p1 (Idx encoded "|"))
+    (If (< p1 0) (Ret ""))
+    (Set rest1 (Sub encoded (+ p1 1) (- (- (Len encoded) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (< p2 0) (Ret ""))
+    (Set rest2 (Sub rest1 (+ p2 1) (- (- (Len rest1) p2) 1)))
+    (Set p3 (Idx rest2 "|"))
+    (If (< p3 0) (Ret ""))
+    (Ret (Sub rest2 (+ p3 1) (- (- (Len rest2) p3) 1))))
+
+; --- A7: Local Networking & Discovery Helpers ---
+
+(Fn android_net_max_datagram () -> Int (Ret 1400))
+(Fn android_net_err_permission_denied () -> Int (Ret -10))
+(Fn android_net_err_invalid_arg () -> Int (Ret -11))
+(Fn android_net_err_timeout () -> Int (Ret -12))
+(Fn android_net_err_interface_lost () -> Int (Ret -13))
+(Fn android_net_err_cancelled () -> Int (Ret -14))
+(Fn android_net_err_replay () -> Int (Ret -15))
+
+(Fn android_net_is_valid_token ((tok Str)) -> Int
+    (Set n (Len tok))
+    (If (Or (< n 1) (> n 64)) (Ret 0))
+    (If (Or (>= (Idx tok "|") 0) (Or (>= (Idx tok "\n") 0) (>= (Idx tok "\r") 0)))
+        (Ret 0))
+    (Ret 1))
+
+(Fn android_net_is_valid_peer_id ((peer_id Str)) -> Int
+    (Ret (Call android_net_is_valid_token peer_id)))
+
+(Fn android_net_is_valid_room ((room Str)) -> Int
+    (Ret (Call android_net_is_valid_token room)))
+
+(Fn android_net_encode_frame ((room Str) (peer_id Str) (seq Int) (payload Str)) -> Str
+    (If (== (Call android_net_is_valid_room room) 0) (Ret ""))
+    (If (== (Call android_net_is_valid_peer_id peer_id) 0) (Ret ""))
+    (If (< seq 0) (Ret ""))
+    (Set framed (Cat room "|" peer_id "|" (Str seq) "|" payload))
+    (If (> (Len framed) (Call android_net_max_datagram)) (Ret ""))
+    (Ret framed))
+
+(Fn android_net_frame_room ((framed Str)) -> Str
+    (Set p1 (Idx framed "|"))
+    (If (<= p1 0) (Ret ""))
+    (Ret (Sub framed 0 p1)))
+
+(Fn android_net_frame_peer ((framed Str)) -> Str
+    (Set p1 (Idx framed "|"))
+    (If (<= p1 0) (Ret ""))
+    (Set rest1 (Sub framed (+ p1 1) (- (- (Len framed) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (<= p2 0) (Ret ""))
+    (Ret (Sub rest1 0 p2)))
+
+(Fn android_net_frame_seq ((framed Str)) -> Int
+    (Set p1 (Idx framed "|"))
+    (If (<= p1 0) (Ret -1))
+    (Set rest1 (Sub framed (+ p1 1) (- (- (Len framed) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (<= p2 0) (Ret -1))
+    (Set rest2 (Sub rest1 (+ p2 1) (- (- (Len rest1) p2) 1)))
+    (Set p3 (Idx rest2 "|"))
+    (If (<= p3 0) (Ret -1))
+    (Ret (Int (Sub rest2 0 p3))))
+
+(Fn android_net_frame_payload ((framed Str)) -> Str
+    (Set p1 (Idx framed "|"))
+    (If (<= p1 0) (Ret ""))
+    (Set rest1 (Sub framed (+ p1 1) (- (- (Len framed) p1) 1)))
+    (Set p2 (Idx rest1 "|"))
+    (If (<= p2 0) (Ret ""))
+    (Set rest2 (Sub rest1 (+ p2 1) (- (- (Len rest1) p2) 1)))
+    (Set p3 (Idx rest2 "|"))
+    (If (< p3 0) (Ret ""))
+    (Ret (Sub rest2 (+ p3 1) (- (- (Len rest2) p3) 1))))
+
+(Fn android_net_should_accept_frame ((expected_room Str) (last_seq Int) (framed Str)) -> Int
+    (If (> (Len framed) (Call android_net_max_datagram)) (Ret 0))
+    (Set room (Call android_net_frame_room framed))
+    (If (== (Len room) 0) (Ret 0))
+    (If (Not (EqS room expected_room)) (Ret 0))
+    (Set peer (Call android_net_frame_peer framed))
+    (If (== (Len peer) 0) (Ret 0))
+    (Set seq (Call android_net_frame_seq framed))
+    (If (<= seq last_seq) (Ret 0))
+    (Ret 1))
+
+; --- A8: Bounded Android Audio Helpers ---
+
+(Fn android_audio_fmt_i16 () -> Int (Ret 1))
+(Fn android_audio_sample_bytes () -> Int (Ret 2))
+(Fn android_audio_frame_duration_ms () -> Int (Ret 20))
+(Fn android_audio_queue_capacity () -> Int (Ret 16))
+(Fn android_audio_max_frame_bytes () -> Int (Ret 3840))
+(Fn android_audio_err_perm () -> Int (Ret -20))
+(Fn android_audio_err_background () -> Int (Ret -21))
+(Fn android_audio_err_state () -> Int (Ret -22))
+(Fn android_audio_err_invalid () -> Int (Ret -23))
+(Fn android_audio_err_overflow () -> Int (Ret -24))
+(Fn android_audio_err_underrun () -> Int (Ret -25))
+
+(Fn android_audio_is_valid_config ((rate Int) (channels Int) (frame_ms Int)) -> Int
+    (If (And (Not (== rate 16000)) (Not (== rate 48000))) (Ret 0))
+    (If (And (Not (== channels 1)) (Not (== channels 2))) (Ret 0))
+    (If (Not (== frame_ms 20)) (Ret 0))
+    (Ret 1))
+
+(Fn android_audio_frame_bytes ((rate Int) (channels Int) (frame_ms Int)) -> Int
+    (If (== (Call android_audio_is_valid_config rate channels frame_ms) 0) (Ret -23))
+    (Ret (* (* (/ (* rate frame_ms) 1000) channels) 2)))
+
+; --- A11: Declarative UI Bridge Helpers ---
+
+(Fn android_ui_text () -> Int (Ret 1))
+(Fn android_ui_button () -> Int (Ret 2))
+(Fn android_ui_input () -> Int (Ret 3))
+(Fn android_ui_list_item () -> Int (Ret 4))
+(Fn android_ui_error () -> Int (Ret 5))
+(Fn android_ui_loading () -> Int (Ret 6))
+
+(Fn android_ui_encode_node ((node_id Int) (kind Int) (label Str) (enabled Int)) -> Str
+    (If (Or (< node_id 0) (Or (< kind 1) (> kind 6))) (Ret ""))
+    (Set safe label)
+    (If (> (Len safe) 127)
+        (Set safe (Sub safe 0 127)))
+    (Set safe (Rep safe "|" "_"))
+    (Ret (Cat (Str node_id) "|" (Str kind) "|" (Str (If (!= enabled 0) 1 0)) "|" safe)))
+
+; --- A12: Platform Services (SAF URI, Keystore, Notifications, Work) ---
+
+(Fn android_saf_is_valid_uri ((uri Str)) -> Int
+    (Set n (Len uri))
+    (If (Or (< n 11) (> n 512)) (Ret 0))
+    (If (== (Starts uri "content://") 0) (Ret 0))
+    (If (>= (Idx uri "..") 0) (Ret 0))
+    (Ret 1))
+
+(Fn android_keystore_is_valid_key ((key Str)) -> Int
+    (Set n (Len key))
+    (If (Or (< n 1) (> n 128)) (Ret 0))
+    (If (Or (>= (Idx key "/") 0) (>= (Idx key "..") 0)) (Ret 0))
+    (Ret 1))

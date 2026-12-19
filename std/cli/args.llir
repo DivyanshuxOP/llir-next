@@ -1,0 +1,18 @@
+; LLIR Standard Library: Typed CLI Option Helpers (std/cli/args.llir)
+
+(Fn cli_has_flag_typed ((flag Str)) -> Int
+    (Set n (ArgCount))
+    (For i 1 n
+        (If (EqS (ArgGet i) flag) (Ret 1)))
+    (Ret 0))
+
+(Fn cli_opt_or ((flag Str) (fallback Str)) -> Str
+    (Set n (ArgCount))
+    (Set prefix (Cat flag "="))
+    (For i 1 n
+        (Set a (ArgGet i))
+        (If (== (Starts a prefix) 1)
+            (Ret (Sub a (Len prefix) (- (Len a) (Len prefix)))))
+        (If (And (== (EqS a flag) 1) (< (+ i 1) n))
+            (Ret (ArgGet (+ i 1)))))
+    (Ret fallback))

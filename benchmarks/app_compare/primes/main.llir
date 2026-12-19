@@ -1,0 +1,9 @@
+(Set count 0)
+(For n 2 20000
+    (Set prime 1)
+    (Set d 2)
+    (While (<= (* d d) n)
+        (If (== (% n d) 0) (Do (Set prime 0) (Break)))
+        (Set d (+ d 1)))
+    (Set count (+ count prime)))
+(P (Cat "primes=" (Str count)))
