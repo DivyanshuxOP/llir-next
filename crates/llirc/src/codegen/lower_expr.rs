@@ -2168,7 +2168,22 @@ impl Compiler {
                                     ename, vname, expected_ty, lowered.ty
                                 )));
                             }
-                            args_code.push(lowered.code);
+                            let code = if matches!(expected_ty, ValType::Dyn) {
+                                match lowered.ty {
+                                    ValType::Dyn | ValType::Result => lowered.code,
+                                    ValType::Int => format!("llir_val_int({})", lowered.code),
+                                    ValType::Flt => format!("llir_val_flt({})", lowered.code),
+                                    ValType::Str => format!("llir_val_str({})", lowered.code),
+                                    ValType::DynVec => format!("llir_val_vec({})", lowered.code),
+                                    ValType::DynMap | ValType::Struct(_) => {
+                                        format!("llir_val_map({})", lowered.code)
+                                    }
+                                    _ => lowered.code,
+                                }
+                            } else {
+                                lowered.code
+                            };
+                            args_code.push(code);
                         }
                         Ok(LoweredExpr {
                             code: format!("llir_enum_{}_{}({})", ename, vname, args_code.join(", ")),

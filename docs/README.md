@@ -4,6 +4,7 @@ Use this page to find the document that answers the question. Reports are tied t
 
 ## Start here
 
+- [Ecosystem roadmap](LLIR_ECOSYSTEM_ROADMAP.md) and [160-task tracker](LLIR_ECOSYSTEM_BACKLOG.csv) cover the compiler, frameworks, platform integrations, tooling and operations.
 - [Production roadmap and execution backlog](LLIR_PRODUCTION_GAMEPLAN.md) maps release decisions, efficiency experiments, dependencies, and expansion milestones to acceptance tests.
 
 - [Repository overview](../ABOUT.md): language, compiler/runtime architecture, source map, security model, references, and current benchmark summary.

@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
   "work_package": "A1",
-  "generated_at_utc": "2026-12-19T13:33:12Z",
-  "git_head": "b2266a8d925a0ed00f81189557edfb4e33a6199c",
+  "generated_at_utc": "2026-12-19T14:01:05Z",
+  "git_head": "9fbf723c3185aa6256154c2fea574e8d070a9196",
   "git_dirty": true,
   "counts": {
-    "tracked_total": 232,
-    "modified_tracked": 72,
-    "untracked_non_ignored": 224,
-    "allowlisted_files": 455,
+    "tracked_total": 455,
+    "modified_tracked": 4,
+    "untracked_non_ignored": 4,
+    "allowlisted_files": 458,
     "excluded_files": 1,
     "flagged_sensitive": 0,
     "missing_files": 0
   },
   "cargo_lock_sha256": "325f2b7976baccc4df753ac21d2fbdfa6b0ada617a23c445cdee28a594d8615c",
-  "candidate_source_digest_sha256": "392d438b28b0b6d5effa188ebaca54f2549c24613f7941b0519590d87507dea9",
+  "candidate_source_digest_sha256": "9acb627d9d83bdfb27e7804350ac37a578b9e5e04f81907c13aa7d6ec6fa88b6",
   "excluded": [
     {
       "path": "test/main.llh",
@@ -27,25 +27,25 @@
   "files": [
     {
       "path": ".agents/skills/llir/SKILL.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 15312,
       "sha256": "ae1df85deb8c35e911dd2c847462e87270a662a58c24f0685dd4258942761905"
     },
     {
       "path": ".gitattributes",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 217,
       "sha256": "29cd372fdab3c24cb1df4b241186f1894ec20ffcf1563a5316a852b69e78263f"
     },
     {
       "path": ".github/workflows/ci.yml",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 10077,
       "sha256": "ab5d01bf8ce42fed210ba53002c13027bac2d0b329ad21e442684395d81a97ae"
     },
     {
       "path": ".gitignore",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 274,
       "sha256": "009ab045fcea86c1be346de06535e3e1e03425b621d4ffa214d47538ebd1c1bf"
     },
@@ -99,331 +99,331 @@
     },
     {
       "path": "benchmarks/android_compare/app1_compute/.gitignore",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 39,
       "sha256": "767884f725ec032324f44b415737248da35f3e08c1175646a4d45dfc5847ce4d"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2994,
       "sha256": "c3ebaa19bfd76045d4037c71bb6482791218437b0f296b9fac3292b5186ad949"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/proguard-rules.pro",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 131,
       "sha256": "95d0889767d18db1c5aa8f2960195cb8c13e72c0e4cf69787a34397b7c87ade2"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/AndroidManifest.xml",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 564,
       "sha256": "d4ddac68428b8b93ffd5a30012899c97a440830e24326bc819bcbb4ab767a43b"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/CMakeLists.txt",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 586,
       "sha256": "7554335f16f3010316017e507eb18a9f571c75a731bd6793c86915c016ffc7b1"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/llir_android_audio.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2192,
       "sha256": "888679d949cc58d1fe2fafc5faf51ac6f21e2bc3df8d7ee7c02bb331909ebc35"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/llir_android_host.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1619,
       "sha256": "a8dda72f7be9f64c373d8bc7379b5adb43dfae354c1b601c8086b81209438ece"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/llir_android_net.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2200,
       "sha256": "15f6cc189879e8dc2db93ff9abf55aee2bfb121f4ab66ae04737fe83e6fe9d54"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/llir_android_services.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1583,
       "sha256": "67d48b4af2cbb3f2eabffc50858a7cda0dc274b3d2ee6c46873358c1326e9538"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/cpp/llir_android_ui.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 992,
       "sha256": "d65b6e9a645a3f8c06436910f2e503f7d5abd74ef56f1c90d7efd1a2a565e571"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/java/dev/llir/bench1/MainActivity.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1961,
       "sha256": "3734d3d520e1dfcdfbab5ff4e2aa2176fe79c2b328abdb203ab585c9bbf9242c"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/java/dev/llir/template/MainActivity.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 539,
       "sha256": "389dc488f1375d8e2d45822d1843181c865e7fae761e7167fb525509fd26cdc0"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/app/src/main/llir/module.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 373,
       "sha256": "191885c76d2a881d273b9f488c066a3a4c93fae2a7eab7dee49bf66c2c8f8dad"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 75,
       "sha256": "5b31dd9eeb0d7fda655702cac8b34b8524175148be7f283149ca991a4cd91a8d"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/gradle.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 110,
       "sha256": "27c04c06674b6de2fd2ec2ab85885ef9472a8696da5b0434a5a0c368d3c9bbcb"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/gradle/wrapper/gradle-wrapper.jar",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 43583,
       "sha256": "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/gradle/wrapper/gradle-wrapper.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 254,
       "sha256": "70ebf9455d5502d185b7fc609d0212ef350bc4f3d743478f31fabf839f201d52"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/gradlew",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8763,
       "sha256": "c07475b363508dbe7cf7d1ded1b31f6d44bb97d98d069a455ab862b1fb9b25f0"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/gradlew.bat",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2966,
       "sha256": "57931b17dd228e5c24dac90e815d0bf82477e831a4618dfab4136f5446b42a9f"
     },
     {
       "path": "benchmarks/android_compare/app1_compute/settings.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 341,
       "sha256": "08a7a02db616f002da52cc5e70bb4794cc9a2ec5d3e293b820dfa428e066a5ac"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/.gitignore",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 39,
       "sha256": "767884f725ec032324f44b415737248da35f3e08c1175646a4d45dfc5847ce4d"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2994,
       "sha256": "ff22d076da469e30315046117638fd97ef3ad168f8783f6015ac1d99af338c50"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/proguard-rules.pro",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 131,
       "sha256": "95d0889767d18db1c5aa8f2960195cb8c13e72c0e4cf69787a34397b7c87ade2"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/AndroidManifest.xml",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 631,
       "sha256": "43e19a8c7be3e03e273b171addf75c047b447f678b602f7016c313ca71af22f4"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/CMakeLists.txt",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 960,
       "sha256": "a1e61e926501ef6c3022006067758d544c21f864245e4d548c70c7c56b67ebcf"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/llir_android_audio.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2192,
       "sha256": "888679d949cc58d1fe2fafc5faf51ac6f21e2bc3df8d7ee7c02bb331909ebc35"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/llir_android_host.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1619,
       "sha256": "a8dda72f7be9f64c373d8bc7379b5adb43dfae354c1b601c8086b81209438ece"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/llir_android_net.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2200,
       "sha256": "15f6cc189879e8dc2db93ff9abf55aee2bfb121f4ab66ae04737fe83e6fe9d54"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/llir_android_services.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1583,
       "sha256": "67d48b4af2cbb3f2eabffc50858a7cda0dc274b3d2ee6c46873358c1326e9538"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/cpp/llir_android_ui.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1084,
       "sha256": "1ad5296ee3dac03c858ca8fe8f9f000ca2495c64a5cd7e358be9e5317d6bdb9f"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/java/dev/llir/bench2/MainActivity.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 14568,
       "sha256": "776329a04a2ede6fcfdfbea28e8803f54c9eb3d6798097e40763bac3e5529c83"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/java/dev/llir/template/MainActivity.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 539,
       "sha256": "389dc488f1375d8e2d45822d1843181c865e7fae761e7167fb525509fd26cdc0"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/app/src/main/llir/module.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 590,
       "sha256": "ed0f5d9734c86fe557453044ec8e5da038a6b4d5d01edee2763e9ecd1998cf3a"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 75,
       "sha256": "5b31dd9eeb0d7fda655702cac8b34b8524175148be7f283149ca991a4cd91a8d"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/gradle.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 110,
       "sha256": "27c04c06674b6de2fd2ec2ab85885ef9472a8696da5b0434a5a0c368d3c9bbcb"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/gradle/wrapper/gradle-wrapper.jar",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 43583,
       "sha256": "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/gradle/wrapper/gradle-wrapper.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 254,
       "sha256": "70ebf9455d5502d185b7fc609d0212ef350bc4f3d743478f31fabf839f201d52"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/gradlew",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8763,
       "sha256": "c07475b363508dbe7cf7d1ded1b31f6d44bb97d98d069a455ab862b1fb9b25f0"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/gradlew.bat",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2966,
       "sha256": "57931b17dd228e5c24dac90e815d0bf82477e831a4618dfab4136f5446b42a9f"
     },
     {
       "path": "benchmarks/android_compare/app2_framework/settings.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 341,
       "sha256": "08a7a02db616f002da52cc5e70bb4794cc9a2ec5d3e293b820dfa428e066a5ac"
     },
     {
       "path": "benchmarks/app_compare/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1681,
       "sha256": "ad83eb02f7e4f21b6a5d3b3ec3004061d01f421de4e19a4a17aefe5c557d2e46"
     },
     {
       "path": "benchmarks/app_compare/collatz/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 226,
       "sha256": "cae96bdf7abacf1159bc7c701775d2fd73185f52207f5a41659eec1c89a5e8ce"
     },
     {
       "path": "benchmarks/app_compare/collatz/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 229,
       "sha256": "10b602473e8a08aeaf533023ada6a49ab2277ebd3815f4df8dded018976230a5"
     },
     {
       "path": "benchmarks/app_compare/empty_control/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 9,
       "sha256": "1b382781fe07f0546310e4823ccc842fb59c2f67b8fd02a909a7bfb527d1a9c8"
     },
     {
       "path": "benchmarks/app_compare/empty_control/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 34,
       "sha256": "ca51bf47e0f24def094575ca160f4fcb251b756c942cdb8b7313dc739b3bd418"
     },
     {
       "path": "benchmarks/app_compare/primes/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 241,
       "sha256": "7e77989e2635926727c4fc719f34a74ef066a38a07c0143ca86df69d293f3df6"
     },
     {
       "path": "benchmarks/app_compare/primes/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 359,
       "sha256": "d0c6db2457f2d5e62e734f2c2f7df75d097c768a025a8ac91449c89391747e36"
     },
     {
       "path": "benchmarks/app_compare/reverse_words/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 203,
       "sha256": "c01c8bafe3f95f8e7e2d2df8550eb1d1e0014a7802892bf0ab07caa91a0db3a5"
     },
     {
       "path": "benchmarks/app_compare/reverse_words/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 314,
       "sha256": "629daf861158b574c0af059e7f3c38a3f10ee37f549ddc4ef09867ff7bc9c49b"
     },
     {
       "path": "benchmarks/app_compare/sales_total/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 240,
       "sha256": "a6da55d0fa0e3e232b0aaf5e706314b3724fde3537f666b07113a98d5297f9b9"
     },
     {
       "path": "benchmarks/app_compare/sales_total/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 366,
       "sha256": "af44a79adc497fc8ba07820b192e2025e4854feb82150728a8efab4e8560b5e8"
     },
     {
       "path": "benchmarks/app_compare/unit_convert/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 111,
       "sha256": "cc5a960510597e771226e40774631ab2b9884999b678a3ed60a072cc62a5bbeb"
     },
     {
       "path": "benchmarks/app_compare/unit_convert/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 171,
       "sha256": "9043ba8645251da9ad9dcf95cb9454019f060a3d2c900085fd1f1e64503cbc53"
     },
     {
       "path": "benchmarks/app_compare/word_count/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 105,
       "sha256": "e5b1396a43ede6153a194d9ae3edbb3e068ef8544b4cd601ee0584334e1fa121"
     },
     {
       "path": "benchmarks/app_compare/word_count/main.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 207,
       "sha256": "d9745e34682dfab445c52c0f27ce13a16834b01b17ce0bf02ba5517764e02a3e"
     },
@@ -555,7 +555,7 @@
     },
     {
       "path": "benchmarks/m6/json_encode.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 560,
       "sha256": "14ef6bcb09d124919d9cf83244d97fae76ca85964f1034879c07944e1ccbfc04"
     },
@@ -579,7 +579,7 @@
     },
     {
       "path": "benchmarks/m6/matrix_mul_simd.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1559,
       "sha256": "973d15eb12573e76d1003c7e6c98bc623f5b362ce8cd23d17fddc2bad72d7e8f"
     },
@@ -591,49 +591,49 @@
     },
     {
       "path": "crates/llir-syntax/benches/parser-memory.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 5290,
       "sha256": "bcc2873337c20aad52bd9dd219f82cbf95d1a4d11586ff38c026675714e8ca96"
     },
     {
       "path": "crates/llir-syntax/benches/parser-throughput.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 1809,
       "sha256": "fd678707f26c752f80594777876aa55bdd6327c47cb2a63b176fdd22edef0805"
     },
     {
       "path": "crates/llir-syntax/src/ast.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 3925,
       "sha256": "affe6d01ee7854b393af74397c9d5465ede381af842a2f1d99e2162d2f30af44"
     },
     {
       "path": "crates/llir-syntax/src/convert.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 56109,
       "sha256": "00fdf466ff87e047b6ab61bd026000c17126388c4d1d0ca79ce132418306e1db"
     },
     {
       "path": "crates/llir-syntax/src/formatter.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 9680,
       "sha256": "ead5b0f7e38dd60a006b86643864c956d3dc00915f843ecb452cc5d92842d21d"
     },
     {
       "path": "crates/llir-syntax/src/lexer.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 12893,
       "sha256": "f34b7b9515bd957b4d10b6cafa66a7bed63455421312e0982771ef6e5a9a8c75"
     },
     {
       "path": "crates/llir-syntax/src/lib.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 80,
       "sha256": "726189d0b919d8dacab2bf74791183d7e5fabbd67e12b9400934b34ae96ce586"
     },
     {
       "path": "crates/llir-syntax/src/parser.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 33699,
       "sha256": "39a4ecf944c537eb6013d416d8587a5e86df4cee6c949a92a3f490e4e62fc813"
     },
@@ -645,13 +645,13 @@
     },
     {
       "path": "crates/llir-syntax/tests/convert_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5569,
       "sha256": "dc8b8cc732af075b4f7bc71a533aeb5efe3f581e4421518052cf89212a476ab6"
     },
     {
       "path": "crates/llir-syntax/tests/parser_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 11974,
       "sha256": "906fbc1f340a10a3fca050d36dbd33f9a08d40b5a333e104d3acf909ff50fe71"
     },
@@ -663,25 +663,25 @@
     },
     {
       "path": "crates/llirc/src/cli_tools.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 18388,
       "sha256": "aadcb554d36e0745c50bf9c0214120c0a8b902bd8626f7f988d62319de7b60f1"
     },
     {
       "path": "crates/llirc/src/codegen.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 76581,
       "sha256": "7091b65be46e7e2560fff29eacbbb619e539b978a352c4ef20f94cad3f01c2e4"
     },
     {
       "path": "crates/llirc/src/codegen/analysis.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 15780,
       "sha256": "f5aec66a47abf80622f20f231fba5d31665876a8cf4f71732f3daebde5ce80bb"
     },
     {
       "path": "crates/llirc/src/codegen/android_abi.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 30572,
       "sha256": "911e663fed8c4c0275c3a1d9f4d60b9089bfbe1f4b905d83c4dcc99254164cbf"
     },
@@ -693,13 +693,13 @@
     },
     {
       "path": "crates/llirc/src/codegen/caps.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 5346,
       "sha256": "02bd6370a92d1dd8c853f777c983f703a368afc8c9ecb9d6e79845d2255785df"
     },
     {
       "path": "crates/llirc/src/codegen/lower_expr.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 136114,
       "sha256": "e4915381d57267b00f32942cd66110f6854d6d7933b8a8772978b5bbaf03869f"
     },
@@ -711,7 +711,7 @@
     },
     {
       "path": "crates/llirc/src/codegen/lower_stmt.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 136433,
       "sha256": "980739d119fbe5153a68cc7d7eccc75b2a2586c513269721b17a579ffbc95402"
     },
@@ -723,7 +723,7 @@
     },
     {
       "path": "crates/llirc/src/codegen/route_trie.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 16362,
       "sha256": "eaaa24bfa2df508e18f8eb65a10730064c306751a85df7406c0cffeeea5dede7"
     },
@@ -736,12 +736,12 @@
     {
       "path": "crates/llirc/src/codegen/runtime_sources.rs",
       "state": "modified",
-      "size_bytes": 3634,
-      "sha256": "9aeeefdb2bc8028221e9240d3acdad0945193b8b0e13d8f5b6d167e02e0054cd"
+      "size_bytes": 3670,
+      "sha256": "c4198fcc9cbaf0c4165666ae420e68c0867c630baad78c401993204a02162c4e"
     },
     {
       "path": "crates/llirc/src/codegen/signatures.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 34804,
       "sha256": "7e33c957dfeeb0bc93d4feaa3d616c6b320ac71937ff7d6eaa5f6ec481db2a3f"
     },
@@ -753,13 +753,13 @@
     },
     {
       "path": "crates/llirc/src/codegen/typecheck.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 31605,
       "sha256": "b7e36c6a025c8325f779f4e8538848253843e770540b4978ce731d9852794065"
     },
     {
       "path": "crates/llirc/src/codegen/worker_collect.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12645,
       "sha256": "8f8a2c58500baef1e73858435f469702899ac584ffb0cd9d6bb233469fc9db20"
     },
@@ -777,19 +777,19 @@
     },
     {
       "path": "crates/llirc/src/lsp.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 44095,
       "sha256": "11e4071a8afb3d31f6d3c1b31bc4cb6a27c71ae6a370b32415160b2821052ec7"
     },
     {
       "path": "crates/llirc/src/main.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 51187,
       "sha256": "ea5adb93606b6dc422f57f98d0023561040284a3cf339926132e782d77945812"
     },
     {
       "path": "crates/llirc/src/manifest.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 19481,
       "sha256": "8a497494ebfe9795a9305e210f034573bd50a32345258cf148e88fae32f7ee79"
     },
@@ -801,73 +801,73 @@
     },
     {
       "path": "crates/llirc/src/rt/rt_core.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 133304,
       "sha256": "518c5053456e32264e63c12d4260d5d3462a3271e05742af25ae5957771bb4cb"
     },
     {
       "path": "crates/llirc/src/rt/rt_ffi.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 8327,
       "sha256": "f8791c875addc79cd12bff93abb99753ec84c6df6c4dcced9bbdf1dddaeb54b3"
     },
     {
       "path": "crates/llirc/src/rt/rt_fs.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 41657,
       "sha256": "9f6882426b5c5732030af3db49076900d8f8f8ef9e41ae59e0646d01da3aa674"
     },
     {
       "path": "crates/llirc/src/rt/rt_gpu.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 30369,
       "sha256": "7d3e3f602a7be5226553cb6fc2474b40e18d688bcd4aadc3573d2a826950ea89"
     },
     {
       "path": "crates/llirc/src/rt/rt_http_client.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 26202,
       "sha256": "5ead7e354c2bec8cb4084a5d22e4c21c5d9898f4be17a920d16672047c291b24"
     },
     {
       "path": "crates/llirc/src/rt/rt_json.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 25492,
       "sha256": "89c51fa42d5301e2d3ae2a559b3666ffe49def43c128c15b9bd124149ad8f02a"
     },
     {
       "path": "crates/llirc/src/rt/rt_net_sql.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 127981,
       "sha256": "ef8312cf4c9541e40dd3421895caa9ef86b5a5bb35cd3e8c11646ac856d8c2bc"
     },
     {
       "path": "crates/llirc/src/rt/rt_prelude.h",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 10008,
       "sha256": "3e7f97fb58691a09426d3a22ed7025beae024b007185ea198cd4892992c39430"
     },
     {
       "path": "crates/llirc/src/rt/rt_process.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7162,
       "sha256": "0956472a799a7e2686e5a2c25c453282630f5856a345435245f9e1dab3526a43"
     },
     {
       "path": "crates/llirc/src/rt/rt_regex_csv.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 15268,
       "sha256": "6cad48cea0fba6a0e4a434a5a575217fb99706c2e05de551c891599b449a16fe"
     },
     {
       "path": "crates/llirc/src/rt/rt_sqlite.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 25791,
       "sha256": "d5e48b10f0f47dba5ad038cc5ef87cbd8a65da8cccfc0e3e2317708c48a72bbe"
     },
     {
       "path": "crates/llirc/src/rt/rt_threads.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 6778,
       "sha256": "bb19029e35082f2c670362920728aad182f2500a7ae90846128d9b2d829bce2c"
     },
@@ -879,55 +879,55 @@
     },
     {
       "path": "crates/llirc/src/rt/rt_ui_sdl3.c",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 24420,
       "sha256": "1c6c724cc5d819c062168e03afaf5e5f1ca85f8ecb3654333ce8e697c8ba3505"
     },
     {
       "path": "crates/llirc/src/rt/rt_ws.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 39116,
       "sha256": "3c06842c8149ec740ab4070a1f355b43ca2febd1cc5a828cbf41602e897f9cdf"
     },
     {
       "path": "crates/llirc/src/runtime_fwd.h",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 18108,
       "sha256": "adfbd1fe7b5d6625ecc462c0c043ae430e66a3af78eb2d51725405a96fc09425"
     },
     {
       "path": "crates/llirc/src/runtime_stdlib.h",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 525,
       "sha256": "1c7b15583e709821c1b691553f36e98664d383d53a948f51498b844bcc02c779"
     },
     {
       "path": "crates/llirc/tests/android_abi_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 36723,
       "sha256": "0a09b10c3c1e43f40ab899c27308230fcd6d490bb40b70ec363a41ba2aa9e34a"
     },
     {
       "path": "crates/llirc/tests/android_audio_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 14739,
       "sha256": "645a4729b564c9b9d1c62be611670176890a5f19e31c547bf9a53912da1c7064"
     },
     {
       "path": "crates/llirc/tests/android_bridge_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 11464,
       "sha256": "6245503527e0f6229f06d7a2748d462820f3dac8b2c9cf2a18ee2db78ef3e178"
     },
     {
       "path": "crates/llirc/tests/android_framework_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12709,
       "sha256": "66b7bee5f7e58d1deb585ed6534efe8e18b0689c70f93161a5e7dfdd211072d1"
     },
     {
       "path": "crates/llirc/tests/android_net_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8307,
       "sha256": "f083c1eb41ea53bc0243dc95943d2ef041e264803bd74f23a1d1ebaeada48a35"
     },
@@ -939,7 +939,7 @@
     },
     {
       "path": "crates/llirc/tests/cli_e2e_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 71305,
       "sha256": "d4c1f2b712af6524507753ce2707874ce1bc3e7641bcb5af88619521d138a788"
     },
@@ -957,55 +957,55 @@
     },
     {
       "path": "crates/llirc/tests/convert_cli_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5635,
       "sha256": "225c36c028aba8b99898fb6f272938186f8d39789bd44c3a488d8e94508cd58d"
     },
     {
       "path": "crates/llirc/tests/discord_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 50858,
       "sha256": "545d0270ee6c4f9300cd9a23431ab84a667deae0035241ec5634516f62d41dcb"
     },
     {
       "path": "crates/llirc/tests/ev_fast_path_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 5167,
       "sha256": "871562e90e7d7859b71e0811e6bab8052a83381cef23a968e089caaa3750ac97"
     },
     {
       "path": "crates/llirc/tests/ffi_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 6318,
       "sha256": "14b383203675722d47c51a0ee6c9ada3b064dc0b984c12cedc8f6949a5d7543b"
     },
     {
       "path": "crates/llirc/tests/fixtures/android_abi/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 558,
       "sha256": "5953515b7822486d6cda7b858f587d3993cb5953bf977a437d36edfa216c7f7e"
     },
     {
       "path": "crates/llirc/tests/fixtures/android_abi/rejected_dynamic.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 73,
       "sha256": "d02a5b03741463919b42e28ab3628fceb66dc3bef167e3b93421f62bdd464657"
     },
     {
       "path": "crates/llirc/tests/fixtures/android_abi/rejected_top_level_state.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 88,
       "sha256": "3d2b7de8c20d5213a81e15c4f20fb0839f7411c9f04a8baa12bef6f71eaf9986"
     },
     {
       "path": "crates/llirc/tests/fixtures/android_abi/valid_scalar.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 77,
       "sha256": "b192488c9e645a2ec2501b377674f296a199de0f82468ac69b6cb873704a4c5e"
     },
     {
       "path": "crates/llirc/tests/fixtures/android_abi/valid_utf8.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 75,
       "sha256": "992310493e22444b003672687268876a20789198d264dad610a0f9e2d0123413"
     },
@@ -1023,7 +1023,7 @@
     },
     {
       "path": "crates/llirc/tests/m1_m3_coverage_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 6700,
       "sha256": "d824cc539c7af31a6b3be1e1d4217d811db95dfafcd583577a6fdd967a79a613"
     },
@@ -1035,7 +1035,7 @@
     },
     {
       "path": "crates/llirc/tests/m4_desktop_gate_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 16257,
       "sha256": "a2593b87595514f04f0f43f7adb86dc48b656d0e0afc93ceb9e049b591fdc949"
     },
@@ -1047,7 +1047,7 @@
     },
     {
       "path": "crates/llirc/tests/m5_packaging_e2e_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 9329,
       "sha256": "0388184c3eae10bbfeaaec95287d6375731e88b96b5ab70bfc91cd5293a35779"
     },
@@ -1065,7 +1065,7 @@
     },
     {
       "path": "crates/llirc/tests/resp_budget_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 5375,
       "sha256": "c42ed398b945c59ef17647c15ac9e8befb059ae67bc856bcfd1fffede8202e2e"
     },
@@ -1089,31 +1089,31 @@
     },
     {
       "path": "crates/llirc/tests/runtime_queue_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 8602,
       "sha256": "e597ed452299d48e13a2828861da1b96aee00eda0c4bc8a3f67f56c549fd84e8"
     },
     {
       "path": "crates/llirc/tests/runtime_thread_concurrency_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 8791,
       "sha256": "35d2d79c624975ed7152f8d3d54de9933286fbba1a90f15e2a8bb0b3369ce80f"
     },
     {
       "path": "crates/llirc/tests/security_adversarial_tests.rs",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 13652,
       "sha256": "7d00d0eebfd5b1b4336ec0f78b0829c4ae0c8b6a943b5b0fcf2ea6f4531ff86e"
     },
     {
       "path": "crates/llirc/tests/security_audit_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 213604,
       "sha256": "177ea15ecb1a7ca5c8835926210a4521a49f3fc0580dba67ef89f6565a32d009"
     },
     {
       "path": "crates/llirc/tests/sqlite_reuse_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 7228,
       "sha256": "16a9c7979e90c1f63a7b1c6f76a283be014f143009cbd548031e8d587a5a1315"
     },
@@ -1131,13 +1131,13 @@
     },
     {
       "path": "crates/llirc/tests/v02_features_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 60477,
       "sha256": "5c3b4213af7d908079f6549709b7c03d90a02902cb03aee2af2536f4818ad2b2"
     },
     {
       "path": "crates/llirc/tests/web_input_security_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 12148,
       "sha256": "9da25f10e6a087100d400ea7e3002f362c656193c9e4ff265ea8598edc363b02"
     },
@@ -1155,7 +1155,7 @@
     },
     {
       "path": "crates/llirc/tests/web_starter_e2e_tests.rs",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 12359,
       "sha256": "640242d91636f0c8b6043e45a8b38d5d87b4ce59ecbba58d6394fe484b836df5"
     },
@@ -1167,37 +1167,37 @@
     },
     {
       "path": "docs/ANDROID_AUDIO_CONTRACT.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6190,
       "sha256": "d0274ec84a1b8c7ae85b87a1d04f2d768ccf87685ce04f24cb74fcedbe1b1ee0"
     },
     {
       "path": "docs/ANDROID_LOCAL_NET_CONTRACT.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1688,
       "sha256": "8021bef67299d51898f512e29a90f1442fe186348cd11571d6c9a94221d804dc"
     },
     {
       "path": "docs/ANDROID_MODULE_ABI.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12936,
       "sha256": "dac11ed2e8e67d5fa7d1c779964301da905de9dea42137b4802c26eba0956aab"
     },
     {
       "path": "docs/ANDROID_MODULE_ABI_V2.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6526,
       "sha256": "f4d4a67fac4cb76e2b073c80fff01f3e370406e0bcc74d17e507586b9d8b65b0"
     },
     {
       "path": "docs/ANDROID_RUNTIME_PROFILE.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6728,
       "sha256": "193ed14dddd0d7b10dd5e4d55c44bcb68fa7a83372d63ff0765880c4a15257b8"
     },
     {
       "path": "docs/ANDROID_SUPPORT_DECISION.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2943,
       "sha256": "066c6c241fa0cb9ee2c77221e6f2c4c063a1f011eff2d4a0d06fbf858c58261f"
     },
@@ -1209,7 +1209,7 @@
     },
     {
       "path": "docs/CAPABILITY_MANIFEST.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2453,
       "sha256": "a8e567b2c12778a07605c2edcc05989982e8d565c6dcc6c99e450beb15fca60c"
     },
@@ -1227,73 +1227,85 @@
     },
     {
       "path": "docs/DUAL_SOURCE_SYNTAX.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2987,
       "sha256": "56019b30258ff1c6e4f66bab8651ae0c46cf57ad98906cb3a9ed615eb31b537c"
     },
     {
       "path": "docs/ECOSYSTEM_AND_SEMVER_POLICY.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2283,
       "sha256": "2cf5f71e2e7b90ebcee5481e2db166e5e3feb870ad7719801b815d4bff19dba1"
     },
     {
       "path": "docs/LANGUAGE_COMPATIBILITY_MATRIX.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6927,
       "sha256": "949c76463b92124a07d9957e1beab569cc6e75c13522f2b4a2e5b1312dceb19a"
     },
     {
       "path": "docs/LLIR_5_OF_5_PROGRAM.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 10049,
       "sha256": "41215937f5e2a0928f3d8295a0047ae2633c55afcdfe86bd05771f1e46615016"
     },
     {
       "path": "docs/LLIR_CAPABILITY_INVENTORY.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 11693,
       "sha256": "865161371ecb42e620e9e713306a189230edd774195fa0641ca74ecda44fb7f2"
     },
     {
       "path": "docs/LLIR_CODEBASE_REVIEW_2026-12-16.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 19100,
       "sha256": "bf169c44f233d95b38e0b375fda28e0784c85a96c7199bbd639c4fc7f7a745c3"
     },
     {
       "path": "docs/LLIR_CODEBASE_SCORECARD_2026-12-18.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 16199,
       "sha256": "a4a2655410fb811bb07e3b150adaac93dc368bf9daa53b66b199e61b1adbee03"
     },
     {
       "path": "docs/LLIR_DEPENDENCY_INVENTORY.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3972,
       "sha256": "ce6b1f7c0999650b1822095a62687742205e03f400a8e76b4787f5235b7653d7"
     },
     {
-      "path": "docs/LLIR_EXECUTION_BACKLOG.csv",
+      "path": "docs/LLIR_ECOSYSTEM_BACKLOG.csv",
       "state": "untracked",
-      "size_bytes": 18044,
-      "sha256": "89f189014db72b0880035d78cebce14c0f29d6ceb99dee834a8ce5f6bd2184d1"
+      "size_bytes": 44104,
+      "sha256": "5b4363531ab339d43c05ae682acd805c073766d61510a8356b5d245d508649eb"
+    },
+    {
+      "path": "docs/LLIR_ECOSYSTEM_ROADMAP.md",
+      "state": "untracked",
+      "size_bytes": 41550,
+      "sha256": "5c14221f46de6ff8aa0d757dc6a5bc5a66761f86d7315a4ffe1bbd221ddba7e2"
+    },
+    {
+      "path": "docs/LLIR_EXECUTION_BACKLOG.csv",
+      "state": "modified",
+      "size_bytes": 18133,
+      "sha256": "aa11a2fc705bd33e1abdaec59a82101b400df7d6345b702b69ca5bf351354b01"
     },
     {
       "path": "docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 36219,
       "sha256": "5e3cde351c6e4cde0355607130a3ac6be6e6bfbf97f9fb67b00538adbdac7ee6"
     },
     {
       "path": "docs/LLIR_PRODUCTION_GAMEPLAN.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 25956,
       "sha256": "e9437db22e616d7dd027b9d7077ab35d569388aec9045e0221538aacf9b470cd"
     },
     {
       "path": "docs/LLIR_PRODUCT_ROADMAP.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 16414,
       "sha256": "504fa29b080f27d29ddd6ee8ed6e4fb3f1b5bc4c11135dcb6de5ddd71d89f0e6"
     },
@@ -1305,19 +1317,19 @@
     },
     {
       "path": "docs/LLIR_V1_LANGUAGE_REFERENCE.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3994,
       "sha256": "ee50642f7139e6aabde292d676bf2bd30567b832fe6b664f8e4bc3a47b6a04eb"
     },
     {
       "path": "docs/LLIR_VISION.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 7217,
       "sha256": "c6e2bb7dac2a9f1a36089bb49baf477c892263420f8e2b2abceca9d0a3407411"
     },
     {
       "path": "docs/LLIR_WEB_FRAMEWORK_PHASE.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 14996,
       "sha256": "300a1a0011e689dcedcea7e7d7bd1decdb90fe0dae0e723e7cc3a4f42e3e8c3e"
     },
@@ -1365,61 +1377,61 @@
     },
     {
       "path": "docs/M8_ANDROID_ABI_DECISION.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3167,
       "sha256": "6d96b485ccb6fb8be9c6bf2edde57381b4cbfdd4eaae6c1eec66c2c2ebc7e338"
     },
     {
       "path": "docs/M8_ANDROID_PHASE.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 11359,
       "sha256": "67a5306c61b49624c90a2dbf679f87334cc82cbff95840480e48a01fefebfb1d"
     },
     {
       "path": "docs/PRODUCTION_READINESS_RESEARCH_2026-12-11.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 38037,
       "sha256": "711af020a99ce377cdbda7baf623c7ed53f3f851b62d5491bd4a55a46b927884"
     },
     {
       "path": "docs/PRODUCTION_READINESS_REVIEW_2026-12-11.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 9016,
       "sha256": "e33bc4ab002faedb8d6b5d1106c0428319ea0a22ee73745273f2248742d7d28a"
     },
     {
       "path": "docs/README.md",
       "state": "modified",
-      "size_bytes": 14986,
-      "sha256": "28cd7ac2f788a8821066a19ea56ca9dc063009d4e5377409500ed2edae1ae4da"
+      "size_bytes": 15166,
+      "sha256": "fe2a607ac28baf2c820df2bd5cf7a434e40f53419ab87460a7a4596942dace78"
     },
     {
       "path": "docs/RELEASE_READINESS_MATRIX.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4954,
       "sha256": "d3b24d517f32748f8dbd05f712c0c7b9178ce6a84e2998c5e3ccab2948ea81d7"
     },
     {
       "path": "docs/RUNTIME_EFFICIENCY_PLAN.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5900,
       "sha256": "3a9861d446a52a26c8dcd13fe0aac65efe4cc7c4f6da3455be624b4ff2837228"
     },
     {
       "path": "docs/SERVICE_ROLLOUT_GUIDE.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3120,
       "sha256": "6e7638954bb1cc3b49b9223754b738a63d472e8a0e8e4d356e3eefc9d0a91be1"
     },
     {
       "path": "docs/SOURCE_CONVERSION_PROTOCOL.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4168,
       "sha256": "1c9c0b3e58bc6d4ebfa6c9956d99e88c154ed10a7dd6110a5301da677f964535"
     },
     {
       "path": "docs/UPGRADE_SUMMARY_2026-12-14.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6036,
       "sha256": "f5395d10b1a9cceb0c38a4ae60465df72618f26dacb80338b7cd09f8f210a32f"
     },
@@ -1431,55 +1443,55 @@
     },
     {
       "path": "docs/WEB_DEPLOYMENT_OPERATIONS.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2717,
       "sha256": "cc592ac9181ddf0f660053b488185b458131f0277dde6c273563eae3e9cc3612"
     },
     {
       "path": "docs/baselines/2026-12-18-f0-baseline.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3384,
       "sha256": "4008df18911353a84c8a9106cc6c13a64a05a7a4ad543439dac17d2b39c18952"
     },
     {
       "path": "docs/llir-v0.2-spec.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 16127,
       "sha256": "6a055af93535ba783db791cb60244270934c7cf7b4d509a8e504ee044ce065bb"
     },
     {
       "path": "docs/llir-web-framework-background.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 19957,
       "sha256": "b5337630c7b4602f2f6abad7cf9291e9874231389f96082adfd27d31ba5ebd53"
     },
     {
       "path": "docs/performance/a4-apps-smoke-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2689,
       "sha256": "08ea4de7b34e23c8fa9349247c25ab044a91d8129a75c95b25fa564173496332"
     },
     {
       "path": "docs/performance/a4-compiler-f1-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 11748,
       "sha256": "d057c7432d94298b18073871e787082635301db06e38f13f3f18c47bddaa6616"
     },
     {
       "path": "docs/performance/a4-runtime-f1-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4280,
       "sha256": "ecc82c03d9ef918cc737e4c2d988be90ce256c7c02a416648081f791525f2146"
     },
     {
       "path": "docs/performance/android-framework-a9.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8790,
       "sha256": "ef97dd3b80dcadd88f6484154607d528bc64058ee1ec6af2c5c1a12117cba716"
     },
     {
       "path": "docs/performance/cli-http-benchmark-2026-12-08.json",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 2294,
       "sha256": "6f4e6edf6a6b6db8d1321295900d13ec5a793bf6cc5538880d8b861a410a5559"
     },
@@ -1539,7 +1551,7 @@
     },
     {
       "path": "docs/performance/compiler-import-setup-2026-12-12.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 15541,
       "sha256": "d43364fbbdbb03714df53bccb491971f6e4dfad714e24f29ebdc996d8bf18e1e"
     },
@@ -1551,55 +1563,55 @@
     },
     {
       "path": "docs/performance/d1-task-corpus-30-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 10339,
       "sha256": "b34df98da2d437a82089d564de95970f767fbbc98a235b1be782e7c644665854"
     },
     {
       "path": "docs/performance/f1-compiler-baseline.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8006,
       "sha256": "b8d1815341eaa537d642dd2c463d058dd7e3c1a82e405543aee2c6abf525ca0e"
     },
     {
       "path": "docs/performance/f1-runtime-baseline.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2475,
       "sha256": "f95c605172d0aa0939fa636f711c75768ff2555deec8e13f6ece73dbe442fbcb"
     },
     {
       "path": "docs/performance/f2-compiler-after-lexer.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7983,
       "sha256": "d8ed9fdb844b1cecb2368e210094704e1733572cdebc9e12ecae6376ab3140f8"
     },
     {
       "path": "docs/performance/f2-compiler-after-streaming.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8030,
       "sha256": "f16d919d54b9ef9b520f42c104ed66e2716d226b8b9b3ce22cccd0b602f1a6ff"
     },
     {
       "path": "docs/performance/f3-runtime-after-eoh.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2466,
       "sha256": "4c98cfeeb1e5df85a0cf8f40476990ad01facd6831531b49eb1174ba3454f9aa"
     },
     {
       "path": "docs/performance/f5-ast-count-recursive.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8009,
       "sha256": "808f9e293296b1984376f2f1fc7635fc669ca587038f1d6b272ec2e7cb9db5bf"
     },
     {
       "path": "docs/performance/f5-ast-count-stack.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7990,
       "sha256": "8510bfeaf6e4b5a74f3ba7cd1bf79fd0ba96f46fdd2a4dc7c082f1379633ffe1"
     },
     {
       "path": "docs/performance/f9-task-corpus-2026-12-18.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1372,
       "sha256": "4adb56a385b1c4b7e145ea438dcda595cf55312dfb288419b5d1bdd54c10aa70"
     },
@@ -1659,73 +1671,73 @@
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-18.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12947,
       "sha256": "30b81ae0d027fcacedbb52eed26391388e18c6096501c921039a3f68f09f4bc6"
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-18.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1741,
       "sha256": "bb48744506d585dfa4125b06fd216264bc944dee174ba1ba7fea1873a62a319a"
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-19-resp-header.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 15711,
       "sha256": "3abd703ef0797a4b366333fb4cdc06071a6941f17f8d8e1b808a5142da09ab78"
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-19-resp-header.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4789,
       "sha256": "002fb6292fb72414375bcc00ac1cc858494499491f5a83782ea989eb41491aff"
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12703,
       "sha256": "1b154b92830d220daf4f87a787cb7bbb8d303cd6bd2490dcf6494d4523115e72"
     },
     {
       "path": "docs/performance/open-loop-linux-2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2168,
       "sha256": "7c36ec91047275b90d8bf17fa1aa845086eebbdf17b6c6e79b9e268d0622a315"
     },
     {
       "path": "docs/performance/open-loop-linux-accept4-2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2026,
       "sha256": "d23cc54ee9e0e3bd7393a95e20fd76f004cdc7850c14a76940d6a9b6c4496547"
     },
     {
       "path": "docs/performance/open-loop-linux-accept4.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 13266,
       "sha256": "b9dce3889437b373122785851e5b1a1f913798b6bb64b60d576b50b6b62c81c4"
     },
     {
       "path": "docs/performance/open-loop-linux-rss-2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1972,
       "sha256": "ca23de92871525338547b8ef6fdc0aa1560ea25c42a56eabd8e38c665b74eaa2"
     },
     {
       "path": "docs/performance/open-loop-linux-rss.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 13264,
       "sha256": "e5e18fc0164fc3c340bf7412e8226c75be735e434ddf5b449eeffc23c554554a"
     },
     {
       "path": "docs/performance/p3-compiler-profile-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 15746,
       "sha256": "0a41113faa363676c1c22d0503d5935b6000b2821163b9daa84bbe4a1e88372b"
     },
     {
       "path": "docs/performance/p4-stream-sum-64m-2026-12-19.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2228,
       "sha256": "8aec9b490dca8575bb1bda53c34c41e8e97be33b68ad11d44da3b30236c176ca"
     },
@@ -1737,19 +1749,19 @@
     },
     {
       "path": "docs/performance/parser-import-buffer-2026-12-12.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2590,
       "sha256": "76e9d7131aac6f1df0f1d2ae7387e1d8b1c840255a5d56b05ccca06825f4e19a"
     },
     {
       "path": "docs/performance/parser-storage-2026-12-12.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3295,
       "sha256": "281e9267927eb0b8b1cb6c2eb75049c6739e019a7f6e528bddc7c670a2c7abb7"
     },
     {
       "path": "docs/performance/step11-web-discord-benchmarks.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3588,
       "sha256": "c254a03d5bd04251a0eb6f33f6dd42ec2744319e541321fbd7cb442f6e1be621"
     },
@@ -1785,31 +1797,31 @@
     },
     {
       "path": "docs/release/A1_CANDIDATE_INVENTORY_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1511,
-      "sha256": "3fc80db31aa7d006505bf130dd3a6e23ff654d117b5736b4c5880259af867f42"
+      "sha256": "84fa15fde4febc79486c073c1a1fff4daa5b771faaf543b87feffc3584e986c4"
     },
     {
       "path": "docs/release/A1_CANDIDATE_MANIFEST_2026-12-19.json",
-      "state": "untracked",
-      "size_bytes": 97260,
-      "sha256": "6a78bcd88ec1a6d809b2398e75f1cee5ebc3841602e3b8c779c5b4465eb10282"
+      "state": "tracked",
+      "size_bytes": 97261,
+      "sha256": "bbbec639f06f1c754926ee319e711937f3b91757bfce78b8ddc61b098f2bd835"
     },
     {
       "path": "docs/release/A2_CI_REPLAY_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1633,
       "sha256": "4272d85ce2c2837e703901a4e798152f3e993ffc066e12d2ba45700c3ae59a71"
     },
     {
       "path": "docs/release/A3_PILOT_LOAD_PROFILE_TEMPLATE.md",
-      "state": "untracked",
-      "size_bytes": 1627,
-      "sha256": "5fed824cf89608515af88484ac01947e09ce59a17ad4d6d2f96d9cc62261fca7"
+      "state": "modified",
+      "size_bytes": 2375,
+      "sha256": "08b7d9ffa6511b56b1f71e50bc28228decf37076f8a2a856834a5c12cf691a27"
     },
     {
       "path": "docs/release/X6_X7_FOLLOW_ON_BRIEF_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1557,
       "sha256": "f7f2989e7113dab83710e4de3b07d693d9d7f3b51d198a6f4790bd03d1262d3b"
     },
@@ -1833,7 +1845,7 @@
     },
     {
       "path": "docs/research/llir_platform_safety_research_2026-12-16.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 9912,
       "sha256": "c65f798339e672cb9de047674ab2f67d8974cb18e77e03ca18fd6bc6780a2f57"
     },
@@ -1845,19 +1857,19 @@
     },
     {
       "path": "docs/security/B4_OWNERSHIP_LIFETIME_TABLE_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2903,
       "sha256": "de940c44a9e8d2fd600863c70c3f78924c99d67b4c88b2c7836e91c1ccaaa1d7"
     },
     {
       "path": "docs/security/B7_TRUST_BOUNDARIES_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2848,
       "sha256": "0a110b4c716b507e53f2a2302ce455f8a0f7574958ffe9ef22bed0a762ddd0db"
     },
     {
       "path": "docs/security/GATE1_GATE3_REVIEW_2026-12-18.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4785,
       "sha256": "c46be383a5c37c697f0c5e69a9aaf91f95d47fa08d0331df959242192a823165"
     },
@@ -1905,7 +1917,7 @@
     },
     {
       "path": "docs/superpowers/plans/2026-12-10-llir-web-framework.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 10318,
       "sha256": "0198cd95a3fe1ca538e6d33796aa69a83bc839286ea68234a390fadd4815ae42"
     },
@@ -1917,19 +1929,19 @@
     },
     {
       "path": "docs/superpowers/plans/2026-12-15-llir-android-framework-a1-a10.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 25647,
       "sha256": "4601928dd86768c11191be2ef4a87270070b4e5a7c185d04461e2d1c75b64b38"
     },
     {
       "path": "docs/superpowers/plans/2026-12-17-llir-engineering-fragments.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 25468,
       "sha256": "e880317c1b3ff60838fb1645e256d41d29f3fe03faf904037eb534aabb53bc5d"
     },
     {
       "path": "docs/superpowers/plans/2026-12-18-llir-5-of-5-handoff.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 21596,
       "sha256": "53b9b35b1726c68d40e4dfcf87a6bc259eae3001966347a5d1e9a9756d1765e5"
     },
@@ -1947,43 +1959,43 @@
     },
     {
       "path": "docs/web/W1_CONTRACT_ROUTE_MATRIX_2026-12-19.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1935,
       "sha256": "c38c9e88b0d0864fbe6bf4908eab4bf751844e3127fb3597638fb0a0dea299cd"
     },
     {
       "path": "editors/vscode/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 826,
       "sha256": "92baeff55445e80cafeb97bab7651cdf509b6d34839022c120274ec26bd36b2b"
     },
     {
       "path": "editors/vscode/language-configuration.llh.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 304,
       "sha256": "8d975c6ef57dcbb58e4d4cb63a6c3201905eee3f1ee43e9c5922ec50c3436e58"
     },
     {
       "path": "editors/vscode/language-configuration.llir.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 207,
       "sha256": "061487d869713ce197b34ebea51757befd0fdb23ec944e9c791c3e0913c4b2e3"
     },
     {
       "path": "editors/vscode/package.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1141,
       "sha256": "7081e580f0475bdad9c89a93fc3e9964011eaf61ebf3a2358d97d40d297fc62c"
     },
     {
       "path": "editors/vscode/syntaxes/llh.tmLanguage.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1194,
       "sha256": "c3654a02104f55a046190ea595e9252bb3b90b374cc796d63c6a820600857bec"
     },
     {
       "path": "editors/vscode/syntaxes/llir.tmLanguage.json",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1199,
       "sha256": "c9f587f97079d4dd72b23fb4f6ca00295a8960b27427decbeef35e83c1c9ff6d"
     },
@@ -2001,19 +2013,19 @@
     },
     {
       "path": "examples/discord_bot.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 3830,
       "sha256": "eed5aca65dde29ec37c7765accb202480a485a9cf118ddd60bda1cc1515b8de6"
     },
     {
       "path": "examples/ffi_pinned_adapter/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 472,
       "sha256": "87c3b3e251bb6ccbcc2545462a2e0d849286386274ff2f9de89281285d3988a7"
     },
     {
       "path": "examples/ffi_pinned_adapter/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 558,
       "sha256": "c1a89988c56b8a1abf90e8a55675be199e657e5534969e5f85986836474bffef"
     },
@@ -2079,19 +2091,19 @@
     },
     {
       "path": "examples/web_htmx_starter/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 674,
       "sha256": "f541ab22dbb2baac9961d84f49f23c795826648e01d8f417ca19145cec434ca3"
     },
     {
       "path": "examples/web_htmx_starter/main.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6545,
       "sha256": "95d656cbd4b3360ae784b397a032470db08f1fcc9a3bb91f7a8b0c5171567d93"
     },
     {
       "path": "examples/web_htmx_starter/public/app.css",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 223,
       "sha256": "d3aaaf20531df3c287a562036156072b6296aca3a2ce4ab0c2ade59cfa081696"
     },
@@ -2103,13 +2115,13 @@
     },
     {
       "path": "examples/web_starter/README.md",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 976,
       "sha256": "b248655c90d873bb943c24f15d17f4915c1caf7cf7591729db577a407b052bca"
     },
     {
       "path": "examples/web_starter/main.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 6344,
       "sha256": "b1bae95664a2b0298f2198ce9a94f167c38218fe0b217ebfe48b793e50c2efd8"
     },
@@ -2157,7 +2169,7 @@
     },
     {
       "path": "scripts/benchmark_apps.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6419,
       "sha256": "412dbf43468ba0d24e621ca13d30a8d09290b5de0c3645c25ef6e4e548fb8624"
     },
@@ -2169,25 +2181,25 @@
     },
     {
       "path": "scripts/benchmark_compiler.py",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 9647,
       "sha256": "ed35b87c7867b9b9edfd603fa933fb2d7f4044f3c119d588faf6a6a87e85257a"
     },
     {
       "path": "scripts/benchmark_compiler_ab.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3342,
       "sha256": "7d2001d65f185135217065250827dc1d5c001581b3bb465603d4f849e161bee1"
     },
     {
       "path": "scripts/benchmark_compiler_f1.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8955,
       "sha256": "dc23d0f0fd96faa4622faec54cb026d99458787a6ff124a20f2807f4f5a0d665"
     },
     {
       "path": "scripts/benchmark_http_a4.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5494,
       "sha256": "a8f73f481ac444e4b58a83eac8ac7f453c6490a78039b4e12dfa9f1a082cd41a"
     },
@@ -2199,55 +2211,55 @@
     },
     {
       "path": "scripts/benchmark_m6.py",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 19398,
       "sha256": "0afae46b0fbb6f8160a7a04834ecc8d19954cd1f8c836df1296410cc2072edfa"
     },
     {
       "path": "scripts/benchmark_m6_rust.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6539,
       "sha256": "b81d0039dc36102c0a9ff581c10ad1195b5ef50d1bb96759475aaf5239ccfcd7"
     },
     {
       "path": "scripts/benchmark_open_loop_linux.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 17191,
       "sha256": "4391f7d4e57ef035430836e2ed228a3247ebf414807fe9bf69421beb77fd430b"
     },
     {
       "path": "scripts/benchmark_parser_ab.py",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 4803,
       "sha256": "3f11330f93d56cee156b68257e10440004699cb862b504181d39bc61f1573a1d"
     },
     {
       "path": "scripts/benchmark_parser_memory_ab.py",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 5445,
       "sha256": "3fe3fd70d5eb20a476fc768e86cf6e6e38507f12a11d1a6356e646cbf6a2098e"
     },
     {
       "path": "scripts/benchmark_provenance.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7908,
       "sha256": "769d787a1223b9ba9db5cbb0ea2cc9a042429fdffadae2512aa6b6884a74cb76"
     },
     {
       "path": "scripts/benchmark_runtime_f1.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 10734,
       "sha256": "54438219e2e475710ebd84ef1e386e7cd40d83da60457608dc319e55bd5e6ddd"
     },
     {
       "path": "scripts/benchmark_step11.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 17739,
       "sha256": "e4d6032f6218ac01283e04ddee839837157a9cac2f12893d5e7b8335c289d09b"
     },
     {
       "path": "scripts/benchmark_stream_sum_64m.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12238,
       "sha256": "45747081247932cb4e8bc8b437754623aa1aaa8dc851bc2ec73aee28bfb33d3a"
     },
@@ -2259,25 +2271,25 @@
     },
     {
       "path": "scripts/build_llir_docs_bundle.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2035,
       "sha256": "50d4f01116bafa8145c595ab657221f6fd33e15bd314ed5a9fb82279a4e7fe12"
     },
     {
       "path": "scripts/check_docs_consistency.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5352,
       "sha256": "2a92fd0621c5f3c657700c58df90e4799d536ccff99a43501fcd6094eab839e5"
     },
     {
       "path": "scripts/f9_task_corpus.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 16399,
       "sha256": "1c19a8e2c2f479365e0ada4e6bae6880d67ca4f0a10a957b807c724810b38f72"
     },
     {
       "path": "scripts/generate_a1_manifest.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7751,
       "sha256": "2fca3b2e9b5949008a1e4dbc111a83d4f52856e537180147fd62e2d93feaff0d"
     },
@@ -2289,19 +2301,25 @@
     },
     {
       "path": "scripts/register_file_types.ps1",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1419,
       "sha256": "5e512e1111c9c0e9cec05a95046f5ca2aa838d087c0f9704dadb5ccf0b4ccfd4"
     },
     {
       "path": "scripts/register_file_types.sh",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 807,
       "sha256": "c40d93287249869c2aa4e7270bbdbce9f3f9dd1ef0e3919eaeb108e636dcca81"
     },
     {
-      "path": "scripts/staging_exercise.py",
+      "path": "scripts/run_d2_eval.py",
       "state": "untracked",
+      "size_bytes": 11662,
+      "sha256": "46e17882c6b37ca61389667abeef3ca2875ebbedb78d355779d2c1c4cbd56939"
+    },
+    {
+      "path": "scripts/staging_exercise.py",
+      "state": "tracked",
       "size_bytes": 9099,
       "sha256": "1d04f1f02f4195b1533455c3a099faf993fdc35c72e1a89aa79322146d565a1e"
     },
@@ -2319,7 +2337,7 @@
     },
     {
       "path": "scripts/test_docs_consistency.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2494,
       "sha256": "95ed888f833e1d68a817e38ab4d36e3e97b5e9a03d3e3ddd6712ebb68c70f0c3"
     },
@@ -2331,19 +2349,19 @@
     },
     {
       "path": "scripts/verify_android_a9.py",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7313,
       "sha256": "d40a9d577f5188ae8cb92864d9a83808cce9e7348342be4acbd1b80411c454de"
     },
     {
       "path": "std/android.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8573,
       "sha256": "63f5b19dc4b2c6d78c85b92165d14cfa7d4a7091f38dd4a5e2628fd27e7d8620"
     },
     {
       "path": "std/android/audio.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1925,
       "sha256": "61cf32f7ae66300faf8f08c9a98c13cbc0bba9af4b7a13c7ac50965f81914302"
     },
@@ -2361,7 +2379,7 @@
     },
     {
       "path": "std/cli/args.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 568,
       "sha256": "703ee058d901478d598dd393cb1b10eee043e2e095ad174640946ce2f85aa523"
     },
@@ -2373,7 +2391,7 @@
     },
     {
       "path": "std/discord.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 33774,
       "sha256": "80f09ad4147c162954836e5a29e8c9291d650319fc9ef722c696172a43f87915"
     },
@@ -2403,7 +2421,7 @@
     },
     {
       "path": "std/http/sse.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 538,
       "sha256": "8105104d9a1301c0130fedcc51d44be01e0904e12a21933438a103385c944db8"
     },
@@ -2427,7 +2445,7 @@
     },
     {
       "path": "std/metrics.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 591,
       "sha256": "9e5ab2c7ffab9e144fed11c34fa15e520a9646fb023a3fc30d4e66be1bb463e9"
     },
@@ -2451,7 +2469,7 @@
     },
     {
       "path": "std/sqlite.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 1398,
       "sha256": "aca9e939c1ff80c1cd7ca2587518e4df43f349e07011bad38081a43c91b44c71"
     },
@@ -2493,19 +2511,19 @@
     },
     {
       "path": "std/web/cookie.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 3229,
       "sha256": "9a0838486da1c9fd1169cd30e035af23148287c7f433a7d49d6760dfac02260b"
     },
     {
       "path": "std/web/form.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 3278,
       "sha256": "fda48a57bffe79a31693908083cc80881cfe2f144b1b226584036b04b62e6230"
     },
     {
       "path": "std/web/html.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 2902,
       "sha256": "6592b5f174a2d4bfb49cf5a0d84e6ff1f1c895158cd011bcdb5d27f8b1403ec9"
     },
@@ -2517,7 +2535,7 @@
     },
     {
       "path": "std/web/security.llir",
-      "state": "modified",
+      "state": "tracked",
       "size_bytes": 2393,
       "sha256": "06bd17bbce0abf5fe4744cc4f01494468cd4298a1e0ac4151e9ebe7e6c3fdd64"
     },
@@ -2529,229 +2547,229 @@
     },
     {
       "path": "templates/android/.gitignore",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 39,
       "sha256": "767884f725ec032324f44b415737248da35f3e08c1175646a4d45dfc5847ce4d"
     },
     {
       "path": "templates/android/README.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1554,
       "sha256": "5ce1a17097ad2c436791eff22af36373cbb9fd13ae1a62783cdd807850e29e9f"
     },
     {
       "path": "templates/android/app/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 3008,
       "sha256": "842a90a512388a94143709b14001a4bb804530b9f2f3b4f02dc551e9d600d16e"
     },
     {
       "path": "templates/android/app/proguard-rules.pro",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 131,
       "sha256": "95d0889767d18db1c5aa8f2960195cb8c13e72c0e4cf69787a34397b7c87ade2"
     },
     {
       "path": "templates/android/app/src/main/AndroidManifest.xml",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1017,
       "sha256": "e62060792013a786081366ff8935d5ded89a15bd0c46842f358917ceaf7490f9"
     },
     {
       "path": "templates/android/app/src/main/cpp/CMakeLists.txt",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 955,
       "sha256": "b98f41dd0ba229da1754018d2903561e50dd339dad30eaca39abe97db1f790ae"
     },
     {
       "path": "templates/android/app/src/main/cpp/jni_bridge.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8300,
       "sha256": "71146cdf77fff6cac7128fa18c97bc8413f778c1a225a9a0a1d5c13be0072ae6"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_audio.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 22176,
       "sha256": "c5d9c87559bb46b534567e9e790cf8ac0c82f37debd4d65bd5afa6f94acbe14f"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_audio.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4714,
       "sha256": "c867c55f3f69f851cc27cae59aecef29bd042833c15e6b24f50a08c73fc1e0de"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_host.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2761,
       "sha256": "4f22be0763d745433ddf266fd6345dee92a3c029813ec13754eac140aa42e16d"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_host.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1619,
       "sha256": "a8dda72f7be9f64c373d8bc7379b5adb43dfae354c1b601c8086b81209438ece"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_net.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6447,
       "sha256": "b28c6f263001748e275d2bc7b7e92f95e60b71224feb777662545253b0125b5d"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_net.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2200,
       "sha256": "15f6cc189879e8dc2db93ff9abf55aee2bfb121f4ab66ae04737fe83e6fe9d54"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_services.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 4015,
       "sha256": "a4a19805c1952826d84fe939ec9e38534dc6d4d2f9061c68e3d5cd9c1d99d4b8"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_services.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1583,
       "sha256": "67d48b4af2cbb3f2eabffc50858a7cda0dc274b3d2ee6c46873358c1326e9538"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_ui.c",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1987,
       "sha256": "3aef0540a638571a994fb9aa27cb8e612cb07a6d1153e29228d477c28ab94a97"
     },
     {
       "path": "templates/android/app/src/main/cpp/llir_android_ui.h",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1084,
       "sha256": "1ad5296ee3dac03c858ca8fe8f9f000ca2495c64a5cd7e358be9e5317d6bdb9f"
     },
     {
       "path": "templates/android/app/src/main/java/dev/llir/template/LlirAndroidPlatform.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 9615,
       "sha256": "1c23ed5768c6f8bc8726b125c1bc1eb1ac0da798714a2de1f758d5bc38bfdf02"
     },
     {
       "path": "templates/android/app/src/main/java/dev/llir/template/LlirWorkService.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 529,
       "sha256": "ba30432b558ad0f824a945a061b0b0b06c69c4909638fd8104e833ebd4452ec9"
     },
     {
       "path": "templates/android/app/src/main/java/dev/llir/template/MainActivity.java",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5907,
       "sha256": "ce20ce44a43d6479ce7986fe7a0b8efbd39a14e9689a4efe65678e9a58d77744"
     },
     {
       "path": "templates/android/app/src/main/llir/module.llir",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 320,
       "sha256": "9e4cae377c9956a1e3e73d21243e46d0c7410edc72c054ad4b8ef436cc52a185"
     },
     {
       "path": "templates/android/build.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 75,
       "sha256": "5b31dd9eeb0d7fda655702cac8b34b8524175148be7f283149ca991a4cd91a8d"
     },
     {
       "path": "templates/android/gradle.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 110,
       "sha256": "27c04c06674b6de2fd2ec2ab85885ef9472a8696da5b0434a5a0c368d3c9bbcb"
     },
     {
       "path": "templates/android/gradle/wrapper/gradle-wrapper.jar",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 43583,
       "sha256": "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
     },
     {
       "path": "templates/android/gradle/wrapper/gradle-wrapper.properties",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 254,
       "sha256": "70ebf9455d5502d185b7fc609d0212ef350bc4f3d743478f31fabf839f201d52"
     },
     {
       "path": "templates/android/gradlew",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 8763,
       "sha256": "c07475b363508dbe7cf7d1ded1b31f6d44bb97d98d069a455ab862b1fb9b25f0"
     },
     {
       "path": "templates/android/gradlew.bat",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2966,
       "sha256": "57931b17dd228e5c24dac90e815d0bf82477e831a4618dfab4136f5446b42a9f"
     },
     {
       "path": "templates/android/settings.gradle.kts",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 341,
       "sha256": "08a7a02db616f002da52cc5e70bb4794cc9a2ec5d3e293b820dfa428e066a5ac"
     },
     {
       "path": "website/DESIGN_NOTES.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 1721,
       "sha256": "483fe7b2e69ecaf6b9b2d9be1929be1299ea50ca7726fd43cbfea71255cebbb2"
     },
     {
       "path": "website/changelog.html",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 7394,
       "sha256": "c7f4ca9f777c30f878d8142d1ea0012b51033f7c264a4d3a482d4988cba1864e"
     },
     {
       "path": "website/docs.html",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 9433,
       "sha256": "7b392e703bdab7233b0dcc204695b55996bb7bf828e293809b33bab5bfc55194"
     },
     {
       "path": "website/downloads.html",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 6203,
       "sha256": "0837b1d445e453f9ab3006c96cddf75b09eda9bc6b7cc7fb24d0dfb269c5882c"
     },
     {
       "path": "website/get-started.html",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 5322,
       "sha256": "a1299174419193325655b1750dd2612c930b426f3e332504e2c55f30f8cbe7ee"
     },
     {
       "path": "website/index.html",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 12690,
       "sha256": "69b78c2f2e79c2c7050c490780b5eb885c8d18f75891b630a0da41feb3a54a9b"
     },
     {
       "path": "website/llir-docs-bundle.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 87922,
       "sha256": "45740a6656f37c53e2a90cd5c5dd721ae3dcdbb4b411d545026b1dbc5f594b15"
     },
     {
       "path": "website/llir-skill.md",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 15312,
       "sha256": "ae1df85deb8c35e911dd2c847462e87270a662a58c24f0685dd4258942761905"
     },
     {
       "path": "website/site.js",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 2390,
       "sha256": "021a6cc84b8e16735c8047c3931a25dae93cc4ae88644576df70bda81c3569a9"
     },
     {
       "path": "website/styles.css",
-      "state": "untracked",
+      "state": "tracked",
       "size_bytes": 15637,
       "sha256": "c782932160cc660e07a9aff27bc46855309bafb9d602b38e0d45e6c62fcca2fc"
     }

@@ -36,10 +36,10 @@ pub(super) fn select_runtime_modules(
             .copied()
             .filter(|(name, _)| match *name {
                 "core" | "threads" | "base64" | "json" | "regex_csv" | "ui" => true,
-                "fs" => caps.fs,
-                "net_sql" | "http_client" | "ws" => caps.net,
-                "sqlite" => caps.sqlite,
-                "process" => caps.sh,
+                "fs" => caps.fs || caps.net || caps.sqlite,
+                "net_sql" | "http_client" | "ws" => caps.net || caps.sqlite,
+                "sqlite" => caps.sqlite || caps.net,
+                "process" => caps.sh || caps.net || caps.sqlite,
                 "ffi" | "ui_sdl3" => caps.ffi,
                 "gpu" => caps.gpu,
                 _ => false,

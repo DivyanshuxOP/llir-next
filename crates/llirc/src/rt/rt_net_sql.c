@@ -269,17 +269,7 @@ LLIR_FN LlirHttpRequest *llir_http_parse(const char *buf, size_t len) {
 }
 
 #ifdef LLIR_OS_RUNTIME
-LLIR_FN void llir_s3_load_sym(llir_s3_lib_t lib, const char *name, void *dst,
-                              size_t sz) {
-#ifdef _WIN32
-  FARPROC p = GetProcAddress(lib, name);
-  memcpy(dst, &p, sz);
-#else
-  void *p = dlsym(lib, name);
-  memcpy(dst, &p, sz);
-#endif
-}
-
+/* llir_s3_load_sym lives in rt_core.c so UI/GPU/SQLite do not require net_sql. */
 LLIR_GLOBAL volatile sig_atomic_t g_llir_stop = 0;
 
 static void llir_sig_handler(int sig) {

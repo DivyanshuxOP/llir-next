@@ -3916,4 +3916,17 @@ LLIR_FN LlirDynVec* llir_map_keys(const LlirMap* m) {
     return keys;
 }
 
+#ifdef LLIR_OS_RUNTIME
+LLIR_FN void llir_s3_load_sym(llir_s3_lib_t lib, const char *name, void *dst,
+                              size_t sz) {
+#ifdef _WIN32
+    FARPROC p = GetProcAddress(lib, name);
+    memcpy(dst, &p, sz);
+#else
+    void *p = dlsym(lib, name);
+    memcpy(dst, &p, sz);
+#endif
+}
+#endif
+
 /* Thread pool & exit cleanup live in rt_threads.c */

@@ -379,13 +379,19 @@ impl Compiler {
                             CodegenError::CompileError(format!("Unknown Enum '{}'", ename))
                         })?;
                         let scrutinee = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        let scrutinee_map_code = match scrutinee.ty {
+                            ValType::Dyn | ValType::Result => {
+                                format!("(({}).tag == LLIR_VAL_MAP ? ({}).m : NULL)", scrutinee.code, scrutinee.code)
+                            }
+                            _ => scrutinee.code,
+                        };
                         let tmp_id = *ctx.loop_idx;
                         *ctx.loop_idx += 1;
                         let tmp_map = format!("_llir_m_{}", tmp_id);
                         let tmp_tag = format!("_llir_mt_{}", tmp_id);
                         let mut s = format!(
                             "{}{{\n{}    LlirDynMap* {} = {};\n{}    int {} = llir_val_to_int(llir_dynmap_get({}, \"__tag\"));\n",
-                            pad, pad, tmp_map, scrutinee.code, pad, tmp_tag, tmp_map
+                            pad, pad, tmp_map, scrutinee_map_code, pad, tmp_tag, tmp_map
                         );
                         let mut covered = HashSet::new();
                         let mut has_else = false;
