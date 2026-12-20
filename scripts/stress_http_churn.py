@@ -204,7 +204,7 @@ def main() -> int:
         initial_rss, initial_handles = sampler.sample()
         peak_rss = initial_rss
         peak_handles = initial_handles
-        print(f"initial rss_mib={initial_rss / 1048576:.2f} handles_or_fds={initial_handles}")
+        print(f"initial rss_mib={initial_rss / 1048576:.2f} handles_or_fds={initial_handles}", flush=True)
 
         for _ in range(args.warmup):
             request_once(args.host, args.port, args.timeout)
@@ -213,7 +213,7 @@ def main() -> int:
         peak_handles = baseline_handles
         print(
             f"post_warmup requests={args.warmup} rss_mib={baseline_rss / 1048576:.2f} "
-            f"handles_or_fds={baseline_handles}"
+            f"handles_or_fds={baseline_handles}", flush=True
         )
         baseline_cpu = sampler.cpu_seconds()
 
@@ -285,7 +285,7 @@ def main() -> int:
                     if now - last_report >= args.report_interval_seconds:
                         print(
                             f"elapsed_seconds={now - run_started:.1f} requests={completed} "
-                            f"rss_mib={rss / 1048576:.2f} handles_or_fds={handles}"
+                            f"rss_mib={rss / 1048576:.2f} handles_or_fds={handles}", flush=True
                         )
                         last_report = now
         finally:
@@ -313,7 +313,7 @@ def main() -> int:
             f"rss_growth_mib={rss_growth_mib:+.2f} "
             f"handle_or_fd_growth={handle_growth:+d} "
             f"peak_post_warmup_rss_mib={peak_rss / 1048576:.2f} "
-            f"peak_handles_or_fds={peak_handles}"
+            f"peak_handles_or_fds={peak_handles}", flush=True
         )
         failed = (
             args.max_rss_growth_mib is not None and rss_growth_mib > args.max_rss_growth_mib

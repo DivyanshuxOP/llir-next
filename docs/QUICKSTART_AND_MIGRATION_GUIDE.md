@@ -8,6 +8,15 @@ Single-page onboarding guide covering the supported v1.0 compiler, dual-source a
 - **Linux**: `bash ./install.sh`
 - **Verify**: `llirc --version` (requires `clang` via `llvm-mingw` on Windows or `gcc` on Linux).
 
+### Upgrade, roll back and remove
+
+Use a trusted archive extracted separately from the installation directory. Verify the archive before running its installer. Keep the previous verified archive available. The default destination is the user's `.local/bin` directory. Set `LLIR_INSTALL_DIR` to use a dedicated directory. Neither installer edits PATH. Use the same destination for every step.
+
+1. To upgrade, close running compiler processes and run the install command from the new archive. The installer checks the staged executable with `--version` before replacing the installed file. A source install now copies a snapshot on both systems. Reinstall after building a newer version.
+2. After interruption, check the installed version by its full path and rerun the desired installer. A forced process termination may leave a temporary `.llirc.*` or `.llirc-*.exe` file in the destination. It is never the installed compiler.
+3. To roll back, repeat the installation from the previous verified archive. Confirm the installed version and rebuild a sample application. Application data and database schemas need their own recovery procedure.
+4. To remove the compiler, use the matching installation files with `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall` or `bash ./install.sh --uninstall`. Removal refuses a different executable. Source installs require the matching binary in `target/release`. User files and the installation directory stay in place.
+
 ## 2. First Program (Either Syntax)
 
 - **Compact `.llir`** (agent-optimized, ~25% fewer `o200k_base` tokens):

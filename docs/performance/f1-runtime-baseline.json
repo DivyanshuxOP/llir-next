@@ -1,4 +1,17 @@
 {
+  "provenance": {
+    "schema_version": 2,
+    "timestamp_utc": "2026-12-20T07:24:41Z",
+    "git_head": "5e54c0506b31319eacf3aabd4e29ebe9727e37f4",
+    "git_dirty": true,
+    "source_digest_sha256": "6ba4efbb901e8275649191cb58dd26eef0dc10a7788cb5705e8ec9af59a50c90",
+    "harness_version": "benchmark_runtime_f1/2.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binary_sha256": "7303b76d3091a0657a0f9704cd47bb9bc10f5e21c344c6ec3b7217e90cc9e6e4"
+  },
+  "output_valid": true,
+  "errors": 0,
   "platform": "Windows-11-10.0.26300-SP0",
   "toolchains": {
     "llirc": "llirc 1.0.0",
@@ -12,105 +25,212 @@
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        0.188,
-        0.194,
-        0.193,
-        0.215,
-        0.226
+        0.075,
+        0.076,
+        0.074,
+        0.076,
+        0.077
       ],
-      "p50_ms_median": 0.194,
-      "p95_ms_median": 0.863,
-      "p99_ms_median": 11.786
+      "p50_ms_median": 0.076,
+      "p95_ms_median": 0.205,
+      "p99_ms_median": 18.197
     },
     "fresh_ping_50": {
       "ok_ops": 250,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        1.327,
-        2.492,
-        2.006,
-        13.269,
-        1.606
+        14.979,
+        15.061,
+        10.924,
+        15.244,
+        2.167
       ],
-      "p50_ms_median": 2.006,
-      "p95_ms_median": 17.577,
-      "p99_ms_median": 24.252
+      "p50_ms_median": 14.979,
+      "p95_ms_median": 16.213,
+      "p99_ms_median": 23.355
     },
     "pipelined_ping_50": {
       "ok_ops": 250,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        1.62,
-        12.247,
-        1.837,
-        2.015,
-        1.416
+        15.105,
+        14.347,
+        15.01,
+        1.845,
+        15.073
       ],
-      "p50_ms_median": 1.837,
-      "p95_ms_median": 14.486,
-      "p99_ms_median": 16.975
+      "p50_ms_median": 15.01,
+      "p95_ms_median": 15.92,
+      "p99_ms_median": 15.978
     },
     "sqlite_keepalive_50": {
       "ok_ops": 250,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        1.29,
-        1.229,
-        1.345,
-        1.247,
-        1.238
+        0.564,
+        0.557,
+        0.579,
+        0.592,
+        0.533
       ],
-      "p50_ms_median": 1.247,
-      "p95_ms_median": 2.318,
-      "p99_ms_median": 10.913
+      "p50_ms_median": 0.564,
+      "p95_ms_median": 0.965,
+      "p99_ms_median": 15.403
     },
     "large_resp_50": {
       "ok_ops": 250,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        0.219,
-        0.221,
-        0.183,
-        0.218,
-        0.229
+        0.083,
+        0.081,
+        0.082,
+        0.081,
+        0.084
       ],
-      "p50_ms_median": 0.219,
-      "p95_ms_median": 0.805,
-      "p99_ms_median": 1.287
+      "p50_ms_median": 0.082,
+      "p95_ms_median": 0.134,
+      "p99_ms_median": 0.373
     },
     "closed_loop_mixed_320": {
       "ok_ops": 1600,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        0.514,
-        0.616,
-        0.805,
-        0.815,
-        0.824
+        0.454,
+        0.241,
+        0.419,
+        0.352,
+        0.337
       ],
-      "p50_ms_median": 0.805,
-      "p95_ms_median": 16.262,
-      "p99_ms_median": 16.741
+      "p50_ms_median": 0.352,
+      "p95_ms_median": 15.859,
+      "p99_ms_median": 16.622
     },
     "fixed_rate_150rps": {
       "ok_ops": 750,
       "errors": 0,
       "timeouts": 0,
       "p50_ms_samples": [
-        2.007,
-        1.855,
-        1.806,
-        10.894,
-        2.028
+        0.742,
+        1.141,
+        0.781,
+        0.79,
+        12.043
       ],
-      "p50_ms_median": 2.007,
-      "p95_ms_median": 20.325,
-      "p99_ms_median": 23.797
+      "p50_ms_median": 0.79,
+      "p95_ms_median": 24.551,
+      "p99_ms_median": 25.653
+    }
+  },
+  "results": {
+    "keepalive_ping_100": {
+      "ok_ops": 500,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.075,
+        0.076,
+        0.074,
+        0.076,
+        0.077
+      ],
+      "p50_ms_median": 0.076,
+      "p95_ms_median": 0.205,
+      "p99_ms_median": 18.197
+    },
+    "fresh_ping_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        14.979,
+        15.061,
+        10.924,
+        15.244,
+        2.167
+      ],
+      "p50_ms_median": 14.979,
+      "p95_ms_median": 16.213,
+      "p99_ms_median": 23.355
+    },
+    "pipelined_ping_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        15.105,
+        14.347,
+        15.01,
+        1.845,
+        15.073
+      ],
+      "p50_ms_median": 15.01,
+      "p95_ms_median": 15.92,
+      "p99_ms_median": 15.978
+    },
+    "sqlite_keepalive_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.564,
+        0.557,
+        0.579,
+        0.592,
+        0.533
+      ],
+      "p50_ms_median": 0.564,
+      "p95_ms_median": 0.965,
+      "p99_ms_median": 15.403
+    },
+    "large_resp_50": {
+      "ok_ops": 250,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.083,
+        0.081,
+        0.082,
+        0.081,
+        0.084
+      ],
+      "p50_ms_median": 0.082,
+      "p95_ms_median": 0.134,
+      "p99_ms_median": 0.373
+    },
+    "closed_loop_mixed_320": {
+      "ok_ops": 1600,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.454,
+        0.241,
+        0.419,
+        0.352,
+        0.337
+      ],
+      "p50_ms_median": 0.352,
+      "p95_ms_median": 15.859,
+      "p99_ms_median": 16.622
+    },
+    "fixed_rate_150rps": {
+      "ok_ops": 750,
+      "errors": 0,
+      "timeouts": 0,
+      "p50_ms_samples": [
+        0.742,
+        1.141,
+        0.781,
+        0.79,
+        12.043
+      ],
+      "p50_ms_median": 0.79,
+      "p95_ms_median": 24.551,
+      "p99_ms_median": 25.653
     }
   }
 }
