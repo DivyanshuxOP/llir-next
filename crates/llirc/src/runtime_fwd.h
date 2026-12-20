@@ -419,6 +419,10 @@ extern void llir_thread_spawn(void (*fn)(void));
 extern void llir_wait_threads(void);
 extern void llir_exit_cleanup(int last_sock, int client_sock);
 
+#if defined(__GNUC__) || defined(__clang__)
+static inline __attribute__((unused)) size_t llir_clamp_idx(int i) { return i >= 0 ? (size_t)i : 0; }
+#else
 static inline size_t llir_clamp_idx(int i) { return i >= 0 ? (size_t)i : 0; }
+#endif
 
 #endif /* LLIR_RUNTIME_FWD_H */
