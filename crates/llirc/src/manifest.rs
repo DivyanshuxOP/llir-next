@@ -713,4 +713,44 @@ mod pkg_tests {
 
         let _ = fs::remove_dir_all(&ws);
     }
+
+    #[test]
+    fn pkg07_consumer_upgrade_pin_and_rollback() {
+        let ws = tmp("llir_pkg07");
+        let consumer = ws.join("consumer");
+        let dep = consumer.join("deps").join("lib");
+        fs::create_dir_all(&dep).unwrap();
+        let lib_file = dep.join("api.llir");
+        let v1 = "(Fn greet () -> Str (Ret \"hello v1\"))\n";
+        let v1_compat = "(Fn greet () -> Str (Ret \"hello v1\"))\n(Fn extra () -> Int (Ret 1))\n";
+        let manifest_path = consumer.join("llir.toml");
+        fs::write(
+            &manifest_path,
+            "name = \"consumer\"\nversion = \"1.0.0\"\n\n[dependencies]\nlib = \"deps/lib\"\n",
+        )
+        .unwrap();
+
+        // 1. Pin v1
+        fs::write(&lib_file, v1).unwrap();
+        let m = load_manifest(&manifest_path).unwrap();
+        sync_or_verify_lockfile(&manifest_path, &m, false).unwrap();
+        let lock_v1 = fs::read_to_string(consumer.join("llir.lock")).unwrap();
+
+        // 2. Upgrade to v1_compat -> --locked rejects unapproved change
+        fs::write(&lib_file, v1_compat).unwrap();
+        let err = sync_or_verify_lockfile(&manifest_path, &m, true).unwrap_err();
+        assert!(err.contains("Lockfile mismatch"), "got: {err}");
+
+        // 3. Approve upgrade by refreshing lockfile
+        fs::remove_file(consumer.join("llir.lock")).unwrap();
+        sync_or_verify_lockfile(&manifest_path, &m, false).unwrap();
+        assert!(sync_or_verify_lockfile(&manifest_path, &m, true).is_ok());
+
+        // 4. Reverse/rollback to v1 source + original v1 lockfile
+        fs::write(&lib_file, v1).unwrap();
+        fs::write(consumer.join("llir.lock"), &lock_v1).unwrap();
+        assert!(sync_or_verify_lockfile(&manifest_path, &m, true).is_ok());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
 }
