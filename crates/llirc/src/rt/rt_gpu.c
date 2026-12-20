@@ -329,6 +329,28 @@ LLIR_FN LlirDynVec* llir_f32_to_dynvec(const float* buf, size_t n) {
     return out;
 }
 
+/* GPU04: Reusable 1-slot thread-local OpenCL compiled kernel cache (avoids recompiling
+ * the same kernel source on every dispatch; released cleanly on error). */
+static _Thread_local llir_cl_program g_llir_gpu_cached_prog = NULL;
+static _Thread_local llir_cl_kernel g_llir_gpu_cached_kern = NULL;
+static _Thread_local const char* g_llir_gpu_cached_src = NULL;
+static _Thread_local const char* g_llir_gpu_cached_fn = NULL;
+static _Thread_local uint64_t g_llir_gpu_cached_src_len = 0;
+
+static void llir_gpu_clear_kernel_cache(void) {
+    if (g_llir_gpu_cached_kern && g_llir_gpu.rel_kernel) {
+        g_llir_gpu.rel_kernel(g_llir_gpu_cached_kern);
+    }
+    if (g_llir_gpu_cached_prog && g_llir_gpu.rel_prog) {
+        g_llir_gpu.rel_prog(g_llir_gpu_cached_prog);
+    }
+    g_llir_gpu_cached_kern = NULL;
+    g_llir_gpu_cached_prog = NULL;
+    g_llir_gpu_cached_src = NULL;
+    g_llir_gpu_cached_fn = NULL;
+    g_llir_gpu_cached_src_len = 0;
+}
+
 LLIR_FN int llir_gpu_exec_f32(
     const char* cl_src, const char* fn_name,
     const float* a, size_t na,
@@ -347,19 +369,38 @@ LLIR_FN int llir_gpu_exec_f32(
     llir_cl_int err = 0;
     int ok = 0;
     size_t slen = strlen(cl_src);
-    llir_cl_program prog = g_llir_gpu.create_prog(g_llir_gpu.ctx, 1, &cl_src, &slen, &err);
-    if (!prog || err != 0) {
-        g_llir_gpu_last_opencl_error = 3;
-        goto cleanup_program;
-    }
-    if (g_llir_gpu.build_prog(prog, 1, &g_llir_gpu.dev, "", NULL, NULL) != 0) {
-        g_llir_gpu_last_opencl_error = 4;
-        goto cleanup_program;
-    }
-    llir_cl_kernel kern = g_llir_gpu.create_kernel(prog, fn_name, &err);
-    if (!kern || err != 0) {
-        g_llir_gpu_last_opencl_error = 5;
-        goto cleanup_kernel;
+    int cache_hit = (g_llir_gpu_cached_kern != NULL &&
+                     g_llir_gpu_cached_prog != NULL &&
+                     g_llir_gpu_cached_src == cl_src &&
+                     g_llir_gpu_cached_fn == fn_name &&
+                     g_llir_gpu_cached_src_len == (uint64_t)slen);
+    llir_cl_program prog = cache_hit ? g_llir_gpu_cached_prog : NULL;
+    llir_cl_kernel kern = cache_hit ? g_llir_gpu_cached_kern : NULL;
+    if (!cache_hit) {
+        prog = g_llir_gpu.create_prog(g_llir_gpu.ctx, 1, &cl_src, &slen, &err);
+        if (!prog || err != 0) {
+            g_llir_gpu_last_opencl_error = 3;
+            if (prog && g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
+            return 0;
+        }
+        if (g_llir_gpu.build_prog(prog, 1, &g_llir_gpu.dev, "", NULL, NULL) != 0) {
+            g_llir_gpu_last_opencl_error = 4;
+            if (g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
+            return 0;
+        }
+        kern = g_llir_gpu.create_kernel(prog, fn_name, &err);
+        if (!kern || err != 0) {
+            g_llir_gpu_last_opencl_error = 5;
+            if (kern && g_llir_gpu.rel_kernel) g_llir_gpu.rel_kernel(kern);
+            if (g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
+            return 0;
+        }
+        llir_gpu_clear_kernel_cache();
+        g_llir_gpu_cached_prog = prog;
+        g_llir_gpu_cached_kern = kern;
+        g_llir_gpu_cached_src = cl_src;
+        g_llir_gpu_cached_fn = fn_name;
+        g_llir_gpu_cached_src_len = (uint64_t)slen;
     }
 
     llir_cl_mem ma = (a && na > 0) ? g_llir_gpu.create_buf(g_llir_gpu.ctx, 36ULL, na * sizeof(float), (void*)(uintptr_t)a, &err) : NULL;
@@ -406,10 +447,7 @@ cleanup_buffers:
     if (ma && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(ma);
     if (mb && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(mb);
     if (mc && g_llir_gpu.rel_mem) g_llir_gpu.rel_mem(mc);
-cleanup_kernel:
-    if (kern && g_llir_gpu.rel_kernel) g_llir_gpu.rel_kernel(kern);
-cleanup_program:
-    if (prog && g_llir_gpu.rel_prog) g_llir_gpu.rel_prog(prog);
+    if (!ok) llir_gpu_clear_kernel_cache();
     return ok;
 
 kernel_arg_error:
