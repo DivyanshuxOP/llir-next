@@ -343,3 +343,91 @@ fn test_step9_htmx_progressive_enhancement_and_immutable_assets() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn test_issue_tracker_reference_app_e2e() {
+    let llirc = env!("CARGO_BIN_EXE_llirc");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let port = free_port();
+    let out_dir = PathBuf::from(format!("target/test_issue_tracker_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+    let abs_out = out_dir.canonicalize().unwrap();
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let bin = abs_out.join(format!("issue_tracker{ext}"));
+    let db_path = abs_out.join("issues.db");
+
+    assert!(Command::new(llirc)
+        .args([
+            root.join("examples/issue_tracker/main.llir")
+                .to_str()
+                .unwrap(),
+            "--cap=fs,net,sqlite,env",
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap()
+        .success());
+
+    let mut child = Command::new(&bin)
+        .current_dir(&abs_out)
+        .env("WEB_ENV", "dev")
+        .env("WEB_PORT", port.to_string())
+        .env("WEB_DB", db_path.to_str().unwrap())
+        .spawn()
+        .expect("launch issue_tracker");
+
+    let home = send_http(
+        port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        home.contains("HTTP/1.1 200") && home.contains("LLIR Issue Tracker"),
+        "{home}"
+    );
+    let sid_prefix = "Set-Cookie: sid=";
+    let s_start = home.find(sid_prefix).unwrap() + sid_prefix.len();
+    let s_end = home[s_start..].find(';').unwrap() + s_start;
+    let sid = &home[s_start..s_end];
+
+    let csrf_prefix = "name=\"csrf\" value=\"";
+    let c_start = home.find(csrf_prefix).unwrap() + csrf_prefix.len();
+    let c_end = home[c_start..].find('"').unwrap() + c_start;
+    let csrf = &home[c_start..c_end];
+
+    let body = format!("csrf={csrf}&title=%3Cscript%3Ealert(1)%3C%2Fscript%3E+bug");
+    let create = send_http(
+        port,
+        &format!(
+            "POST /issues HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid={sid}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(create.contains("HTTP/1.1 302"), "{create}");
+
+    let list_html = send_http(
+        port,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid={sid}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(
+        list_html.contains("&lt;script&gt;alert(1)&lt;/script&gt; bug")
+            && !list_html.contains("<script>alert(1)</script>"),
+        "{list_html}"
+    );
+
+    let metrics = send_http(
+        port,
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(metrics.contains("issue_tracker_total 1"), "{metrics}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&out_dir);
+}
