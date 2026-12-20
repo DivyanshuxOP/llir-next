@@ -55,3 +55,83 @@
     (If (< version 0)
         (Ret (Fail "schema version must be non-negative")))
     (Ret (Call db_exec_res db_path (Cat "PRAGMA user_version = " (Str version)))))
+
+(Fn db_valid_ident ((name Str)) -> Int
+    (Set n (Len name))
+    (If (== n 0) (Ret 0))
+    (If (> n 64) (Ret 0))
+    (Set i 0)
+    (While (< i n)
+        (Set b (ByteAt name i))
+        (Set is_alpha (Or (And (>= b 65) (<= b 90)) (And (>= b 97) (<= b 122))))
+        (Set is_digit (And (>= b 48) (<= b 57)))
+        (Set is_under (== b 95))
+        (If (== (Or (Or is_alpha is_digit) is_under) 0)
+            (Ret 0))
+        (If (And (== i 0) is_digit)
+            (Ret 0))
+        (Set i (+ i 1)))
+    (Ret 1))
+
+(Fn db_tx_begin ((db_path Str)) -> Result
+    (ErrClr)
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Do
+            (Set msg (Err))
+            (If (== (Len msg) 0) (Set msg "sqlite tx begin failed"))
+            (Ret (Fail msg))))
+    (Ret (Ok tx)))
+
+(Fn db_tx_exec ((tx Int) (sql_stmt Str)) -> Result
+    (ErrClr)
+    (Set chg (SQLTxExec tx sql_stmt))
+    (If (< chg 0)
+        (Do
+            (Set msg (Err))
+            (If (== (Len msg) 0) (Set msg "sqlite tx exec failed"))
+            (Ret (Fail msg))))
+    (Ret (Ok chg)))
+
+(Fn db_tx_query ((tx Int) (sql_stmt Str)) -> Result
+    (ErrClr)
+    (Set raw (SQLTxQuery tx sql_stmt))
+    (Set msg (Err))
+    (If (> (Len msg) 0)
+        (Ret (Fail msg)))
+    (Ret (Result (JDec raw))))
+
+(Fn db_tx_commit ((tx Int)) -> Result
+    (ErrClr)
+    (Set ok (SQLTxCommit tx))
+    (If (== ok 0)
+        (Do
+            (Set msg (Err))
+            (If (== (Len msg) 0) (Set msg "sqlite tx commit failed"))
+            (Ret (Fail msg))))
+    (Ret (Ok 1)))
+
+(Fn db_tx_rollback ((tx Int)) -> Result
+    (ErrClr)
+    (Set ok (SQLTxRollback tx))
+    (If (== ok 0)
+        (Do
+            (Set msg (Err))
+            (If (== (Len msg) 0) (Set msg "sqlite tx rollback failed"))
+            (Ret (Fail msg))))
+    (Ret (Ok 1)))
+
+(Fn db_savepoint ((tx Int) (name Str)) -> Result
+    (If (== (Call db_valid_ident name) 0)
+        (Ret (Fail "invalid savepoint identifier")))
+    (Ret (Call db_tx_exec tx (Cat "SAVEPOINT " name))))
+
+(Fn db_release_savepoint ((tx Int) (name Str)) -> Result
+    (If (== (Call db_valid_ident name) 0)
+        (Ret (Fail "invalid savepoint identifier")))
+    (Ret (Call db_tx_exec tx (Cat "RELEASE SAVEPOINT " name))))
+
+(Fn db_rollback_to ((tx Int) (name Str)) -> Result
+    (If (== (Call db_valid_ident name) 0)
+        (Ret (Fail "invalid savepoint identifier")))
+    (Ret (Call db_tx_exec tx (Cat "ROLLBACK TO SAVEPOINT " name))))

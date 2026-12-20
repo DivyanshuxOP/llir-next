@@ -42,6 +42,7 @@ impl Compiler {
                         | Opcode::FileRead
                         | Opcode::Http
                         | Opcode::SQL
+                        | Opcode::SQLTxQuery
                         | Opcode::ReqMethod
                         | Opcode::ReqPath
                         | Opcode::ReqBody
@@ -349,6 +350,10 @@ impl Compiler {
                         | Opcode::HttpStatus
                         | Opcode::SQLExec
                         | Opcode::SQLId
+                        | Opcode::SQLTxBegin
+                        | Opcode::SQLTxExec
+                        | Opcode::SQLTxCommit
+                        | Opcode::SQLTxRollback
                         | Opcode::UIChecked
                         | Opcode::RespHeader
                         | Opcode::ArgCount,

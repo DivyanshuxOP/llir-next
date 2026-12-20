@@ -1594,6 +1594,129 @@ impl Compiler {
                             ty: ValType::Int,
                         })
                     }
+                    Expr::Atom(Opcode::SQLTxBegin) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxBegin expects (SQLTxBegin db_path)".to_string(),
+                            ));
+                        }
+                        let db = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if db.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxBegin db_path must be Str".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_sql_tx_begin({})", db.code),
+                            ty: ValType::Int,
+                        })
+                    }
+                    Expr::Atom(Opcode::SQLTxExec) => {
+                        if list.len() < 3 {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxExec expects (SQLTxExec tx query [params...])".to_string(),
+                            ));
+                        }
+                        let tx = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let q = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if tx.ty != ValType::Int || q.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxExec expects (Int tx, Str query, ...)".to_string(),
+                            ));
+                        }
+                        if list.len() == 3 {
+                            Ok(LoweredExpr {
+                                code: format!("llir_sql_tx_exec_params({}, {}, 0, NULL)", tx.code, q.code),
+                                ty: ValType::Int,
+                            })
+                        } else {
+                            let mut binds = Vec::new();
+                            for item in &list[3..] {
+                                let p = Self::lower_expr(item, ctx, depth + 1)?;
+                                binds.push(Self::sql_bind_expr(&p)?);
+                            }
+                            Ok(LoweredExpr {
+                                code: format!(
+                                    "llir_sql_tx_exec_params({}, {}, {}, (LlirSqlBind[]){{ {} }})",
+                                    tx.code,
+                                    q.code,
+                                    binds.len(),
+                                    binds.join(", ")
+                                ),
+                                ty: ValType::Int,
+                            })
+                        }
+                    }
+                    Expr::Atom(Opcode::SQLTxQuery) => {
+                        if list.len() < 3 {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxQuery expects (SQLTxQuery tx query [params...])".to_string(),
+                            ));
+                        }
+                        let tx = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        let q = Self::lower_expr(&list[2], ctx, depth + 1)?;
+                        if tx.ty != ValType::Int || q.ty != ValType::Str {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxQuery expects (Int tx, Str query, ...)".to_string(),
+                            ));
+                        }
+                        if list.len() == 3 {
+                            Ok(LoweredExpr {
+                                code: format!("llir_sql_tx_query_params({}, {}, 0, NULL)", tx.code, q.code),
+                                ty: ValType::Str,
+                            })
+                        } else {
+                            let mut binds = Vec::new();
+                            for item in &list[3..] {
+                                let p = Self::lower_expr(item, ctx, depth + 1)?;
+                                binds.push(Self::sql_bind_expr(&p)?);
+                            }
+                            Ok(LoweredExpr {
+                                code: format!(
+                                    "llir_sql_tx_query_params({}, {}, {}, (LlirSqlBind[]){{ {} }})",
+                                    tx.code,
+                                    q.code,
+                                    binds.len(),
+                                    binds.join(", ")
+                                ),
+                                ty: ValType::Str,
+                            })
+                        }
+                    }
+                    Expr::Atom(Opcode::SQLTxCommit) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxCommit expects (SQLTxCommit tx)".to_string(),
+                            ));
+                        }
+                        let tx = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if tx.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxCommit tx handle must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_sql_tx_commit({})", tx.code),
+                            ty: ValType::Int,
+                        })
+                    }
+                    Expr::Atom(Opcode::SQLTxRollback) => {
+                        if list.len() != 2 {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxRollback expects (SQLTxRollback tx)".to_string(),
+                            ));
+                        }
+                        let tx = Self::lower_expr(&list[1], ctx, depth + 1)?;
+                        if tx.ty != ValType::Int {
+                            return Err(CodegenError::CompileError(
+                                "SQLTxRollback tx handle must be Int".to_string(),
+                            ));
+                        }
+                        Ok(LoweredExpr {
+                            code: format!("llir_sql_tx_rollback({})", tx.code),
+                            ty: ValType::Int,
+                        })
+                    }
                     Expr::Atom(Opcode::ReqMethod) => {
                         if list.len() != 1 {
                             return Err(CodegenError::CompileError(

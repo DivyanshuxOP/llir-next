@@ -470,6 +470,16 @@ impl Compiler {
                         Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
                     }
                 }
+                Expr::Atom(Opcode::SQLTxBegin) if list.len() >= 2 => {
+                    Self::hint_param_from_expr(&list[1], ValType::Str, param_names, hints);
+                }
+                Expr::Atom(Opcode::SQLTxExec | Opcode::SQLTxQuery) if list.len() >= 3 => {
+                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
+                    Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);
+                }
+                Expr::Atom(Opcode::SQLTxCommit | Opcode::SQLTxRollback) if list.len() >= 2 => {
+                    Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
+                }
                 Expr::Atom(Opcode::Bind) if list.len() >= 4 => {
                     Self::hint_param_from_expr(&list[1], ValType::Int, param_names, hints);
                     Self::hint_param_from_expr(&list[2], ValType::Str, param_names, hints);

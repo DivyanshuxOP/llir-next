@@ -37,6 +37,11 @@ pub enum Opcode {
     SQL,
     SQLExec,
     SQLId,
+    SQLTxBegin,
+    SQLTxExec,
+    SQLTxQuery,
+    SQLTxCommit,
+    SQLTxRollback,
 
     // JSON
     JGet,

@@ -497,7 +497,14 @@ impl Compiler {
             | Opcode::WSCloseCode
             | Opcode::WSClose => Some("net"),
             Opcode::RespFile => Some("fs"),
-            Opcode::SQL | Opcode::SQLExec | Opcode::SQLId => Some("sqlite"),
+            Opcode::SQL
+            | Opcode::SQLExec
+            | Opcode::SQLId
+            | Opcode::SQLTxBegin
+            | Opcode::SQLTxExec
+            | Opcode::SQLTxQuery
+            | Opcode::SQLTxCommit
+            | Opcode::SQLTxRollback => Some("sqlite"),
             Opcode::GPUInfo
             | Opcode::GPUAvailable
             | Opcode::GPUAdd

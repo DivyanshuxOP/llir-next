@@ -1361,6 +1361,9 @@ impl Compiler {
                     Expr::Atom(
                         Opcode::Http
                         | Opcode::SQLExec
+                        | Opcode::SQLTxExec
+                        | Opcode::SQLTxCommit
+                        | Opcode::SQLTxRollback
                         | Opcode::Sh
                         | Opcode::Mkdir
                         | Opcode::WSSend,

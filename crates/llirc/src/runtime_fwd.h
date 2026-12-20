@@ -390,6 +390,11 @@ extern const char* llir_sql_exec(const char* db_path, const char* query);
 extern const char* llir_sql_exec_params(const char* db_path, const char* query, int nparams, const LlirSqlBind* params);
 extern int llir_sql_stmt_params(const char* db_path, const char* query, int nparams, const LlirSqlBind* params);
 extern int llir_sql_last_id(void);
+extern int llir_sql_tx_begin(const char* db_path);
+extern int llir_sql_tx_exec_params(int tx_id, const char* query, int nparams, const LlirSqlBind* params);
+extern const char* llir_sql_tx_query_params(int tx_id, const char* query, int nparams, const LlirSqlBind* params);
+extern int llir_sql_tx_commit(int tx_id);
+extern int llir_sql_tx_rollback(int tx_id);
 
 extern void llir_win_msg(const char* title, const char* body);
 extern void llir_win_create(const char* title, int width, int height);

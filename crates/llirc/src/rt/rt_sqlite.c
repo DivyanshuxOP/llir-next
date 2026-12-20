@@ -260,7 +260,36 @@ static void llir_sql_clear_worker_stmts(void) {
     }
 }
 
+#define LLIR_SQL_TX_CAP 16
+
+typedef struct LlirSqlTxSlot {
+    sqlite3* db;
+    int active;
+} LlirSqlTxSlot;
+
+static _Thread_local LlirSqlTxSlot llir_sql_tx_slots[LLIR_SQL_TX_CAP];
+
+static void llir_sql_close_all_txs(void) {
+    if (!g_llir_s3.close) return;
+    for (int i = 0; i < LLIR_SQL_TX_CAP; i++) {
+        if (llir_sql_tx_slots[i].active && llir_sql_tx_slots[i].db) {
+            sqlite3* db = llir_sql_tx_slots[i].db;
+            if (g_llir_s3.prepare_v2 && g_llir_s3.step && g_llir_s3.finalize) {
+                sqlite3_stmt* rb = NULL;
+                if (g_llir_s3.prepare_v2(db, "ROLLBACK", -1, &rb, NULL) == 0 && rb) {
+                    g_llir_s3.step(rb);
+                    g_llir_s3.finalize(rb);
+                }
+            }
+            g_llir_s3.close(db);
+        }
+        llir_sql_tx_slots[i].db = NULL;
+        llir_sql_tx_slots[i].active = 0;
+    }
+}
+
 LLIR_FN void llir_sql_close_worker_read_db(void) {
+    llir_sql_close_all_txs();
     llir_sql_clear_worker_stmts();
     if (llir_sql_worker_read_db) g_llir_s3.close(llir_sql_worker_read_db);
     free(llir_sql_worker_read_path);
@@ -640,6 +669,199 @@ LLIR_FN int llir_sql_stmt_params(const char* db_path, const char* query, int npa
 
 LLIR_FN const char* llir_sql_exec(const char* db_path, const char* query) {
     return llir_sql_exec_params(db_path, query, 0, NULL);
+}
+
+static sqlite3* llir_sql_tx_get(int tx_id) {
+    if (tx_id < 1 || tx_id > LLIR_SQL_TX_CAP) return NULL;
+    LlirSqlTxSlot* slot = &llir_sql_tx_slots[tx_id - 1];
+    return (slot->active && slot->db) ? slot->db : NULL;
+}
+
+static int llir_sql_run_simple(sqlite3* db, const char* sql) {
+    if (!db || !sql || !g_llir_s3.prepare_v2 || !g_llir_s3.step || !g_llir_s3.finalize) {
+        return -1;
+    }
+    sqlite3_stmt* stmt = NULL;
+    if (g_llir_s3.prepare_v2(db, sql, -1, &stmt, NULL) != 0 || !stmt) {
+        return -1;
+    }
+    int rc = g_llir_s3.step(stmt);
+    while (rc == 100) {
+        rc = g_llir_s3.step(stmt);
+    }
+    g_llir_s3.finalize(stmt);
+    return (rc == 101) ? 0 : -1;
+}
+
+LLIR_FN int llir_sql_tx_begin(const char* db_path) {
+    if (!db_path) {
+        llir_set_err("sqlite tx begin: null path");
+        return 0;
+    }
+    char safe_db[2048];
+    if (!llir_sql_resolve_db_path(db_path, safe_db, sizeof(safe_db))) {
+        return 0;
+    }
+    if (!llir_s3_ensure()) {
+        llir_set_err("sqlite library unavailable for transactions");
+        return 0;
+    }
+    int slot_idx = -1;
+    for (int i = 0; i < LLIR_SQL_TX_CAP; i++) {
+        if (!llir_sql_tx_slots[i].active) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (slot_idx < 0) {
+        llir_set_err("too many open sqlite transactions");
+        return 0;
+    }
+    sqlite3* db = NULL;
+    if (g_llir_s3.open(safe_db, &db) != 0 || !db) {
+        llir_set_err(db && g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite open failed");
+        if (db) g_llir_s3.close(db);
+        return 0;
+    }
+    llir_sql_apply_conn_pragmas(db, 0);
+    if (llir_sql_run_simple(db, "BEGIN IMMEDIATE") != 0) {
+        llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite BEGIN IMMEDIATE failed");
+        g_llir_s3.close(db);
+        return 0;
+    }
+    llir_sql_tx_slots[slot_idx].db = db;
+    llir_sql_tx_slots[slot_idx].active = 1;
+    return slot_idx + 1;
+}
+
+LLIR_FN int llir_sql_tx_exec_params(int tx_id, const char* query, int nparams, const LlirSqlBind* params) {
+    sqlite3* db = llir_sql_tx_get(tx_id);
+    if (!db || !query) {
+        llir_set_err("invalid sqlite transaction handle");
+        return -1;
+    }
+    sqlite3_stmt* stmt = NULL;
+    if (g_llir_s3.prepare_v2(db, query, -1, &stmt, NULL) != 0 || !stmt) {
+        llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite tx prepare failed");
+        return -1;
+    }
+    if (!llir_s3_bind_params(db, stmt, nparams, params)) {
+        g_llir_s3.finalize(stmt);
+        return -1;
+    }
+    int rc = g_llir_s3.step(stmt);
+    while (rc == 100) {
+        rc = g_llir_s3.step(stmt);
+    }
+    int chg = g_llir_s3.changes ? g_llir_s3.changes(db) : 0;
+    g_llir_tls_sql_changes = chg;
+    g_llir_tls_sql_last_id = g_llir_s3.last_insert_rowid ? (int)g_llir_s3.last_insert_rowid(db) : 0;
+    if (rc != 101) {
+        llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite tx exec failed");
+        chg = -1;
+    }
+    g_llir_s3.finalize(stmt);
+    return chg;
+}
+
+LLIR_FN const char* llir_sql_tx_query_params(int tx_id, const char* query, int nparams, const LlirSqlBind* params) {
+    sqlite3* db = llir_sql_tx_get(tx_id);
+    if (!db || !query) {
+        llir_set_err("invalid sqlite transaction handle");
+        return "[]";
+    }
+    sqlite3_stmt* stmt = NULL;
+    if (g_llir_s3.prepare_v2(db, query, -1, &stmt, NULL) != 0 || !stmt) {
+        llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite tx prepare failed");
+        return "[]";
+    }
+    if (!llir_s3_bind_params(db, stmt, nparams, params)) {
+        g_llir_s3.finalize(stmt);
+        return "[]";
+    }
+    LlirSB sb;
+    llir_sb_init(&sb);
+    llir_sb_append_n(&sb, "[", 1);
+    int ncols = g_llir_s3.column_count(stmt);
+    int first_row = 1;
+    int rc;
+    while ((rc = g_llir_s3.step(stmt)) == 100) {
+        if (!first_row) llir_sb_append_n(&sb, ",", 1);
+        first_row = 0;
+        llir_sb_append_n(&sb, "{", 1);
+        for (int c = 0; c < ncols; c++) {
+            if (c > 0) llir_sb_append_n(&sb, ",", 1);
+            const char* cname = g_llir_s3.column_name(stmt, c);
+            llir_sb_append_json_str(&sb, cname ? cname : "");
+            llir_sb_append_n(&sb, ":", 1);
+            int ctype = g_llir_s3.column_type(stmt, c);
+            char nbuf[64];
+            if (ctype == 1) {
+                snprintf(nbuf, sizeof(nbuf), "%lld", (long long)g_llir_s3.column_int64(stmt, c));
+                llir_sb_append(&sb, nbuf);
+            } else if (ctype == 2) {
+                double fv = g_llir_s3.column_double(stmt, c);
+                if (!isfinite(fv)) {
+                    llir_sb_append(&sb, "null");
+                } else {
+                    snprintf(nbuf, sizeof(nbuf), "%.15g", fv);
+                    llir_sb_append(&sb, nbuf);
+                }
+            } else if (ctype == 5) {
+                llir_sb_append(&sb, "null");
+            } else {
+                const unsigned char* txt = g_llir_s3.column_text(stmt, c);
+                llir_sb_append_json_str(&sb, txt ? (const char*)txt : "");
+            }
+        }
+        llir_sb_append_n(&sb, "}", 1);
+    }
+    llir_sb_append_n(&sb, "]", 1);
+    if (rc != 101 && rc != 100) {
+        llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite tx step error");
+    }
+    g_llir_tls_sql_changes = g_llir_s3.changes ? g_llir_s3.changes(db) : 0;
+    g_llir_tls_sql_last_id = g_llir_s3.last_insert_rowid ? (int)g_llir_s3.last_insert_rowid(db) : 0;
+    g_llir_s3.finalize(stmt);
+    return llir_sb_finish_scratch(&sb);
+}
+
+static int llir_sql_tx_finish(int tx_id, int is_commit) {
+    if (tx_id < 1 || tx_id > LLIR_SQL_TX_CAP) {
+        llir_set_err("invalid sqlite transaction handle");
+        return 0;
+    }
+    LlirSqlTxSlot* slot = &llir_sql_tx_slots[tx_id - 1];
+    if (!slot->active || !slot->db) {
+        llir_set_err("invalid sqlite transaction handle");
+        return 0;
+    }
+    sqlite3* db = slot->db;
+    int ok = 1;
+    if (is_commit) {
+        if (llir_sql_run_simple(db, "COMMIT") != 0) {
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite COMMIT failed");
+            (void)llir_sql_run_simple(db, "ROLLBACK");
+            ok = 0;
+        }
+    } else {
+        if (llir_sql_run_simple(db, "ROLLBACK") != 0) {
+            llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite ROLLBACK failed");
+            ok = 0;
+        }
+    }
+    g_llir_s3.close(db);
+    slot->db = NULL;
+    slot->active = 0;
+    return ok;
+}
+
+LLIR_FN int llir_sql_tx_commit(int tx_id) {
+    return llir_sql_tx_finish(tx_id, 1);
+}
+
+LLIR_FN int llir_sql_tx_rollback(int tx_id) {
+    return llir_sql_tx_finish(tx_id, 0);
 }
 #endif
 
