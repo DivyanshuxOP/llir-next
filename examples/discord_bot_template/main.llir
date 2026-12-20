@@ -1,0 +1,41 @@
+; LLIR Discord Bot Template (BOT07)
+; Fails closed if DISCORD_TOKEN or DISCORD_GUILD_ID is missing.
+; Uses safe least-privilege intents (no MESSAGE_CONTENT by default).
+
+(Import "std/discord.llir")
+(Import "std/discord/framework.llir")
+
+(Fn bot_load_config () -> Result
+    (Set token (Trim (Env "DISCORD_TOKEN")))
+    (Set guild (Trim (Env "DISCORD_GUILD_ID")))
+    (If (== (Len token) 0)
+        (Ret (Fail "missing required env DISCORD_TOKEN")))
+    (If (== (Len guild) 0)
+        (Ret (Fail "missing required env DISCORD_GUILD_ID")))
+    (If (== (Call discord_is_valid_snowflake guild) 0)
+        (Ret (Fail "DISCORD_GUILD_ID must be a valid snowflake")))
+    (Set cfg (M))
+    (MSet cfg "token" token)
+    (MSet cfg "guild_id" guild)
+    (MSet cfg "intents" (Call discord_intents_safe))
+    (Ret (Result cfg)))
+
+(Set cfg_res (Call bot_load_config))
+(If (== (IsOk cfg_res) 0)
+    (Do
+        (P (Cat "CONFIG_ERROR: " (ResultError cfg_res)))
+        (Ret 2)))
+
+(Set bot_cfg (ResultValue cfg_res))
+(Set reg (Call bot_cmd_registry_new))
+(Set reg_r1 (Call bot_cmd_register reg "ping" "Check bot health" "none" "public"))
+(If (== (IsOk reg_r1) 0)
+    (Do
+        (P (Cat "REGISTRY_ERROR: " (ResultError reg_r1)))
+        (Ret 1)))
+
+(Set pol (Call bot_policy_new (Int (MGet bot_cfg "intents")) (Str (MGet bot_cfg "guild_id")) 0))
+(Set can_ping (Call bot_policy_allows_cmd "public" 0))
+(Set can_interaction (Call bot_policy_allows_event pol "INTERACTION_CREATE" (Str (MGet bot_cfg "guild_id")) 0))
+(P (Cat "BOT_TEMPLATE_READY:intents=" (Str (MGet bot_cfg "intents")) ":cmd=" (Str can_ping) ":event=" (Str can_interaction)))
+(Ret 0)
