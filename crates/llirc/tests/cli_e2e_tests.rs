@@ -2167,3 +2167,74 @@ fn test_cli_reference_app_log_analyzer() {
     );
     assert!(stdout.contains("log_analyzer_sum 42"), "stdout={stdout:?}");
 }
+
+#[test]
+fn test_cli_reference_app_notes_app() {
+    let dir = PathBuf::from(format!("target/test_notes_app_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("notes.db");
+    let exe = dir.join(if cfg!(windows) {
+        "notes_app.exe"
+    } else {
+        "notes_app"
+    });
+
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/notes_app/main.llir");
+    let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            src.to_str().unwrap(),
+            "--cap=fs,sqlite",
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build notes_app");
+    assert!(
+        build.status.success(),
+        "notes_app build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let add = Command::new(&exe)
+        .args([
+            "--db",
+            db.to_str().unwrap(),
+            "--cmd",
+            "add",
+            "--text",
+            "hello",
+        ])
+        .output()
+        .expect("notes_app add");
+    assert!(
+        add.status.success() && String::from_utf8_lossy(&add.stdout).trim() == "saved",
+        "add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let count = Command::new(&exe)
+        .args(["--db", db.to_str().unwrap(), "--cmd", "count"])
+        .output()
+        .expect("notes_app count");
+    assert!(
+        count.status.success() && String::from_utf8_lossy(&count.stdout).trim() == "1",
+        "count failed"
+    );
+
+    let list = Command::new(&exe)
+        .args(["--db", db.to_str().unwrap(), "--cmd", "list"])
+        .output()
+        .expect("notes_app list");
+    assert!(
+        list.status.success() && String::from_utf8_lossy(&list.stdout).contains("1: hello"),
+        "list failed"
+    );
+
+    let bad = Command::new(&exe)
+        .args(["--db", db.to_str().unwrap(), "--cmd", "bogus"])
+        .output()
+        .expect("notes_app bogus");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!bad.status.success(), "unknown cmd must exit nonzero");
+}
