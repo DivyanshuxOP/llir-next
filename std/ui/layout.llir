@@ -1,0 +1,103 @@
+; LLIR Desktop Framework: Flexbox, Grid, Constraint & Responsive Layout Engine (std/ui/layout.llir)
+
+(Fn ui_rect ((x Int) (y Int) (w Int) (h Int)) -> Dyn
+    (Set r (M))
+    (MSet r "x" x)
+    (MSet r "y" y)
+    (MSet r "w" (If (< w 0) 0 w))
+    (MSet r "h" (If (< h 0) 0 h))
+    (Ret r))
+
+(Fn ui_clamp_size ((val Int) (min_v Int) (max_v Int)) -> Int
+    (Set out val)
+    (If (< out min_v) (Set out min_v))
+    (If (And (> max_v 0) (> out max_v)) (Set out max_v))
+    (Ret out))
+
+(Fn ui_pad ((rect Dyn) (top Int) (right Int) (bottom Int) (left Int)) -> Dyn
+    (Set nx (+ (Int (MGet rect "x")) left))
+    (Set ny (+ (Int (MGet rect "y")) top))
+    (Set nw (- (- (Int (MGet rect "w")) left) right))
+    (Set nh (- (- (Int (MGet rect "h")) top) bottom))
+    (Ret (Call ui_rect nx ny nw nh)))
+
+(Fn ui_flex_axis ((x Int) (y Int) (w Int) (h Int) (sizes Dyn) (gap Int) (is_row Int)) -> Dyn
+    (Set out (V))
+    (Set n (VLen sizes))
+    (If (== n 0) (Ret out))
+    (Set main_total (If (!= is_row 0) w h))
+    (Set total_gap (If (> n 1) (* (- n 1) gap) 0))
+    (Set fixed_sum 0)
+    (Set flex_sum 0)
+    (For i 0 n
+        (Set sv (Int (VGet sizes i)))
+        (If (< sv 0)
+            (Set flex_sum (+ flex_sum (- 0 sv)))
+            (Set fixed_sum (+ fixed_sum sv))))
+    (Set avail (- (- main_total total_gap) fixed_sum))
+    (If (< avail 0) (Set avail 0))
+    (Set cursor (If (!= is_row 0) x y))
+    (For j 0 n
+        (Set sj (Int (VGet sizes j)))
+        (Set sz 0)
+        (If (< sj 0)
+            (Set sz (If (> flex_sum 0) (/ (* avail (- 0 sj)) flex_sum) 0))
+            (Set sz sj))
+        (If (!= is_row 0)
+            (Push out (Call ui_rect cursor y sz h))
+            (Push out (Call ui_rect x cursor w sz)))
+        (Set cursor (+ (+ cursor sz) gap)))
+    (Ret out))
+
+(Fn ui_flex_row ((rect Dyn) (sizes Dyn) (gap Int)) -> Dyn
+    (Ret (Call ui_flex_axis
+        (Int (MGet rect "x")) (Int (MGet rect "y"))
+        (Int (MGet rect "w")) (Int (MGet rect "h"))
+        sizes gap 1)))
+
+(Fn ui_flex_col ((rect Dyn) (sizes Dyn) (gap Int)) -> Dyn
+    (Ret (Call ui_flex_axis
+        (Int (MGet rect "x")) (Int (MGet rect "y"))
+        (Int (MGet rect "w")) (Int (MGet rect "h"))
+        sizes gap 0)))
+
+(Fn ui_grid ((rect Dyn) (cols Int) (rows Int) (gap_x Int) (gap_y Int)) -> Dyn
+    (Set out (V))
+    (If (Or (<= cols 0) (<= rows 0)) (Ret out))
+    (Set bx (Int (MGet rect "x")))
+    (Set by (Int (MGet rect "y")))
+    (Set bw (Int (MGet rect "w")))
+    (Set bh (Int (MGet rect "h")))
+    (Set cw (/ (- bw (* (- cols 1) gap_x)) cols))
+    (Set ch (/ (- bh (* (- rows 1) gap_y)) rows))
+    (If (< cw 0) (Set cw 0))
+    (If (< ch 0) (Set ch 0))
+    (For rr 0 rows
+        (For cc 0 cols
+            (Set cx (+ bx (* cc (+ cw gap_x))))
+            (Set cy (+ by (* rr (+ ch gap_y))))
+            (Push out (Call ui_rect cx cy cw ch))))
+    (Ret out))
+
+(Fn ui_adaptive_cols ((avail_w Int) (min_card_w Int) (max_cols Int)) -> Int
+    (If (Or (<= avail_w 0) (<= min_card_w 0)) (Ret 1))
+    (Set cols (/ avail_w min_card_w))
+    (If (< cols 1) (Set cols 1))
+    (If (And (> max_cols 0) (> cols max_cols)) (Set cols max_cols))
+    (Ret cols))
+
+(Fn ui_scroll_viewport ((rect Dyn) (content_h Int) (scroll_y Int)) -> Dyn
+    (Set vh (Int (MGet rect "h")))
+    (Set max_s (- content_h vh))
+    (If (< max_s 0) (Set max_s 0))
+    (Set sy scroll_y)
+    (If (< sy 0) (Set sy 0))
+    (If (> sy max_s) (Set sy max_s))
+    (Set ratio 100)
+    (If (And (> content_h 0) (> content_h vh))
+        (Set ratio (/ (* vh 100) content_h)))
+    (Set res (M))
+    (MSet res "scroll_y" sy)
+    (MSet res "max_scroll" max_s)
+    (MSet res "visible_ratio_pct" ratio)
+    (Ret res))

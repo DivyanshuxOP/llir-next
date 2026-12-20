@@ -325,6 +325,7 @@ pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/json.llir" => Some(include_str!("../../../std/json.llir")),
         "std/http.llir" => Some(include_str!("../../../std/http.llir")),
         "std/sqlite.llir" => Some(include_str!("../../../std/sqlite.llir")),
+        "std/db/migrate.llir" => Some(include_str!("../../../std/db/migrate.llir")),
         "std/fs.llir" => Some(include_str!("../../../std/fs.llir")),
         "std/env.llir" => Some(include_str!("../../../std/env.llir")),
         "std/result.llir" => Some(include_str!("../../../std/result.llir")),
@@ -356,6 +357,7 @@ pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/metrics.llir" => Some(include_str!("../../../std/metrics.llir")),
         "std/cli/args.llir" => Some(include_str!("../../../std/cli/args.llir")),
         "std/ui.llir" => Some(include_str!("../../../std/ui.llir")),
+        "std/ui/layout.llir" => Some(include_str!("../../../std/ui/layout.llir")),
         _ => None,
     }
 }

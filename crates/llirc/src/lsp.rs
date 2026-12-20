@@ -952,6 +952,7 @@ fn build_completion_result(uri: &str, text: &str) -> String {
         "std/json.llir",
         "std/http.llir",
         "std/sqlite.llir",
+        "std/db/migrate.llir",
         "std/fs.llir",
         "std/env.llir",
         "std/result.llir",
@@ -983,6 +984,7 @@ fn build_completion_result(uri: &str, text: &str) -> String {
         "std/metrics.llir",
         "std/cli/args.llir",
         "std/ui.llir",
+        "std/ui/layout.llir",
     ];
     for m in STD_MODULES {
         items.push(format!(

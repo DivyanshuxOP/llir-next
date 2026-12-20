@@ -1,0 +1,77 @@
+; LLIR Database Framework: Transactional Migrations & Pagination (std/db/migrate.llir)
+
+(Import "std/sqlite.llir")
+
+(Fn db_mig_init ((db_path Str)) -> Result
+    (Ret (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)")))
+
+(Fn db_mig_apply ((db_path Str) (version Int) (name Str) (up_sql Str)) -> Result
+    (If (Or (<= version 0) (== (Len name) 0))
+        (Ret (Fail "invalid migration version or name")))
+    (Set cur (Call db_schema_version db_path))
+    (If (>= cur version)
+        (Ret (Ok 0)))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "migration tx begin failed")))
+    (ErrClr)
+    (Set up_rc (SQLTxExec tx up_sql))
+    (If (< up_rc 0)
+        (Do
+            (Set em (Err))
+            (SQLTxRollback tx)
+            (Ret (Fail (Cat "migration up failed: " em)))))
+    (Set now (Epoch))
+    (Set rec_rc (SQLTxExec tx
+        "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
+        version name now))
+    (If (< rec_rc 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "migration metadata insert failed"))))
+    (Set ver_rc (SQLTxExec tx (Cat "PRAGMA user_version = " (Str version))))
+    (If (< ver_rc 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "migration user_version update failed"))))
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "migration commit failed")))
+    (Ret (Ok 1)))
+
+(Fn db_mig_rollback ((db_path Str) (version Int) (target_version Int) (down_sql Str)) -> Result
+    (If (Or (<= version 0) (< target_version 0))
+        (Ret (Fail "invalid rollback version")))
+    (Set cur (Call db_schema_version db_path))
+    (If (< cur version)
+        (Ret (Ok 0)))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "rollback tx begin failed")))
+    (ErrClr)
+    (Set dn_rc (SQLTxExec tx down_sql))
+    (If (< dn_rc 0)
+        (Do
+            (Set em (Err))
+            (SQLTxRollback tx)
+            (Ret (Fail (Cat "migration down failed: " em)))))
+    (SQLTxExec tx "DELETE FROM schema_migrations WHERE version = ?" version)
+    (Set ver_rc (SQLTxExec tx (Cat "PRAGMA user_version = " (Str target_version))))
+    (If (< ver_rc 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "rollback user_version update failed"))))
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "rollback commit failed")))
+    (Ret (Ok 1)))
+
+(Fn db_page_bounds ((page Int) (page_size Int) (max_size Int)) -> Dyn
+    (Set p (If (< page 1) 1 page))
+    (Set ps page_size)
+    (If (< ps 1) (Set ps 20))
+    (If (And (> max_size 0) (> ps max_size)) (Set ps max_size))
+    (Set offset (* (- p 1) ps))
+    (Set res (M))
+    (MSet res "limit" ps)
+    (MSet res "offset" offset)
+    (Ret res))
