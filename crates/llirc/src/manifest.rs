@@ -577,3 +577,140 @@ pub fn sync_or_verify_lockfile(
     }
     Ok(())
 }
+
+/// Verify that every dependency locked in `llir.lock` is present in `cache_dir`
+/// with a matching SHA-256 digest (for offline builds).
+pub fn verify_offline_cache(manifest_path: &Path, cache_dir: &Path) -> Result<Vec<String>, String> {
+    let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let lock_path = base_dir.join("llir.lock");
+    let locked = parse_lockfile(&lock_path)?;
+    let mut missing = Vec::new();
+    let mut verified = Vec::new();
+
+    for (name, pkg) in &locked {
+        let cached_dir = cache_dir.join(name);
+        if !cached_dir.is_dir() {
+            missing.push(format!("{name} ({})", pkg.digest));
+            continue;
+        }
+        let synth = ManifestDep {
+            name: name.clone(),
+            path: Some(PathBuf::from(name)),
+            git: None,
+            rev: None,
+        };
+        let (_, actual_digest) = compute_dep_record(cache_dir, &synth)?;
+        if pkg.digest.starts_with("sha256:") && actual_digest != pkg.digest {
+            return Err(format!(
+                "Offline cache digest mismatch for '{name}': expected {}, found {}",
+                pkg.digest, actual_digest
+            ));
+        }
+        verified.push(name.clone());
+    }
+
+    if !missing.is_empty() {
+        return Err(format!(
+            "Offline cache missing dependencies: {}",
+            missing.join(", ")
+        ));
+    }
+    Ok(verified)
+}
+
+#[cfg(test)]
+mod pkg_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp(prefix: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("{prefix}_{}_{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pkg03_offline_cache_empty_warm_and_partial() {
+        let ws = tmp("llir_pkg03");
+        let app = ws.join("app");
+        let dep = app.join("vendor").join("util");
+        let cache = ws.join("cache");
+        fs::create_dir_all(&dep).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(dep.join("lib.llir"), "(Fn add_one ((x Int)) -> Int (Ret (+ x 1)))\n").unwrap();
+        let manifest_path = app.join("llir.toml");
+        fs::write(
+            &manifest_path,
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = \"vendor/util\"\n",
+        )
+        .unwrap();
+
+        let m = load_manifest(&manifest_path).unwrap();
+        sync_or_verify_lockfile(&manifest_path, &m, false).unwrap();
+
+        // Empty cache lists missing item
+        let empty_err = verify_offline_cache(&manifest_path, &cache).unwrap_err();
+        assert!(empty_err.contains("util"), "got: {empty_err}");
+
+        // Warm cache verifies digest match
+        let cached_util = cache.join("util");
+        fs::create_dir_all(&cached_util).unwrap();
+        fs::copy(dep.join("lib.llir"), cached_util.join("lib.llir")).unwrap();
+        let ok = verify_offline_cache(&manifest_path, &cache).unwrap();
+        assert_eq!(ok, vec!["util".to_string()]);
+
+        // Partial/tampered artifact rejected
+        fs::write(cached_util.join("lib.llir"), "(Fn add_one").unwrap();
+        let bad_err = verify_offline_cache(&manifest_path, &cache).unwrap_err();
+        assert!(bad_err.contains("digest mismatch"), "got: {bad_err}");
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pkg05_workspace_shared_module_propagation_and_conflict() {
+        let ws = tmp("llir_pkg05");
+        let app_a = ws.join("app_a");
+        let app_b = ws.join("app_b");
+        for app in [&app_a, &app_b] {
+            let shared = app.join("deps").join("shared");
+            fs::create_dir_all(&shared).unwrap();
+            fs::write(shared.join("mod.llir"), "(Fn ver () -> Int (Ret 1))\n").unwrap();
+            fs::write(
+                app.join("llir.toml"),
+                "name = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nshared = \"deps/shared\"\n",
+            )
+            .unwrap();
+        }
+
+        let m_a = load_manifest(&app_a.join("llir.toml")).unwrap();
+        let m_b = load_manifest(&app_b.join("llir.toml")).unwrap();
+        sync_or_verify_lockfile(&app_a.join("llir.toml"), &m_a, false).unwrap();
+        sync_or_verify_lockfile(&app_b.join("llir.toml"), &m_b, false).unwrap();
+
+        let lock_a = parse_lockfile(&app_a.join("llir.lock")).unwrap();
+        let lock_b = parse_lockfile(&app_b.join("llir.lock")).unwrap();
+        assert_eq!(lock_a["shared"].digest, lock_b["shared"].digest);
+
+        // Mutate shared dep in app_b -> --locked detects drift/conflict immediately
+        fs::write(
+            app_b.join("deps").join("shared").join("mod.llir"),
+            "(Fn ver () -> Int (Ret 2))\n",
+        )
+        .unwrap();
+        let drift = sync_or_verify_lockfile(&app_b.join("llir.toml"), &m_b, true).unwrap_err();
+        assert!(drift.contains("Lockfile mismatch"), "got: {drift}");
+
+        // Refresh app_b lockfile -> digests now intentionally differ from app_a
+        fs::remove_file(app_b.join("llir.lock")).unwrap();
+        sync_or_verify_lockfile(&app_b.join("llir.toml"), &m_b, false).unwrap();
+        let lock_b2 = parse_lockfile(&app_b.join("llir.lock")).unwrap();
+        assert_ne!(lock_a["shared"].digest, lock_b2["shared"].digest);
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+}
