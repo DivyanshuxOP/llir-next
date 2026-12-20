@@ -1103,16 +1103,103 @@ LLIR_FN const char* llir_read_file_str(const char* path) {
 }
 
 LLIR_FN void llir_write_file_str(const char* path, const char* content) {
-    if (!content) return;
-    FILE* f = llir_fs_fopen_safe(path, "wb");
-    if (!f) {
+    if (!path || path[0] == '\0' || !content) return;
+    char safe_path[2048];
+    if (!llir_fs_resolve_safe(path, safe_path, sizeof(safe_path))) {
+        llir_set_err("file path outside fs-root");
         return;
     }
     size_t len = strlen(content);
-    if (len > 0) {
-        fwrite(content, 1, len, f);
+    char tmp_rel[2048];
+    char tmp_abs[2200];
+#ifdef _WIN32
+    unsigned long pid = (unsigned long)GetCurrentProcessId();
+#else
+    unsigned long pid = (unsigned long)getpid();
+#endif
+    int n_rel = snprintf(tmp_rel, sizeof(tmp_rel), "%s.llir.%lu.tmp", path, pid);
+    int n_abs = snprintf(tmp_abs, sizeof(tmp_abs), "%s.llir.%lu.tmp", safe_path, pid);
+    if (n_rel <= 0 || (size_t)n_rel >= sizeof(tmp_rel) || n_abs <= 0 || (size_t)n_abs >= sizeof(tmp_abs)) {
+        llir_set_err("file temp path too long");
+        return;
     }
-    fclose(f);
+#ifdef LLIR_STORAGE_FAULT_INJECTION
+    const char* fault = getenv("LLIR_FS_TEST_FAULT");
+    if (fault && strcmp(fault, "enospc") == 0) {
+        llir_set_err("simulated full disk (ENOSPC)");
+        return;
+    }
+#endif
+    FILE* f = llir_fs_fopen_safe(tmp_rel, "wb");
+    if (!f) {
+        llir_set_err("file temp open failed");
+        return;
+    }
+    int ok = 1;
+#ifdef LLIR_STORAGE_FAULT_INJECTION
+    if (fault && strcmp(fault, "short_write") == 0) {
+        size_t half = len > 0 ? len / 2 : 0;
+        if (half > 0) (void)fwrite(content, 1, half, f);
+        ok = 0;
+        llir_set_err("simulated short write");
+    } else
+#endif
+    if (len > 0) {
+        size_t written = fwrite(content, 1, len, f);
+        if (written != len || ferror(f)) {
+            ok = 0;
+            llir_set_err("file write failed");
+        }
+    }
+    if (ok) {
+#ifdef LLIR_STORAGE_FAULT_INJECTION
+        if (fault && strcmp(fault, "flush_fail") == 0) {
+            ok = 0;
+            llir_set_err("simulated flush failure");
+        } else
+#endif
+        if (fflush(f) != 0) {
+            ok = 0;
+            llir_set_err("file flush failed");
+        }
+    }
+#ifdef _WIN32
+    if (ok && _commit(_fileno(f)) != 0) {
+        ok = 0;
+        llir_set_err("file sync failed");
+    }
+#else
+    if (ok && fsync(fileno(f)) != 0) {
+        ok = 0;
+        llir_set_err("file sync failed");
+    }
+#endif
+    if (fclose(f) != 0 && ok) {
+        ok = 0;
+        llir_set_err("file close failed");
+    }
+    if (!ok) {
+        (void)remove(tmp_abs);
+        return;
+    }
+#ifdef LLIR_STORAGE_FAULT_INJECTION
+    if (fault && strcmp(fault, "rename_fail") == 0) {
+        (void)remove(tmp_abs);
+        llir_set_err("simulated interrupted rename");
+        return;
+    }
+#endif
+#ifdef _WIN32
+    if (!MoveFileExA(tmp_abs, safe_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        (void)remove(tmp_abs);
+        llir_set_err("file atomic rename failed");
+    }
+#else
+    if (rename(tmp_abs, safe_path) != 0) {
+        (void)remove(tmp_abs);
+        llir_set_err("file atomic rename failed");
+    }
+#endif
 }
 
 LLIR_FN void llir_append_file_str(const char* path, const char* content) {
