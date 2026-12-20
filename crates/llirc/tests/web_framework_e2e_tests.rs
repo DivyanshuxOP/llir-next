@@ -141,10 +141,14 @@ fn test_web06_durable_idempotent_jobs() {
 (Set j3 (Int (ResultValue (Call web_job_enqueue db "idem-dead" "fail_job" "{}" 1))))
 (Set c3 (Call web_job_claim db))
 (Set f3 (Str (ResultValue (Call web_job_fail db j3 "fatal"))))
-(P (Cat (Str same_id) ":" (Str c1_ok) ":" f1 ":" (Str c2_ok) ":" (Str eff1) ":" (Str eff2) ":" f3))
+(Set j4 (Int (ResultValue (Call web_job_enqueue db "idem-crash" "crash_job" "{}" 2))))
+(Set c4 (Call web_job_claim db))
+(Set rq (Int (ResultValue (Call web_job_requeue_stale db (+ (Epoch) 1)))))
+(Set c4_after (IsOk (Call web_job_claim db)))
+(P (Cat (Str same_id) ":" (Str c1_ok) ":" f1 ":" (Str c2_ok) ":" (Str eff1) ":" (Str eff2) ":" f3 ":" (Str rq) ":" (Str c4_after)))
 "#;
     let (ok, stdout, stderr) = run_llir(&dir, "web06.llir", src, "sqlite");
     assert!(ok, "web06 failed.\nstdout: {}\nstderr: {}", stdout, stderr);
-    assert_eq!(stdout, "1:1:pending:1:1:0:dead");
+    assert_eq!(stdout, "1:1:pending:1:1:0:dead:1:1");
     let _ = fs::remove_dir_all(&dir);
 }

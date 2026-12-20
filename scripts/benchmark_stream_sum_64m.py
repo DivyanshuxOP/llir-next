@@ -257,7 +257,8 @@ def main() -> int:
             llir_ms = statistics.median(r["elapsed_ms"] for r in llir_runs)
             llir_peaks = [r["peak_rss_bytes"] for r in llir_runs if r["peak_rss_bytes"] is not None]
             llir_result = {
-                "temp_heap_bytes": 0,
+                "temp_heap_bytes": None,
+                "temp_heap_measurement": "not_instrumented_uses_64k_stack_plus_libc_stdio",
                 "stack_buffer_bytes": 65536,
                 "median_elapsed_ms": round(llir_ms, 3),
                 "median_peak_rss_bytes": int(statistics.median(llir_peaks)) if llir_peaks else None,
@@ -272,7 +273,8 @@ def main() -> int:
                 "samples": base_runs,
             },
             "candidate_streaming_c11": {
-                "temp_heap_bytes": 0,
+                "temp_heap_bytes": None,
+                "temp_heap_measurement": "not_instrumented_uses_64k_stack_plus_libc_stdio",
                 "stack_buffer_bytes": 65536,
                 "median_elapsed_ms": round(strm_ms, 3),
                 "median_peak_rss_bytes": int(statistics.median(strm_peaks)) if strm_peaks else None,

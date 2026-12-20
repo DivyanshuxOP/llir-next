@@ -1219,6 +1219,25 @@ LLIR_FN int llir_file_exists(const char* path) {
     return llir_fs_exists_safe(path);
 }
 
+static int llir_fsum_add_checked(int64_t* sum, uint64_t acc, int neg) {
+    int64_t v = 0;
+    if (neg) {
+        if (acc > (uint64_t)INT64_MAX + 1U) return 0;
+        if (acc == (uint64_t)INT64_MAX + 1U) {
+            v = INT64_MIN;
+        } else {
+            v = -(int64_t)acc;
+        }
+    } else {
+        if (acc > (uint64_t)INT64_MAX) return 0;
+        v = (int64_t)acc;
+    }
+    if (v > 0 && *sum > INT64_MAX - v) return 0;
+    if (v < 0 && *sum < INT64_MIN - v) return 0;
+    *sum += v;
+    return 1;
+}
+
 LLIR_FN LlirVal llir_file_sum_ints(const char* path) {
     if (!path || path[0] == '\0') {
         return llir_result_fail("invalid path");
@@ -1243,8 +1262,10 @@ LLIR_FN LlirVal llir_file_sum_ints(const char* path) {
                         fclose(f);
                         return llir_result_fail("malformed integer");
                     }
-                    int64_t v = neg ? -(int64_t)acc : (int64_t)acc;
-                    sum += v;
+                    if (!llir_fsum_add_checked(&sum, acc, neg)) {
+                        fclose(f);
+                        return llir_result_fail("integer overflow");
+                    }
                     in_num = 0;
                     neg = 0;
                     saw_digit = 0;
@@ -1283,8 +1304,10 @@ LLIR_FN LlirVal llir_file_sum_ints(const char* path) {
             fclose(f);
             return llir_result_fail("malformed integer");
         }
-        int64_t v = neg ? -(int64_t)acc : (int64_t)acc;
-        sum += v;
+        if (!llir_fsum_add_checked(&sum, acc, neg)) {
+            fclose(f);
+            return llir_result_fail("integer overflow");
+        }
     }
     fclose(f);
     return llir_result_ok(llir_val_int((long long)sum));

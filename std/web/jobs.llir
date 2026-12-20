@@ -93,3 +93,22 @@
     (If (== (SQLTxCommit tx) 0)
         (Ret (Fail "job fail commit failed")))
     (Ret (Ok next_status)))
+
+(Fn web_job_requeue_stale ((db_path Str) (stale_before_epoch Int)) -> Result
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "job requeue tx begin failed")))
+    (Set now (Epoch))
+    (Set chg (SQLTxExec tx
+        "UPDATE web_jobs SET status = 'pending', updated_at = ? WHERE status = 'running' AND updated_at <= ? AND attempts < max_attempts"
+        now stale_before_epoch))
+    (If (< chg 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "job requeue failed"))))
+    (SQLTxExec tx
+        "UPDATE web_jobs SET status = 'dead', updated_at = ? WHERE status = 'running' AND updated_at <= ? AND attempts >= max_attempts"
+        now stale_before_epoch)
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "job requeue commit failed")))
+    (Ret (Ok chg)))
