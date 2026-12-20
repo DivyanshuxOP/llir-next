@@ -44,3 +44,14 @@
     (If (> (Len err_msg) 0)
         (Ret (Fail "database unavailable")))
     (Ret (Ok 1)))
+
+(Fn db_schema_version ((db_path Str)) -> Int
+    (Set rows (Call db_query_rows db_path "PRAGMA user_version"))
+    (If (== (VLen rows) 0)
+        (Ret 0))
+    (Ret (Int (MGet (VGet rows 0) "user_version"))))
+
+(Fn db_set_schema_version ((db_path Str) (version Int)) -> Result
+    (If (< version 0)
+        (Ret (Fail "schema version must be non-negative")))
+    (Ret (Call db_exec_res db_path (Cat "PRAGMA user_version = " (Str version)))))
