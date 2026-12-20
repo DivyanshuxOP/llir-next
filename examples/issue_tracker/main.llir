@@ -1,0 +1,156 @@
+; Reference App #2: Native Issue Tracker (SSR + Forms + CSRF + SQLite + JSON API + Metrics)
+; Build: llirc examples/issue_tracker/main.llir --fast --cap=fs,net,sqlite,env -o issue_tracker
+; Run:   WEB_ENV=dev WEB_PORT=18950 WEB_DB=issues.db ./issue_tracker
+
+(Import "std/web/http.llir")
+(Import "std/web/html.llir")
+(Import "std/web/form.llir")
+(Import "std/web/cookie.llir")
+(Import "std/web/security.llir")
+(Import "std/sqlite.llir")
+(Import "std/env.llir")
+(Import "std/metrics.llir")
+
+(Set web_host (Env "WEB_HOST" "127.0.0.1"))
+(Set web_port (Call env_int_or "WEB_PORT" 8080))
+(If (Or (< web_port 1) (> web_port 65535))
+    (Do
+        (P "ERROR: WEB_PORT must be 1..=65535\n")
+        (Ret 1)))
+(Set web_db (Env "WEB_DB" "issues.db"))
+(Set web_env (Lower (Trim (Env "WEB_ENV" "production"))))
+(Set is_dev (Or (EqS web_env "dev") (EqS web_env "development")))
+(Set csrf_secret (Env "WEB_CSRF_SECRET" ""))
+(If (== is_dev 1)
+    (Do
+        (If (== (Len csrf_secret) 0)
+            (Set csrf_secret "llir-issue-tracker-dev-secret")))
+    (Do
+        (If (< (Len csrf_secret) 32)
+            (Do
+                (P "ERROR: WEB_CSRF_SECRET (>= 32 bytes) required outside WEB_ENV=dev\n")
+                (Ret 1)))))
+(Set secure_cookies (Call env_int_or "WEB_SECURE_COOKIES" 0))
+(If (And (== is_dev 0) (!= secure_cookies 1))
+    (Do
+        (P "ERROR: WEB_SECURE_COOKIES=1 required outside WEB_ENV=dev\n")
+        (Ret 1)))
+
+(Set pragma_res (Call db_configure_pragmas web_db 5000 1))
+(If (Not (IsOk pragma_res))
+    (Do
+        (P "ERROR: SQLite pragma setup failed\n")
+        (Ret 1)))
+(ErrClr)
+(SQLExec web_db "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
+(If (> (Len (Err)) 0)
+    (Do
+        (P "ERROR: SQLite schema initialization failed\n")
+        (Ret 1)))
+
+(Fn render_issues ((db_path Str) (csrf_tok Str)) -> Str
+    (Set rows (Call db_query_rows db_path "SELECT id, title, status FROM issues ORDER BY id DESC LIMIT 50"))
+    (Set n (VLen rows))
+    (If (== n 0)
+        (Ret (Call web_tag "p" "" (Call web_text "No issues yet."))))
+    (Set items "")
+    (For i 0 n
+        (Set row (VGet rows i))
+        (Set id_str (Str (MGet row "id")))
+        (Set title_safe (Call web_text (Str (MGet row "title"))))
+        (Set status_safe (Call web_text (Str (MGet row "status"))))
+        (Set close_btn "")
+        (If (EqS (Str (MGet row "status")) "open")
+            (Set close_btn (Call web_tag "form" " method=\"POST\" action=\"/issues/close\""
+                (Cat "<input type=\"hidden\" name=\"csrf\" value=\"" (Call web_html_escape csrf_tok) "\">"
+                     "<input type=\"hidden\" name=\"id\" value=\"" (Call web_html_escape id_str) "\">"
+                     "<button type=\"submit\">Close</button>"))))
+        (Set line (Cat (Call web_tag "strong" "" (Cat "#" id_str)) " [" status_safe "] " title_safe " " close_btn))
+        (Set items (Cat items (Call web_tag "li" "" line))))
+    (Ret (Call web_tag "ul" "" items)))
+
+(Fn handle_index ((db_path Str) (secret Str) (sec_cookie Int)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Do
+            (Set sid (UUID))
+            (Try (Call web_set_cookie "sid" sid "/" 3600 1 sec_cookie "Lax"))))
+    (Set tok_v (Try (Call web_csrf_issue secret sid)))
+    (Set tok (Str tok_v))
+    (Set form_html (Call web_tag "form" " method=\"POST\" action=\"/issues\""
+        (Cat "<input type=\"hidden\" name=\"csrf\" value=\"" (Call web_html_escape tok) "\">"
+             "<input type=\"text\" name=\"title\" placeholder=\"Issue title\" required>"
+             "<button type=\"submit\">Create Issue</button>")))
+    (Set body_html (Cat
+        (Call web_tag "h1" "" (Call web_text "LLIR Issue Tracker"))
+        form_html
+        (Call web_tag "h2" "" (Call web_text "Issues"))
+        (Call render_issues db_path tok)))
+    (Call web_stage_security_headers)
+    (Call web_html_ok (Call web_page "LLIR Issue Tracker" "" body_html))
+    (Ret (Ok 1)))
+
+(Fn handle_create ((db_path Str) (secret Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Ret (Fail "missing session cookie")))
+    (Set form (Try (Call web_form_parse (Call http_body) (Call http_header "Content-Type"))))
+    (Set tok_v (Try (Call web_form_required form "csrf")))
+    (Set tok (Str tok_v))
+    (Try (Call web_csrf_verify secret sid tok 3600))
+    (Set title_v (Try (Call web_form_required form "title")))
+    (Set title (Str title_v))
+    (Try (Call web_form_str_len title "title" 2 120))
+    (ErrClr)
+    (SQLExec db_path "INSERT INTO issues (title, status) VALUES (?, 'open')" title)
+    (If (> (Len (Err)) 0)
+        (Ret (Fail (Err))))
+    (Call web_redirect "/" 302)
+    (Ret (Ok 1)))
+
+(Fn handle_close ((db_path Str) (secret Str)) -> Result
+    (Set sid (Call web_cookie_get (Call http_header "Cookie") "sid"))
+    (If (== (Len sid) 0)
+        (Ret (Fail "missing session cookie")))
+    (Set form (Try (Call web_form_parse (Call http_body) (Call http_header "Content-Type"))))
+    (Set tok_v (Try (Call web_form_required form "csrf")))
+    (Set tok (Str tok_v))
+    (Try (Call web_csrf_verify secret sid tok 3600))
+    (Set id_v (Try (Call web_form_required form "id")))
+    (Set id_str (Str id_v))
+    (Set id_num (Int id_str))
+    (If (< id_num 1)
+        (Ret (Fail "invalid issue id")))
+    (ErrClr)
+    (SQLExec db_path "UPDATE issues SET status = 'closed' WHERE id = ?" (Str id_num))
+    (If (> (Len (Err)) 0)
+        (Ret (Fail (Err))))
+    (Call web_redirect "/" 302)
+    (Ret (Ok 1)))
+
+(Serve (Str web_host) web_port
+    (Route "GET" "/"
+        (Set res (Call handle_index web_db csrf_secret secure_cookies))
+        (If (Not (IsOk res))
+            (Call web_html_status 500 (Call web_page "Error" "" (Call web_tag "p" "" (Call web_text (ResultError res)))))))
+    (Route "POST" "/issues"
+        (Set res (Call handle_create web_db csrf_secret))
+        (If (Not (IsOk res))
+            (Call web_html_status 400 (Call web_page "Validation Error" "" (Call web_tag "p" "" (Call web_text (ResultError res)))))))
+    (Route "POST" "/issues/close"
+        (Set res (Call handle_close web_db csrf_secret))
+        (If (Not (IsOk res))
+            (Call web_html_status 400 (Call web_page "Validation Error" "" (Call web_tag "p" "" (Call web_text (ResultError res)))))))
+    (Route "GET" "/api/issues"
+        (Set rows (Call db_query_rows web_db "SELECT id, title, status FROM issues ORDER BY id DESC LIMIT 50"))
+        (Call http_json_val 200 (M "ok" 1 "count" (VLen rows) "issues" rows)))
+    (Route "GET" "/api/healthz"
+        (Set hc (Call db_health_check web_db))
+        (If (IsOk hc)
+            (Call http_json_val 200 (M "ok" 1 "service" "llir-issue-tracker" "db" "ok"))
+            (Call http_json_val 503 (M "ok" 0 "service" "llir-issue-tracker" "db" "unavailable"))))
+    (Route "GET" "/metrics"
+        (Set rows (Call db_query_rows web_db "SELECT id FROM issues"))
+        (Set out (Cat (Call prom_help "issue_tracker_total" "gauge" "Total issues stored")
+                      (Call prom_sample "issue_tracker_total" (VLen rows))))
+        (Resp 200 "text/plain; version=0.0.4; charset=utf-8" out)))
