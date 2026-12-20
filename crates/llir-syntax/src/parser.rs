@@ -318,7 +318,7 @@ fn read_source_bounded(path: &Path, remaining_source_bytes: &mut usize) -> Resul
     Ok(source)
 }
 
-fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
+pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
     match rel {
         "std/test.llir" => Some(include_str!("../../../std/test.llir")),
         "std/cli.llir" => Some(include_str!("../../../std/cli.llir")),

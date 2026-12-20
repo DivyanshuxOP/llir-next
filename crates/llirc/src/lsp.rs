@@ -608,39 +608,55 @@ fn collect_defs_from_source(
         }
     }
 
-    if let Some(base) = base_dir {
-        for rel in import_paths {
-            if rel.starts_with("std/") {
-                continue;
+    for rel in import_paths {
+        if rel.starts_with("std/") {
+            if let Some(imp_text) = llir_syntax::parser::lookup_embedded_std(&rel) {
+                let imp_uri = format!("llir-std:///{}", rel);
+                let canon = PathBuf::from(&imp_uri);
+                if visited.insert(canon) {
+                    collect_defs_from_source(
+                        &imp_uri,
+                        imp_text,
+                        None,
+                        visited,
+                        depth + 1,
+                        defs,
+                        seen_names,
+                    );
+                }
             }
-            let rel_path = Path::new(&rel);
-            if rel_path.is_absolute()
-                || rel_path.components().any(|c| {
-                    matches!(
-                        c,
-                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                    )
-                })
-            {
-                continue;
-            }
-            let target = base.join(rel_path);
-            let canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
-            if !visited.insert(canon) {
-                continue;
-            }
-            if let Ok(imp_text) = std::fs::read_to_string(&target) {
-                let imp_uri = path_to_file_uri(&target);
-                collect_defs_from_source(
-                    &imp_uri,
-                    &imp_text,
-                    target.parent(),
-                    visited,
-                    depth + 1,
-                    defs,
-                    seen_names,
-                );
-            }
+            continue;
+        }
+        let Some(base) = base_dir else {
+            continue;
+        };
+        let rel_path = Path::new(&rel);
+        if rel_path.is_absolute()
+            || rel_path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            continue;
+        }
+        let target = base.join(rel_path);
+        let canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        if !visited.insert(canon) {
+            continue;
+        }
+        if let Ok(imp_text) = std::fs::read_to_string(&target) {
+            let imp_uri = path_to_file_uri(&target);
+            collect_defs_from_source(
+                &imp_uri,
+                &imp_text,
+                target.parent(),
+                visited,
+                depth + 1,
+                defs,
+                seen_names,
+            );
         }
     }
 }
@@ -976,6 +992,30 @@ fn build_completion_result(uri: &str, text: &str) -> String {
     format!("[{}]", items.join(","))
 }
 
+fn build_code_actions(diagnostics_json: &[JsonVal]) -> String {
+    let mut actions = Vec::new();
+    for diag in diagnostics_json {
+        let msg = diag.get("message").and_then(JsonVal::as_str).unwrap_or("");
+        if msg.contains("Unused Result") {
+            actions.push(format!(
+                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
+                json_escape("Handle Result explicitly with Set, Ret, Try, IsOk, ResultValue, ResultError, or UnwrapOr")
+            ));
+        } else if msg.contains("Capability") && msg.contains("disabled") {
+            actions.push(format!(
+                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
+                json_escape("Capability denied: review security scope before passing explicit --cap=<name> (never auto-granted)")
+            ));
+        } else if msg.contains("expects") || msg.contains("arity") {
+            actions.push(format!(
+                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
+                json_escape("Check function/opcode arity against hover documentation")
+            ));
+        }
+    }
+    format!("[{}]", actions.join(","))
+}
+
 pub fn run_lsp_stdio() -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -995,7 +1035,7 @@ pub fn run_lsp_stdio() -> i32 {
         match method {
             "initialize" => {
                 let resp = format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\"(\",\" \"]}}}},\"serverInfo\":{{\"name\":\"llirc-lsp\",\"version\":\"{}\"}}}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"documentFormattingProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"codeActionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\"(\",\" \"]}}}},\"serverInfo\":{{\"name\":\"llirc-lsp\",\"version\":\"{}\"}}}}}}",
                     format_id(id),
                     env!("CARGO_PKG_VERSION")
                 );
@@ -1161,6 +1201,23 @@ pub fn run_lsp_stdio() -> i32 {
                     .get(uri)
                     .map(|t| build_completion_result(uri, t))
                     .unwrap_or_else(|| build_completion_result(uri, ""));
+                let resp = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+                    format_id(id),
+                    result_json
+                );
+                if write_lsp_message(&mut writer, &resp).is_err() {
+                    return 1;
+                }
+            }
+            "textDocument/codeAction" => {
+                let empty = Vec::new();
+                let diags = params
+                    .and_then(|p| p.get("context"))
+                    .and_then(|c| c.get("diagnostics"))
+                    .and_then(JsonVal::as_arr)
+                    .unwrap_or(&empty);
+                let result_json = build_code_actions(diags);
                 let resp = format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
                     format_id(id),
