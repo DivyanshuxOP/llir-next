@@ -774,13 +774,27 @@ LLIR_FN LlirDynVec* llir_str_split(const char* s, const char* sep) {
         llir_dynvec_push(dv, llir_val_str(s));
         return dv;
     }
+    size_t slen = strlen(s);
+    char* buf = (char*)llir_scratch_alloc(slen + 1);
+    if (!buf) return dv;
+    memcpy(buf, s, slen + 1);
     size_t seplen = strlen(sep);
-    const char* cur = s;
-    const char* m = NULL;
-    while ((m = strstr(cur, sep)) != NULL) {
-        const char* part = llir_scratch_strndup(cur, (size_t)(m - cur));
-        llir_dynvec_push(dv, llir_val_str(part ? part : ""));
-        cur = m + seplen;
+    char* cur = buf;
+    if (seplen == 1) {
+        char sc = sep[0];
+        char* m = NULL;
+        while ((m = strchr(cur, sc)) != NULL) {
+            *m = '\0';
+            llir_dynvec_push(dv, llir_val_str(cur));
+            cur = m + 1;
+        }
+    } else {
+        char* m = NULL;
+        while ((m = strstr(cur, sep)) != NULL) {
+            *m = '\0';
+            llir_dynvec_push(dv, llir_val_str(cur));
+            cur = m + seplen;
+        }
     }
     llir_dynvec_push(dv, llir_val_str(cur));
     return dv;
@@ -802,14 +816,22 @@ LLIR_FN int llir_str_word_count(const char* s) {
 LLIR_FN LlirDynVec* llir_str_words(const char* s) {
     LlirDynVec* dv = llir_dynvec_new();
     if (!dv || !s) return dv;
-    const char* p = s;
+    size_t slen = strlen(s);
+    if (slen == 0) return dv;
+    char* buf = (char*)llir_scratch_alloc(slen + 1);
+    if (!buf) return dv;
+    memcpy(buf, s, slen + 1);
+    char* p = buf;
     while (*p) {
         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
         if (!*p) break;
-        const char* st = p;
+        char* st = p;
         while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
-        const char* w = llir_scratch_strndup(st, (size_t)(p - st));
-        llir_dynvec_push(dv, llir_val_str(w ? w : ""));
+        if (*p) {
+            *p = '\0';
+            p++;
+        }
+        llir_dynvec_push(dv, llir_val_str(st));
     }
     return dv;
 }
@@ -817,13 +839,35 @@ LLIR_FN LlirDynVec* llir_str_words(const char* s) {
 LLIR_FN const char* llir_str_join(const LlirDynVec* dv, const char* sep) {
     if (!dv || dv->len == 0) return "";
     const char* sp = sep ? sep : "";
-    LlirSB sb;
-    llir_sb_init(&sb);
+    size_t sp_len = strlen(sp);
+    size_t total = 0;
     for (size_t i = 0; i < dv->len; i++) {
-        if (i > 0) llir_sb_append(&sb, sp);
-        llir_sb_append(&sb, llir_val_to_str(llir_dynvec_get(dv, i)));
+        if (i > 0) {
+            if (sp_len > SIZE_MAX - total - 1) return "";
+            total += sp_len;
+        }
+        const char* part = llir_val_to_str(llir_dynvec_get(dv, i));
+        size_t plen = part ? strlen(part) : 0;
+        if (plen > SIZE_MAX - total - 1) return "";
+        total += plen;
     }
-    return llir_sb_finish_scratch(&sb);
+    char* out = (char*)llir_scratch_alloc(total + 1);
+    if (!out) return "";
+    size_t pos = 0;
+    for (size_t i = 0; i < dv->len; i++) {
+        if (i > 0 && sp_len > 0) {
+            memcpy(out + pos, sp, sp_len);
+            pos += sp_len;
+        }
+        const char* part = llir_val_to_str(llir_dynvec_get(dv, i));
+        size_t plen = part ? strlen(part) : 0;
+        if (plen > 0) {
+            memcpy(out + pos, part, plen);
+            pos += plen;
+        }
+    }
+    out[pos] = '\0';
+    return out;
 }
 
 #include <stdarg.h>
