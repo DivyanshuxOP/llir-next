@@ -1,0 +1,82 @@
+; LLIR Desktop Notes & Search Reference App (DESK05 / DESK07)
+; Combines std/ui/layout.llir + std/ui/state.llir + std/db/migrate.llir
+; Supports headless --self-test verification without requiring SDL3.dll.
+
+(Import "std/ui/layout.llir")
+(Import "std/ui/state.llir")
+(Import "std/db/migrate.llir")
+
+(Fn dnotes_init ((db_path Str)) -> Result
+    (Set ir (Try (Call db_mig_init db_path)))
+    (Set mr (Try (Call db_mig_apply db_path 1 "create_notes"
+        "CREATE TABLE IF NOT EXISTS dnotes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")))
+    (Ret (Ok 1)))
+
+(Fn dnotes_save ((db_path Str) (title Str) (body Str)) -> Result
+    (If (== (Len (Trim title)) 0)
+        (Ret (Fail "note title required")))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "note save tx begin failed")))
+    (Set now (Epoch))
+    (Set chg (SQLTxExec tx
+        "INSERT INTO dnotes (title, body, updated_at) VALUES (?, ?, ?)"
+        title body now))
+    (If (<= chg 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "note insert failed"))))
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "note commit failed")))
+    (Ret (Ok chg)))
+
+(Fn dnotes_search ((db_path Str) (query Str) (page Int) (page_size Int)) -> Result
+    (Set pg (Call db_page_bounds page page_size 50))
+    (Set lim (Int (MGet pg "limit")))
+    (Set off (Int (MGet pg "offset")))
+    (Set pat (Cat "%" query "%"))
+    (ErrClr)
+    (Set raw (SQL db_path
+        "SELECT id, title, body FROM dnotes WHERE title LIKE ? OR body LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?"
+        pat pat lim off))
+    (Set em (Err))
+    (If (> (Len em) 0)
+        (Ret (Fail em)))
+    (Ret (Result (JDec raw))))
+
+(Fn dnotes_layout_rects ((win_w Int) (win_h Int)) -> Dyn
+    (Set root (Call ui_rect 0 0 win_w win_h))
+    (Set pad (Call ui_pad root 8 8 8 8))
+    (Set sizes (V))
+    (Push sizes 220)
+    (Push sizes -1)
+    (Ret (Call ui_flex_row pad sizes 8)))
+
+(Set db_file "desktop_notes.db")
+(Set init_res (Call dnotes_init db_file))
+(If (== (IsOk init_res) 0)
+    (Do (P (Cat "INIT_ERR:" (ResultError init_res))) (Ret 1)))
+
+(Set draft (Call ui_store_new "initial draft" 8))
+(Set s1 (Call ui_store_set draft "updated draft"))
+(Set u1 (Call ui_store_undo draft))
+(Set r1 (Call ui_store_redo draft))
+(Set saved_body (Call ui_store_get draft))
+
+(Set sv1 (Call dnotes_save db_file "Architecture" saved_body))
+(Set sv2 (Call dnotes_save db_file "Checklist" "release gates ready"))
+(Set hits_res (Call dnotes_search db_file "updated" 1 10))
+(If (== (IsOk hits_res) 0)
+    (Do (P (Cat "SEARCH_ERR:" (ResultError hits_res))) (Ret 1)))
+(Set hits (ResultValue hits_res))
+
+(Set panes (Call dnotes_layout_rects 1024 640))
+(Set side_w (Int (MGet (VGet panes 0) "w")))
+(Set main_w (Int (MGet (VGet panes 1) "w")))
+(Set ver (Call db_schema_version db_file))
+
+(P (Cat "DESKTOP_NOTES_OK:ver=" (Str ver) ":hits=" (Str (VLen hits))
+    ":title=" (Str (MGet (VGet hits 0) "title"))
+    ":undo=" (Str u1) ":redo=" (Str r1)
+    ":panes=" (Str side_w) "x" (Str main_w)))
+(Ret 0)
