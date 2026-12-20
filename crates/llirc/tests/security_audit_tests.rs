@@ -3681,12 +3681,23 @@ fn test_v10_ingress_buffer_budget_rejects_growth_and_recovers() {
     drop(slow);
 
     let recovered = if overloaded.starts_with("HTTP/1.1 503 Service Unavailable") {
-        let mut ping = TcpStream::connect(&addr).expect("connect recovery request");
-        ping.set_read_timeout(Some(Duration::from_secs(2))).ok();
-        ping.write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-            .expect("write recovery request");
         let mut response = String::new();
-        let read_result = ping.read_to_string(&mut response);
+        // Closing the partial upload is observed asynchronously by the event loop.
+        // Retry within a bounded window while its ingress reservation is released.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut read_result = Ok(0);
+        while std::time::Instant::now() < deadline {
+            let mut ping = TcpStream::connect(&addr).expect("connect recovery request");
+            ping.set_read_timeout(Some(Duration::from_secs(2))).ok();
+            ping.write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .expect("write recovery request");
+            response.clear();
+            read_result = ping.read_to_string(&mut response);
+            if read_result.is_ok() && response.starts_with("HTTP/1.1 200 OK") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         (response, read_result)
     } else {
         (String::new(), Ok(0))
