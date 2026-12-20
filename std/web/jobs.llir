@@ -1,0 +1,95 @@
+; LLIR Web Framework: Durable Idempotent SQLite Background Jobs (std/web/jobs.llir)
+
+(Import "std/sqlite.llir")
+
+(Fn web_jobs_init ((db_path Str)) -> Result
+    (Set r1 (Try (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS web_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', result_note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")))
+    (Set r2 (Try (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS web_job_effects (effect_key TEXT PRIMARY KEY, job_id INTEGER NOT NULL, applied_at INTEGER NOT NULL)")))
+    (Ret (Ok 1)))
+
+(Fn web_job_enqueue ((db_path Str) (idem_key Str) (kind Str) (payload Str) (max_attempts Int)) -> Result
+    (If (Or (== (Len idem_key) 0) (<= max_attempts 0))
+        (Ret (Fail "invalid job enqueue args")))
+    (Set now (Epoch))
+    (ErrClr)
+    (SQLExec db_path
+        "INSERT OR IGNORE INTO web_jobs (idempotency_key, kind, payload, status, attempts, max_attempts, created_at, updated_at) VALUES (?, ?, ?, 'pending', 0, ?, ?, ?)"
+        idem_key kind payload max_attempts now now)
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Set raw (SQL db_path "SELECT id FROM web_jobs WHERE idempotency_key = ?" idem_key))
+    (Set rows (JDec raw))
+    (If (== (VLen rows) 0)
+        (Ret (Fail "job lookup after enqueue failed")))
+    (Ret (Ok (Int (MGet (VGet rows 0) "id")))))
+
+(Fn web_job_claim ((db_path Str)) -> Result
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "job claim tx begin failed")))
+    (Set raw (SQLTxQuery tx
+        "SELECT id, idempotency_key, kind, payload, attempts, max_attempts FROM web_jobs WHERE status = 'pending' AND attempts < max_attempts ORDER BY id ASC LIMIT 1"))
+    (Set rows (JDec raw))
+    (If (== (VLen rows) 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "no pending jobs"))))
+    (Set row (VGet rows 0))
+    (Set jid (Int (MGet row "id")))
+    (Set now (Epoch))
+    (Set chg (SQLTxExec tx
+        "UPDATE web_jobs SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'"
+        now jid))
+    (If (<= chg 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "job claim race lost"))))
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "job claim commit failed")))
+    (Ret (Result row)))
+
+(Fn web_job_complete_once ((db_path Str) (job_id Int) (effect_key Str) (result_note Str)) -> Result
+    (If (Or (<= job_id 0) (== (Len effect_key) 0))
+        (Ret (Fail "invalid job completion args")))
+    (Set now (Epoch))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "job complete tx begin failed")))
+    (Set eff_chg (SQLTxExec tx
+        "INSERT OR IGNORE INTO web_job_effects (effect_key, job_id, applied_at) VALUES (?, ?, ?)"
+        effect_key job_id now))
+    (SQLTxExec tx
+        "UPDATE web_jobs SET status = 'done', result_note = ?, updated_at = ? WHERE id = ?"
+        result_note now job_id)
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "job complete commit failed")))
+    (Ret (Ok eff_chg)))
+
+(Fn web_job_fail ((db_path Str) (job_id Int) (err_msg Str)) -> Result
+    (If (<= job_id 0)
+        (Ret (Fail "invalid job id")))
+    (Set now (Epoch))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "job fail tx begin failed")))
+    (Set raw (SQLTxQuery tx "SELECT attempts, max_attempts FROM web_jobs WHERE id = ?" job_id))
+    (Set rows (JDec raw))
+    (If (== (VLen rows) 0)
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "job not found"))))
+    (Set row (VGet rows 0))
+    (Set att (Int (MGet row "attempts")))
+    (Set max_a (Int (MGet row "max_attempts")))
+    (Set next_status "pending")
+    (If (>= att max_a)
+        (Set next_status "dead"))
+    (SQLTxExec tx
+        "UPDATE web_jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?"
+        next_status err_msg now job_id)
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "job fail commit failed")))
+    (Ret (Ok next_status)))

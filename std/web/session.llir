@@ -1,0 +1,87 @@
+; LLIR Web Framework: SQLite-backed Session & Authorization Adapter (std/web/session.llir)
+
+(Import "std/sqlite.llir")
+
+(Fn web_sess_init ((db_path Str)) -> Result
+    (Ret (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS web_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)")))
+
+(Fn web_sess_login ((db_path Str) (user_id Str) (role Str) (ttl_sec Int)) -> Result
+    (If (Or (== (Len user_id) 0) (<= ttl_sec 0))
+        (Ret (Fail "invalid session login args")))
+    (Set sid (UUID))
+    (If (== (Len sid) 0)
+        (Ret (Fail "session id generation failed")))
+    (Set now (Epoch))
+    (Set exp (+ now ttl_sec))
+    (ErrClr)
+    (Set chg (SQLExec db_path
+        "INSERT INTO web_sessions (id, user_id, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"
+        sid user_id role exp now))
+    (If (<= chg 0)
+        (Ret (Fail "session insert failed")))
+    (Ret (Ok sid)))
+
+(Fn web_sess_get ((db_path Str) (sid Str)) -> Result
+    (If (== (Len sid) 0)
+        (Ret (Fail "missing session id")))
+    (ErrClr)
+    (Set raw (SQL db_path
+        "SELECT id, user_id, role, expires_at FROM web_sessions WHERE id = ?"
+        sid))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Set rows (JDec raw))
+    (If (== (VLen rows) 0)
+        (Ret (Fail "session not found")))
+    (Set row (VGet rows 0))
+    (Set exp (Int (MGet row "expires_at")))
+    (If (<= exp (Epoch))
+        (Do
+            (SQLExec db_path "DELETE FROM web_sessions WHERE id = ?" sid)
+            (Ret (Fail "session expired"))))
+    (Ret (Result row)))
+
+(Fn web_sess_rotate ((db_path Str) (old_sid Str) (ttl_sec Int)) -> Result
+    (If (<= ttl_sec 0)
+        (Ret (Fail "invalid session ttl")))
+    (Set old_v (Try (Call web_sess_get db_path old_sid)))
+    (Set uid (Str (MGet old_v "user_id")))
+    (Set role (Str (MGet old_v "role")))
+    (Set new_sid (UUID))
+    (If (== (Len new_sid) 0)
+        (Ret (Fail "session id generation failed")))
+    (Set now (Epoch))
+    (Set exp (+ now ttl_sec))
+    (Set tx (SQLTxBegin db_path))
+    (If (<= tx 0)
+        (Ret (Fail "session rotate tx begin failed")))
+    (Set del_chg (SQLTxExec tx "DELETE FROM web_sessions WHERE id = ?" old_sid))
+    (Set ins_chg (SQLTxExec tx
+        "INSERT INTO web_sessions (id, user_id, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"
+        new_sid uid role exp now))
+    (If (Or (<= del_chg 0) (<= ins_chg 0))
+        (Do
+            (SQLTxRollback tx)
+            (Ret (Fail "session rotate failed"))))
+    (If (== (SQLTxCommit tx) 0)
+        (Ret (Fail "session rotate commit failed")))
+    (Ret (Ok new_sid)))
+
+(Fn web_sess_logout ((db_path Str) (sid Str)) -> Result
+    (If (== (Len sid) 0)
+        (Ret (Ok 0)))
+    (ErrClr)
+    (Set chg (SQLExec db_path "DELETE FROM web_sessions WHERE id = ?" sid))
+    (Set err_msg (Err))
+    (If (> (Len err_msg) 0)
+        (Ret (Fail err_msg)))
+    (Ret (Ok chg)))
+
+(Fn web_sess_require_role ((db_path Str) (sid Str) (required_role Str)) -> Result
+    (Set row (Try (Call web_sess_get db_path sid)))
+    (Set role (Str (MGet row "role")))
+    (If (== (EqS role required_role) 0)
+        (Ret (Fail "forbidden: insufficient role")))
+    (Ret (Result row)))
