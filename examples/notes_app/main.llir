@@ -1,0 +1,65 @@
+; Reference App #3: Native SQLite Notes CLI (std/cli/args + std/sqlite + PRAGMA user_version + Enum/Match)
+; Build: llirc examples/notes_app/main.llir --fast --cap=fs,sqlite -o notes_app
+; Usage:
+;   notes_app --db notes.db --cmd add --text "hello world"
+;   notes_app --db notes.db --cmd list
+;   notes_app --db notes.db --cmd count
+
+(Import "std/cli/args.llir")
+(Import "std/sqlite.llir")
+
+(Enum NoteResult
+    (Text Str)
+    (Total Int)
+    (Error Str))
+
+(Set db (Call cli_opt_or "--db" "notes.db"))
+(Set cmd (Lower (Trim (Call cli_opt_or "--cmd" "list"))))
+(Set text (Call cli_opt_or "--text" ""))
+
+(Set ver (Call db_schema_version db))
+(If (== ver 0)
+    (Do
+        (Set rc (Call db_exec_res db "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)"))
+        (If (Not (IsOk rc))
+            (Do
+                (P (Cat "error: " (ResultError rc) "\n"))
+                (Ret 1)))
+        (Set rv (Call db_set_schema_version db 1))
+        (If (Not (IsOk rv))
+            (Do
+                (P (Cat "error: " (ResultError rv) "\n"))
+                (Ret 1)))))
+
+(Set out (Variant NoteResult Error "unknown --cmd (use add|list|count)"))
+
+(If (EqS cmd "add")
+    (Do
+        (If (== (Len (Trim text)) 0)
+            (Set out (Variant NoteResult Error "--text is required for add"))
+            (Do
+                (ErrClr)
+                (SQLExec db "INSERT INTO notes (body) VALUES (?)" text)
+                (If (> (Len (Err)) 0)
+                    (Set out (Variant NoteResult Error (Err)))
+                    (Set out (Variant NoteResult Text "saved")))))))
+
+(If (EqS cmd "list")
+    (Do
+        (Set rows (Call db_query_rows db "SELECT id, body FROM notes ORDER BY id ASC"))
+        (Set n (VLen rows))
+        (Set acc "")
+        (For i 0 n
+            (Set r (VGet rows i))
+            (Set acc (Cat acc (Str (MGet r "id")) ": " (Str (MGet r "body")) "\n")))
+        (Set out (Variant NoteResult Text acc))))
+
+(If (EqS cmd "count")
+    (Do
+        (Set rows (Call db_query_rows db "SELECT id FROM notes"))
+        (Set out (Variant NoteResult Total (VLen rows)))))
+
+(Match NoteResult out
+    (Text s (Do (P s) (If (EqS cmd "add") (P "\n")) (Ret 0)))
+    (Total c (Do (P (Cat (Str c) "\n")) (Ret 0)))
+    (Error e (Do (P (Cat "error: " e "\n")) (Ret 1))))

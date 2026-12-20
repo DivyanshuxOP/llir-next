@@ -36,6 +36,7 @@ Standalone C emission (`llirc -c --cap=none -o out.c`) trims unused runtime modu
 |---|---|---|
 | Native Log Analyzer | [`examples/log_analyzer/`](../examples/log_analyzer/README.md) | `llirc examples/log_analyzer/main.llir --fast --cap=fs -o log_analyzer` |
 | Native Issue Tracker | [`examples/issue_tracker/`](../examples/issue_tracker/README.md) | `llirc examples/issue_tracker/main.llir --fast --cap=fs,net,sqlite,env -o issue_tracker` |
+| Native Notes CLI | [`examples/notes_app/`](../examples/notes_app/README.md) | `llirc examples/notes_app/main.llir --fast --cap=fs,sqlite -o notes_app` |
 | Web Starter | `examples/web_starter/` | `llirc examples/web_starter/main.llir --cap=fs,net,sqlite,env -o web_starter` |
 | HTMX Starter | `examples/web_htmx_starter/` | `llirc examples/web_htmx_starter/main.llir --cap=fs,net,sqlite,env -o web_htmx_starter` |
 | Pinned FFI Adapter | `examples/ffi_pinned_adapter/` | `llirc examples/ffi_pinned_adapter/main.llir --cap=ffi -o adapter_app` |
