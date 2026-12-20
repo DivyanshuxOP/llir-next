@@ -123,15 +123,31 @@ static void llir_gpu_init(void) {
     llir_cl_platform plats[16];
     if (g_llir_gpu.get_platforms(np, plats, NULL) != 0) return;
 
-    llir_cl_platform chosen_p = NULL;
-    llir_cl_device chosen_d = NULL;
-    for (llir_cl_uint i = 0; i < np && !chosen_d; i++) {
+    llir_cl_platform all_p[16];
+    llir_cl_device all_d[16];
+    llir_cl_uint found = 0;
+    for (llir_cl_uint i = 0; i < np && found < 16; i++) {
         llir_cl_uint nd = 0;
-        if (g_llir_gpu.get_devices(plats[i], 4ULL /*CL_DEVICE_TYPE_GPU*/, 1, &chosen_d, &nd) == 0 && nd > 0) {
-            chosen_p = plats[i];
+        llir_cl_device devs[16];
+        if (g_llir_gpu.get_devices(plats[i], 4ULL /*CL_DEVICE_TYPE_GPU*/, 16, devs, &nd) == 0 && nd > 0) {
+            for (llir_cl_uint j = 0; j < nd && found < 16; j++) {
+                all_p[found] = plats[i];
+                all_d[found] = devs[j];
+                found++;
+            }
         }
     }
-    if (!chosen_d) return;
+    if (found == 0) return;
+    llir_cl_uint pick = 0;
+    const char* idx_env = getenv("LLIR_GPU_DEVICE_INDEX");
+    if (idx_env && idx_env[0] >= '0' && idx_env[0] <= '9') {
+        long req = strtol(idx_env, NULL, 10);
+        if (req >= 0 && (unsigned long)req < (unsigned long)found) {
+            pick = (llir_cl_uint)req;
+        }
+    }
+    llir_cl_platform chosen_p = all_p[pick];
+    llir_cl_device chosen_d = all_d[pick];
 
     llir_cl_int err = 0;
     g_llir_gpu.ctx = g_llir_gpu.create_ctx(NULL, 1, &chosen_d, NULL, NULL, &err);
