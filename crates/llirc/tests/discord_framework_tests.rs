@@ -77,7 +77,10 @@ fn test_bot02_03_04_05_offline_discord_framework() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    assert!(out.status.success(), "bot_fw failed.\nstdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        out.status.success(),
+        "bot_fw failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
     assert_eq!(stdout, "1:1:1:1:1|1:1:1:1:1|1:1:1:1:1:1|42:1:0");
     let _ = fs::remove_dir_all(&dir);
 }

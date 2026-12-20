@@ -118,7 +118,10 @@ fn test_lsp_dev05_dev06_dev07_stdio_flow() {
     );
 
     // 5. Clean shutdown + exit
-    send_msg(&mut stdin, r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#);
+    send_msg(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#,
+    );
     let _ = recv_response_for_id(&mut stdout, 4);
     send_msg(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit"}"#);
     let status = child.wait().unwrap();

@@ -45,7 +45,10 @@ fn test_gpu02_cpu_fallback_and_capability_gate() {
         .arg(&path)
         .output()
         .unwrap();
-    assert!(!denied.status.success(), "expected --cap=none to deny GPU opcodes");
+    assert!(
+        !denied.status.success(),
+        "expected --cap=none to deny GPU opcodes"
+    );
     assert!(
         String::from_utf8_lossy(&denied.stderr).contains("gpu"),
         "expected gpu capability error, got: {}",
@@ -61,7 +64,10 @@ fn test_gpu02_cpu_fallback_and_capability_gate() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&ok.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&ok.stderr).trim().to_string();
-    assert!(ok.status.success(), "gpu02 failed.\nstdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        ok.status.success(),
+        "gpu02 failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
     // Format: <avail>:1:3:5:9:32  (avail is 0 on CPU-only or 1 with OpenCL)
     assert!(
         stdout == "0:1:3:5:9:32" || stdout == "1:1:3:5:9:32",

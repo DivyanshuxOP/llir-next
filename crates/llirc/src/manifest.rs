@@ -641,7 +641,11 @@ mod pkg_tests {
         let cache = ws.join("cache");
         fs::create_dir_all(&dep).unwrap();
         fs::create_dir_all(&cache).unwrap();
-        fs::write(dep.join("lib.llir"), "(Fn add_one ((x Int)) -> Int (Ret (+ x 1)))\n").unwrap();
+        fs::write(
+            dep.join("lib.llir"),
+            "(Fn add_one ((x Int)) -> Int (Ret (+ x 1)))\n",
+        )
+        .unwrap();
         let manifest_path = app.join("llir.toml");
         fs::write(
             &manifest_path,

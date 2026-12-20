@@ -67,7 +67,10 @@ fn test_e43_store_and_e45_middleware() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    assert!(out.status.success(), "e43_e45 failed.\nstdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        out.status.success(),
+        "e43_e45 failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
     assert_eq!(stdout, "1:0:0:1:1:1:v1:1:v2:1|1:1:0:1:1:0|1:1:0:1:1");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -48,7 +48,10 @@ fn test_db_migrate_apply_idempotent_failure_and_rollback() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    assert!(out.status.success(), "mig test failed.\nstdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        out.status.success(),
+        "mig test failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
     assert_eq!(stdout, "1:0:0:1:1:2:1:1|100:200");
     let _ = fs::remove_dir_all(&dir);
 }

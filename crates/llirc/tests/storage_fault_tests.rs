@@ -143,8 +143,16 @@ fn test_fsum_ints_signed_overflow_guarded() {
     let dir = temp_dir("llir_fsum_ovf");
     fs::write(dir.join("ovf_pos.txt"), "9223372036854775807 1\n").unwrap();
     fs::write(dir.join("ovf_neg.txt"), "-9223372036854775808 -1\n").unwrap();
-    fs::write(dir.join("exact_min.txt"), "-9223372036854775808 9223372036854775807\n").unwrap();
-    fs::write(dir.join("exact_pos.txt"), "9223372036854775807 -9223372036854775807\n").unwrap();
+    fs::write(
+        dir.join("exact_min.txt"),
+        "-9223372036854775808 9223372036854775807\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("exact_pos.txt"),
+        "9223372036854775807 -9223372036854775807\n",
+    )
+    .unwrap();
 
     let src = r#"(Set r1 (FSumInts "ovf_pos.txt"))
 (Set r2 (FSumInts "ovf_neg.txt"))
@@ -167,11 +175,11 @@ fn test_fsum_ints_signed_overflow_guarded() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    assert!(out.status.success(), "fsum ovf failed.\nstdout: {stdout}\nstderr: {stderr}");
-    assert_eq!(
-        stdout,
-        "0:integer overflow|0:integer overflow|1:-1|1:0"
+    assert!(
+        out.status.success(),
+        "fsum ovf failed.\nstdout: {stdout}\nstderr: {stderr}"
     );
+    assert_eq!(stdout, "0:integer overflow|0:integer overflow|1:-1|1:0");
 
     let _ = fs::remove_dir_all(&dir);
 }

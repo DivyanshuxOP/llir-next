@@ -26,7 +26,12 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn run_llir_with_caps(dir: &std::path::Path, src_name: &str, src: &str, caps: &str) -> (bool, String, String) {
+fn run_llir_with_caps(
+    dir: &std::path::Path,
+    src_name: &str,
+    src: &str,
+    caps: &str,
+) -> (bool, String, String) {
     let path = dir.join(src_name);
     fs::write(&path, src).unwrap();
     let out = Command::new(llirc_bin())
@@ -96,7 +101,11 @@ fn test_sqlite_tx_savepoints_and_lock_release() {
 "#;
 
     let (ok, stdout, stderr) = run_llir_with_caps(&dir, "tx_test.llir", src, "sqlite");
-    assert!(ok, "tx test failed.\nstdout: {}\nstderr: {}", stdout, stderr);
+    assert!(
+        ok,
+        "tx test failed.\nstdout: {}\nstderr: {}",
+        stdout, stderr
+    );
     assert_eq!(stdout, "1:0:outer,inner_keep,after_rollback");
 
     let _ = fs::remove_dir_all(&dir);
@@ -155,8 +164,13 @@ fn test_sqlite_online_snapshot_restore_fresh_dir() {
 "#,
         snap = snap_str
     );
-    let (ok, stdout, stderr) = run_llir_with_caps(&src_dir, "create_snap.llir", &create_src, "sqlite");
-    assert!(ok, "snapshot creation failed.\nstdout: {}\nstderr: {}", stdout, stderr);
+    let (ok, stdout, stderr) =
+        run_llir_with_caps(&src_dir, "create_snap.llir", &create_src, "sqlite");
+    assert!(
+        ok,
+        "snapshot creation failed.\nstdout: {}\nstderr: {}",
+        stdout, stderr
+    );
     assert_eq!(stdout, "SNAP_OK");
 
     // Phase 2: copy snapshot bytes to clean isolated directory ("fresh host")
@@ -173,11 +187,20 @@ fn test_sqlite_online_snapshot_restore_fresh_dir() {
 (Set max_seq (Int (MGet (VGet agg 0) "max_seq")))
 (P (Cat ic ":" (Str ver) ":" (Str cnt) ":" (Str max_seq)))
 "#;
-    let (ok, stdout, stderr) = run_llir_with_caps(&restore_dir, "verify_restore.llir", verify_src, "sqlite");
+    let (ok, stdout, stderr) =
+        run_llir_with_caps(&restore_dir, "verify_restore.llir", verify_src, "sqlite");
     let elapsed_ms = start.elapsed().as_millis();
-    assert!(ok, "restore verify failed.\nstdout: {}\nstderr: {}", stdout, stderr);
+    assert!(
+        ok,
+        "restore verify failed.\nstdout: {}\nstderr: {}",
+        stdout, stderr
+    );
     assert_eq!(stdout, "ok:7:50:50");
-    assert!(elapsed_ms < 60_000, "restore check exceeded 60s budget: {} ms", elapsed_ms);
+    assert!(
+        elapsed_ms < 60_000,
+        "restore check exceeded 60s budget: {} ms",
+        elapsed_ms
+    );
 
     let _ = fs::remove_dir_all(&src_dir);
     let _ = fs::remove_dir_all(&restore_dir);

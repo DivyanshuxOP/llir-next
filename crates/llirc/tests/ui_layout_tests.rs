@@ -73,9 +73,15 @@ fn test_ui_layout_flex_grid_constraints_and_scroll() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    assert!(out.status.success(), "layout test failed.\nstdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        out.status.success(),
+        "layout test failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
     // inner=(20,10,760,580) -> avail row=760-20-200=540 -> -1=180, -2=360
     // col: r0=60 at y=10, gap=8 -> r1 y=78, h=512
-    assert_eq!(stdout, "760:580:100:300|200:180:360|78:512|4:210:110|3:800:800:20");
+    assert_eq!(
+        stdout,
+        "760:580:100:300|200:180:360|78:512|4:210:110|3:800:800:20"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
