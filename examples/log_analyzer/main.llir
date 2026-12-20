@@ -9,9 +9,10 @@
     (ErrMsg Str))
 
 (Set path (Call cli_opt_or "--file" ""))
+(Set fmt (Lower (Trim (Call cli_opt_or "--format" "prom"))))
 (If (== (Len path) 0)
     (Do
-        (P "usage: log_analyzer --file <ints_file>\n")
+        (P "usage: log_analyzer --file <ints_file> [--format prom|json]\n")
         (Ret 2)))
 
 (Set r (FSumInts path))
@@ -23,10 +24,15 @@
 (Match Status st
     (OkSum total
         (Do
-            (P (Call prom_help "log_analyzer_sum" "gauge" "Streaming sum of delimited integers"))
-            (P (Call prom_sample "log_analyzer_sum" total))
+            (If (EqS fmt "json")
+                (P (Cat (JEnc (M "ok" 1 "sum" total)) "\n"))
+                (Do
+                    (P (Call prom_help "log_analyzer_sum" "gauge" "Streaming sum of delimited integers"))
+                    (P (Call prom_sample "log_analyzer_sum" total))))
             (Ret 0)))
     (ErrMsg msg
         (Do
-            (P (Cat "error: " msg "\n"))
+            (If (EqS fmt "json")
+                (P (Cat (JEnc (M "ok" 0 "error" msg)) "\n"))
+                (P (Cat "error: " msg "\n")))
             (Ret 1))))
