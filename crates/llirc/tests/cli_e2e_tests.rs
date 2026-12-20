@@ -2123,3 +2123,47 @@ fn test_cli_tagged_union_enum_variant_and_match() {
         "Non-exhaustive Match must fail compile"
     );
 }
+
+#[test]
+fn test_cli_reference_app_log_analyzer() {
+    let dir = PathBuf::from(format!("target/test_log_analyzer_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("ints.txt");
+    let exe = dir.join(if cfg!(windows) {
+        "log_analyzer.exe"
+    } else {
+        "log_analyzer"
+    });
+    fs::write(&data, "10, -3\n25\t-2\n12\n").unwrap();
+
+    let src =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/log_analyzer/main.llir");
+    let build = Command::new(env!("CARGO_BIN_EXE_llirc"))
+        .args([
+            src.to_str().unwrap(),
+            "--cap=fs",
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build log_analyzer");
+    assert!(
+        build.status.success(),
+        "log_analyzer build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .args(["--file", data.to_str().unwrap()])
+        .output()
+        .expect("run log_analyzer");
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+    assert!(
+        run.status.success(),
+        "log_analyzer run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains("log_analyzer_sum 42"), "stdout={stdout:?}");
+}
