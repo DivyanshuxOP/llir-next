@@ -493,7 +493,7 @@ static int llir_matmul_has_avx(void) {
     return (eax & 6u) == 6u;
 }
 
-__attribute__((target("avx,no-fma")))
+__attribute__((target("avx")))
 static void llir_matmul_row_avx(const float* a, const float* b,
     float* restrict c, size_t steps, size_t cols, size_t stride) {
     size_t col = 0;
