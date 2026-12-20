@@ -1,0 +1,167 @@
+; LLIR Discord Framework: Offline Registry, Policy, REST Scheduler & Minimal State (std/discord/framework.llir)
+
+(Import "std/sqlite.llir")
+
+; --- BOT02: Command registry & previewable diff ---
+
+(Fn bot_cmd_registry_new () -> Dyn
+    (Ret (M)))
+
+(Fn bot_cmd_valid_name ((name Str)) -> Int
+    (Set n (Len name))
+    (If (Or (== n 0) (> n 32)) (Ret 0))
+    (For i 0 n
+        (Set ch (Sub name i 1))
+        (If (< (Idx "abcdefghijklmnopqrstuvwxyz0123456789_-" ch) 0)
+            (Ret 0)))
+    (Ret 1))
+
+(Fn bot_cmd_valid_opt_type ((opt_type Str)) -> Int
+    (If (EqS opt_type "none") (Ret 1))
+    (If (EqS opt_type "string") (Ret 1))
+    (If (EqS opt_type "integer") (Ret 1))
+    (If (EqS opt_type "boolean") (Ret 1))
+    (Ret 0))
+
+(Fn bot_cmd_register ((reg Dyn) (name Str) (desc Str) (opt_type Str) (perm Str)) -> Result
+    (If (== (Call bot_cmd_valid_name name) 0)
+        (Ret (Fail "invalid command name")))
+    (If (!= (MHas reg name) 0)
+        (Ret (Fail "duplicate command name")))
+    (If (== (Len desc) 0)
+        (Ret (Fail "command description required")))
+    (If (== (Call bot_cmd_valid_opt_type opt_type) 0)
+        (Ret (Fail "unsupported command option type")))
+    (Set entry (M))
+    (MSet entry "name" name)
+    (MSet entry "description" desc)
+    (MSet entry "option_type" opt_type)
+    (MSet entry "permission" perm)
+    (MSet reg name entry)
+    (Ret (Ok name)))
+
+(Fn bot_cmd_diff ((remote_names Dyn) (local_reg Dyn)) -> Dyn
+    (Set add_v (V))
+    (Set remove_v (V))
+    (Set keep_v (V))
+    (Set remote_set (M))
+    (For i 0 (VLen remote_names)
+        (Set rn (Str (VGet remote_names i)))
+        (MSet remote_set rn 1)
+        (If (!= (MHas local_reg rn) 0)
+            (Push keep_v rn)
+            (Push remove_v rn)))
+    (Set lkeys (MKeys local_reg))
+    (For j 0 (VLen lkeys)
+        (Set ln (Str (VGet lkeys j)))
+        (If (== (MHas remote_set ln) 0)
+            (Push add_v ln)))
+    (Set diff (M))
+    (MSet diff "add" add_v)
+    (MSet diff "remove" remove_v)
+    (MSet diff "keep" keep_v)
+    (Ret diff))
+
+; --- BOT03: Event routing & least-intents policy ---
+
+(Fn bot_policy_new ((intents Int) (allowed_guild Str) (default_mentions Int)) -> Dyn
+    (Set p (M))
+    (MSet p "intents" intents)
+    (MSet p "allowed_guild" allowed_guild)
+    (MSet p "default_mentions" default_mentions)
+    (Ret p))
+
+(Fn bot_policy_allows_event ((policy Dyn) (event_name Str) (guild_id Str) (author_is_bot Int)) -> Int
+    (If (!= author_is_bot 0) (Ret 0))
+    (Set allowed (Str (MGet policy "allowed_guild")))
+    (If (And (> (Len allowed) 0) (== (EqS guild_id allowed) 0))
+        (Ret 0))
+    (Set intents (Int (MGet policy "intents")))
+    (If (EqS event_name "MESSAGE_CREATE")
+        (Ret (If (!= (% (/ intents 512) 2) 0) 1 0)))
+    (If (EqS event_name "INTERACTION_CREATE")
+        (Ret 1))
+    (If (EqS event_name "READY")
+        (Ret 1))
+    (Ret 0))
+
+(Fn bot_policy_allows_cmd ((required_perm Str) (is_admin Int)) -> Int
+    (If (EqS required_perm "admin")
+        (Ret (If (!= is_admin 0) 1 0)))
+    (If (EqS required_perm "public")
+        (Ret 1))
+    (Ret 0))
+
+; --- BOT04: Centralized bounded REST scheduler ---
+
+(Fn bot_rest_sched_new ((max_queue Int)) -> Dyn
+    (Set s (M))
+    (MSet s "max_queue" max_queue)
+    (MSet s "queued" 0)
+    (MSet s "next_allowed_ms" 0)
+    (MSet s "seen" (M))
+    (Ret s))
+
+(Fn bot_rest_enqueue ((sched Dyn) (idem_key Str) (method Str)) -> Result
+    (If (== (Len idem_key) 0)
+        (Ret (Fail "idempotency key required")))
+    (Set seen (MGet sched "seen"))
+    (If (And (Or (EqS method "POST") (EqS method "PATCH")) (!= (MHas seen idem_key) 0))
+        (Ret (Fail "duplicate write blocked")))
+    (Set q (Int (MGet sched "queued")))
+    (Set cap (Int (MGet sched "max_queue")))
+    (If (>= q cap)
+        (Ret (Fail "rest queue full")))
+    (MSet seen idem_key 1)
+    (MSet sched "queued" (+ q 1))
+    (Ret (Ok (+ q 1))))
+
+(Fn bot_rest_record_429 ((sched Dyn) (now_ms Int) (retry_after_ms Int)) -> Int
+    (Set deadline (+ now_ms retry_after_ms))
+    (Set cur (Int (MGet sched "next_allowed_ms")))
+    (If (> deadline cur)
+        (MSet sched "next_allowed_ms" deadline))
+    (Ret (Int (MGet sched "next_allowed_ms"))))
+
+(Fn bot_rest_can_send ((sched Dyn) (now_ms Int)) -> Int
+    (If (>= now_ms (Int (MGet sched "next_allowed_ms")))
+        (Ret 1))
+    (Ret 0))
+
+; --- BOT05: Minimal durable bot state (cursor + idempotency only) ---
+
+(Fn bot_state_init ((db_path Str)) -> Result
+    (Set r1 (Try (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS bot_cursor (shard_id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, updated_at INTEGER NOT NULL)")))
+    (Set r2 (Try (Call db_exec_res db_path
+        "CREATE TABLE IF NOT EXISTS bot_idempotency (event_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)")))
+    (Ret (Ok 1)))
+
+(Fn bot_state_save_cursor ((db_path Str) (shard_id Int) (seq Int)) -> Result
+    (Set now (Epoch))
+    (ErrClr)
+    (Set chg (SQLExec db_path
+        "INSERT INTO bot_cursor (shard_id, seq, updated_at) VALUES (?, ?, ?) ON CONFLICT(shard_id) DO UPDATE SET seq = excluded.seq, updated_at = excluded.updated_at"
+        shard_id seq now))
+    (If (< chg 0)
+        (Ret (Fail "cursor save failed")))
+    (Ret (Ok seq)))
+
+(Fn bot_state_load_cursor ((db_path Str) (shard_id Int)) -> Int
+    (ErrClr)
+    (Set raw (SQL db_path "SELECT seq FROM bot_cursor WHERE shard_id = ?" shard_id))
+    (Set rows (JDec raw))
+    (If (== (VLen rows) 0) (Ret 0))
+    (Ret (Int (MGet (VGet rows 0) "seq"))))
+
+(Fn bot_state_mark_event_once ((db_path Str) (event_id Str)) -> Result
+    (If (== (Len event_id) 0)
+        (Ret (Fail "event_id required")))
+    (Set now (Epoch))
+    (ErrClr)
+    (Set chg (SQLExec db_path
+        "INSERT OR IGNORE INTO bot_idempotency (event_id, seen_at) VALUES (?, ?)"
+        event_id now))
+    (If (< chg 0)
+        (Ret (Fail "idempotency mark failed")))
+    (Ret (Ok chg)))

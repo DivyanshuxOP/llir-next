@@ -334,6 +334,7 @@ pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/log.llir" => Some(include_str!("../../../std/log.llir")),
         "std/crypto.llir" => Some(include_str!("../../../std/crypto.llir")),
         "std/discord.llir" => Some(include_str!("../../../std/discord.llir")),
+        "std/discord/framework.llir" => Some(include_str!("../../../std/discord/framework.llir")),
         "std/android.llir" => Some(include_str!("../../../std/android.llir")),
         "std/android/audio.llir" => Some(include_str!("../../../std/android/audio.llir")),
         "std/net.llir" => Some(include_str!("../../../std/net.llir")),

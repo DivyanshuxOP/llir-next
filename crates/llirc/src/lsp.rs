@@ -961,6 +961,7 @@ fn build_completion_result(uri: &str, text: &str) -> String {
         "std/log.llir",
         "std/crypto.llir",
         "std/discord.llir",
+        "std/discord/framework.llir",
         "std/android.llir",
         "std/android/audio.llir",
         "std/net.llir",
