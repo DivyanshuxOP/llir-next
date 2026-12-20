@@ -325,3 +325,19 @@
     (MSet win_m "end" end)
     (MSet win_m "draw_count" (- end start))
     (Ret win_m))
+
+; DESK02: Integer DPI scaling (dpi_pct e.g. 100, 125, 150, 200)
+(Fn ui_scale_dp ((px Int) (dpi_pct Int)) -> Int
+    (If (<= dpi_pct 0) (Ret px))
+    (Ret (/ (+ (* px dpi_pct) 50) 100)))
+
+; DESK06: Reduced-motion step (snaps immediately when reduced_motion != 0)
+(Fn ui_motion_step ((cur Int) (target Int) (reduced_motion Int) (num Int) (den Int)) -> Int
+    (If (!= reduced_motion 0) (Ret target))
+    (Ret (Call ui_lerp_i cur target num den)))
+
+; DESK06: Clamped chart bar height for dashboard metrics
+(Fn ui_chart_bar_h ((val Int) (max_val Int) (chart_h Int)) -> Int
+    (If (Or (<= val 0) (Or (<= max_val 0) (<= chart_h 0))) (Ret 0))
+    (If (>= val max_val) (Ret chart_h))
+    (Ret (/ (* val chart_h) max_val)))
