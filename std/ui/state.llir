@@ -1,0 +1,59 @@
+; LLIR Desktop Framework: Reactive Store, Dirty Flag & Undo/Redo (std/ui/state.llir)
+
+(Fn ui_store_new ((initial_val Str) (max_history Int)) -> Dyn
+    (Set s (M))
+    (Set hist (V))
+    (Push hist initial_val)
+    (MSet s "history" hist)
+    (MSet s "cursor" 0)
+    (MSet s "max_history" (If (< max_history 2) 2 max_history))
+    (MSet s "version" 1)
+    (MSet s "dirty" 1)
+    (Ret s))
+
+(Fn ui_store_get ((store Dyn)) -> Str
+    (Set hist (MGet store "history"))
+    (Set cur (Int (MGet store "cursor")))
+    (Ret (Str (VGet hist cur))))
+
+(Fn ui_store_set ((store Dyn) (next_val Str)) -> Int
+    (Set current (Call ui_store_get store))
+    (If (EqS current next_val)
+        (Ret 0))
+    (Set old_hist (MGet store "history"))
+    (Set cur (Int (MGet store "cursor")))
+    (Set cap (Int (MGet store "max_history")))
+    (Set new_hist (V))
+    (Set start 0)
+    (If (>= (+ cur 1) cap)
+        (Set start (- (+ cur 2) cap)))
+    (For i start (+ cur 1)
+        (Push new_hist (Str (VGet old_hist i))))
+    (Push new_hist next_val)
+    (MSet store "history" new_hist)
+    (MSet store "cursor" (- (VLen new_hist) 1))
+    (MSet store "version" (+ (Int (MGet store "version")) 1))
+    (MSet store "dirty" 1)
+    (Ret 1))
+
+(Fn ui_store_undo ((store Dyn)) -> Int
+    (Set cur (Int (MGet store "cursor")))
+    (If (<= cur 0) (Ret 0))
+    (MSet store "cursor" (- cur 1))
+    (MSet store "version" (+ (Int (MGet store "version")) 1))
+    (MSet store "dirty" 1)
+    (Ret 1))
+
+(Fn ui_store_redo ((store Dyn)) -> Int
+    (Set hist (MGet store "history"))
+    (Set cur (Int (MGet store "cursor")))
+    (If (>= (+ cur 1) (VLen hist)) (Ret 0))
+    (MSet store "cursor" (+ cur 1))
+    (MSet store "version" (+ (Int (MGet store "version")) 1))
+    (MSet store "dirty" 1)
+    (Ret 1))
+
+(Fn ui_store_consume_dirty ((store Dyn)) -> Int
+    (Set d (Int (MGet store "dirty")))
+    (MSet store "dirty" 0)
+    (Ret d))

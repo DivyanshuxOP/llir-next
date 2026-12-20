@@ -977,6 +977,7 @@ fn build_completion_result(uri: &str, text: &str) -> String {
         "std/web/session.llir",
         "std/web/openapi.llir",
         "std/web/jobs.llir",
+        "std/web/middleware.llir",
         "std/web/http.llir",
         "std/web/security.llir",
         "std/web/static.llir",
@@ -985,6 +986,7 @@ fn build_completion_result(uri: &str, text: &str) -> String {
         "std/cli/args.llir",
         "std/ui.llir",
         "std/ui/layout.llir",
+        "std/ui/state.llir",
     ];
     for m in STD_MODULES {
         items.push(format!(

@@ -1,0 +1,55 @@
+; LLIR Web Framework: Rate Limiter, Redacted Audit Log & RBAC Helpers (std/web/middleware.llir)
+
+(Fn web_rl_new ((max_req Int) (window_sec Int) (max_keys Int)) -> Dyn
+    (Set rl (M))
+    (MSet rl "max_req" (If (< max_req 1) 1 max_req))
+    (MSet rl "window_sec" (If (< window_sec 1) 1 window_sec))
+    (MSet rl "max_keys" (If (< max_keys 1) 64 max_keys))
+    (MSet rl "buckets" (M))
+    (Ret rl))
+
+(Fn web_rl_allow ((rl Dyn) (client_key Str) (now_sec Int)) -> Int
+    (If (== (Len client_key) 0) (Ret 0))
+    (Set buckets (MGet rl "buckets"))
+    (Set max_req (Int (MGet rl "max_req")))
+    (Set win_sec (Int (MGet rl "window_sec")))
+    (Set max_keys (Int (MGet rl "max_keys")))
+    (If (== (MHas buckets client_key) 0)
+        (Do
+            (If (>= (Len buckets) max_keys)
+                (Ret 0))
+            (Set nb (M))
+            (MSet nb "start" now_sec)
+            (MSet nb "count" 1)
+            (MSet buckets client_key nb)
+            (Ret 1)))
+    (Set b (MGet buckets client_key))
+    (Set start (Int (MGet b "start")))
+    (If (>= (- now_sec start) win_sec)
+        (Do
+            (MSet b "start" now_sec)
+            (MSet b "count" 1)
+            (Ret 1)))
+    (Set cnt (Int (MGet b "count")))
+    (If (>= cnt max_req)
+        (Ret 0))
+    (MSet b "count" (+ cnt 1))
+    (Ret 1))
+
+(Fn web_audit_json ((actor Str) (action Str) (resource Str) (status Int) (req_id Str)) -> Str
+    (Set e (M))
+    (MSet e "actor" actor)
+    (MSet e "action" action)
+    (MSet e "resource" resource)
+    (MSet e "status" status)
+    (MSet e "req_id" req_id)
+    (MSet e "ts" (Epoch))
+    (Ret (JEnc e)))
+
+(Fn web_rbac_allow ((role Str) (perm Str)) -> Int
+    (If (EqS role "admin") (Ret 1))
+    (If (EqS role "editor")
+        (Ret (If (Or (EqS perm "read") (EqS perm "write")) 1 0)))
+    (If (EqS role "viewer")
+        (Ret (If (EqS perm "read") 1 0)))
+    (Ret 0))

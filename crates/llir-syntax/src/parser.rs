@@ -350,6 +350,7 @@ pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/web/session.llir" => Some(include_str!("../../../std/web/session.llir")),
         "std/web/openapi.llir" => Some(include_str!("../../../std/web/openapi.llir")),
         "std/web/jobs.llir" => Some(include_str!("../../../std/web/jobs.llir")),
+        "std/web/middleware.llir" => Some(include_str!("../../../std/web/middleware.llir")),
         "std/web/http.llir" => Some(include_str!("../../../std/web/http.llir")),
         "std/web/security.llir" => Some(include_str!("../../../std/web/security.llir")),
         "std/web/static.llir" => Some(include_str!("../../../std/web/static.llir")),
@@ -358,6 +359,7 @@ pub fn lookup_embedded_std(rel: &str) -> Option<&'static str> {
         "std/cli/args.llir" => Some(include_str!("../../../std/cli/args.llir")),
         "std/ui.llir" => Some(include_str!("../../../std/ui.llir")),
         "std/ui/layout.llir" => Some(include_str!("../../../std/ui/layout.llir")),
+        "std/ui/state.llir" => Some(include_str!("../../../std/ui/state.llir")),
         _ => None,
     }
 }
