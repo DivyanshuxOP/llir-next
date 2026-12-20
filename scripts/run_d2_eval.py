@@ -91,12 +91,21 @@ def grade_source(src_text: str, attempt: dict, tmp_dir: Path) -> dict:
     exe_path = tmp_dir / (f"{attempt['attempt_id']}.exe" if os.name == "nt" else attempt["attempt_id"])
     src_path.write_text(src_text, encoding="utf-8")
 
+    # DEV02 / SEC05: strip all API credentials from untrusted compile/run subprocesses.
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not any(tok in k.upper() for tok in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+    }
+    clean_env["LLIR_FS_ROOT"] = str(tmp_dir)
+
     t0 = time.perf_counter()
     c_proc = subprocess.run(
         [str(LLIRC), str(src_path), f"--cap={attempt['cap']}", "-o", str(exe_path)],
         capture_output=True,
         text=True,
         timeout=30,
+        env=clean_env,
         check=False,
     )
     compile_ms = (time.perf_counter() - t0) * 1000.0
@@ -111,6 +120,8 @@ def grade_source(src_text: str, attempt: dict, tmp_dir: Path) -> dict:
             capture_output=True,
             text=True,
             timeout=attempt["timeout_s"],
+            env=clean_env,
+            cwd=str(tmp_dir),
             check=False,
         )
     except subprocess.TimeoutExpired:
