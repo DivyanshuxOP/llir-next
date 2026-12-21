@@ -293,17 +293,10 @@ fn explain(args: &[String]) -> Result<(), String> {
         return Err("Usage: llirc explain <error-code>".into());
     };
     let code = code.to_ascii_uppercase();
-    let hint = match code.as_str() {
-        "E_SYNTAX" => "Parsing failed. Check parentheses, string escapes and imported files at the reported location.",
-        "E_TYPE" => "Types are incompatible. Check the original binding and argument types. Use (Str value) to convert a number to text.",
-        "E_ARITY" => "An operation received the wrong number of arguments. Compare the call with its signature, for example (Len text).",
-        "E_UNBOUND" => "A name could not be resolved. Check spelling, scope and imports, and bind variables with Set before reading them.",
-        "E_CAPABILITY" => "An operation requires a disabled capability. Review the manifest and --cap settings. Enable only the permissions the program needs.",
-        "E_IO" => "File access failed. Check the path, permissions, output directory and 16 MiB source limit.",
-        "E_NATIVE" => "Native compilation or linking failed. Check the C compiler and required libraries. Run llirc check to isolate source errors.",
-        "E_CODEGEN" => "The compiler could not lower the program. Inspect the reported expression with llirc inspect --ast and reduce it to a minimal example.",
-        "E_CLI" => "The command or its options are incompatible. Run llirc --help to check supported combinations.",
-        _ => return Err(format!("Unknown diagnostic code '{code}'. Use the code from llirc check --diagnostics=json.")),
+    let Some(hint) = llirc::diagnostic_next_action(&code) else {
+        return Err(format!(
+            "Unknown diagnostic code '{code}'. Use the code from llirc check --diagnostics=json."
+        ));
     };
     println!("{code}: {hint}");
     Ok(())

@@ -423,12 +423,14 @@ fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Resul
             {
                 let err_str = err.to_string();
                 let (line, ch, msg) = strip_loc(&err_str);
+                let code = crate::classify_diagnostic_code("codegen", msg);
                 diag_json = format!(
-                    "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"source\":\"llirc\",\"message\":\"{}\"}}",
+                    "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"llirc\",\"message\":\"{}\"}}",
                     line,
                     ch,
                     line,
                     ch + 1,
+                    code,
                     json_escape(msg)
                 );
             }
@@ -436,12 +438,14 @@ fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Resul
         Err(err) => {
             let err_str = err.to_string();
             let (line, ch, msg) = strip_loc(&err_str);
+            let code = crate::classify_diagnostic_code("parse", msg);
             diag_json = format!(
-                "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"source\":\"llirc\",\"message\":\"{}\"}}",
+                "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"llirc\",\"message\":\"{}\"}}",
                 line,
                 ch,
                 line,
                 ch + 1,
+                code,
                 json_escape(msg)
             );
         }
@@ -1001,21 +1005,20 @@ fn build_code_actions(diagnostics_json: &[JsonVal]) -> String {
     let mut actions = Vec::new();
     for diag in diagnostics_json {
         let msg = diag.get("message").and_then(JsonVal::as_str).unwrap_or("");
-        if msg.contains("Unused Result") {
-            actions.push(format!(
-                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
-                json_escape("Handle Result explicitly with Set, Ret, Try, IsOk, ResultValue, ResultError, or UnwrapOr")
-            ));
-        } else if msg.contains("Capability") && msg.contains("disabled") {
-            actions.push(format!(
-                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
-                json_escape("Capability denied: review security scope before passing explicit --cap=<name> (never auto-granted)")
-            ));
-        } else if msg.contains("expects") || msg.contains("arity") {
-            actions.push(format!(
-                "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
-                json_escape("Check function/opcode arity against hover documentation")
-            ));
+        let code = diag
+            .get("code")
+            .and_then(JsonVal::as_str)
+            .unwrap_or_else(|| crate::classify_diagnostic_code("codegen", msg));
+        if matches!(
+            code,
+            "E_RESULT" | "E_CAPABILITY" | "E_ARITY" | "E_SYNTAX" | "E_TYPE" | "E_UNBOUND"
+        ) {
+            if let Some(hint) = crate::diagnostic_next_action(code) {
+                actions.push(format!(
+                    "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"isPreferred\":false}}",
+                    json_escape(&format!("{code}: {hint}"))
+                ));
+            }
         }
     }
     format!("[{}]", actions.join(","))

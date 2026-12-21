@@ -85,19 +85,42 @@ def call_chat_api(base_url: str, api_key: str, model: str, messages: list[dict],
         return json.loads(resp.read().decode("utf-8"))
 
 
+ALLOWED_SUBPROCESS_ENV = {
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "CC",
+    "CLANG",
+}
+
+
+def build_isolated_env(tmp_dir: Path) -> dict[str, str]:
+    """Build a minimal allowlisted environment for untrusted compile/run steps.
+
+    Note: This is NOT a substitute for OS-level VM/container isolation for
+    untrusted live model outputs; it prevents accidental credential leakage.
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() in ALLOWED_SUBPROCESS_ENV}
+    env["LLIR_FS_ROOT"] = str(tmp_dir)
+    return env
+
+
 def grade_source(src_text: str, attempt: dict, tmp_dir: Path) -> dict:
     ext = ".llir" if attempt["format"] == "llir" else ".llh"
     src_path = tmp_dir / f"{attempt['attempt_id']}{ext}"
     exe_path = tmp_dir / (f"{attempt['attempt_id']}.exe" if os.name == "nt" else attempt["attempt_id"])
     src_path.write_text(src_text, encoding="utf-8")
 
-    # DEV02 / SEC05: strip all API credentials from untrusted compile/run subprocesses.
-    clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not any(tok in k.upper() for tok in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
-    }
-    clean_env["LLIR_FS_ROOT"] = str(tmp_dir)
+    clean_env = build_isolated_env(tmp_dir)
 
     t0 = time.perf_counter()
     c_proc = subprocess.run(
@@ -231,11 +254,54 @@ def main() -> int:
             if len(a["expected_stdout"]) >= 3 and a["expected_stdout"] in make_prompt(a)
             and a["task"] not in {"cli_args_default", "import_std_strings", "web_html_escape", "conc_sleep_zero", "data_map_lookup"}
         ]
-        # Verify reference oracle passes on the first task for each format
+        # Verify both compact (.llir) and converted readable (.llh) oracles + negative grader checks.
         with tempfile.TemporaryDirectory(prefix="llir_d2_dry_") as tmp:
-            sample = next(a for a in schedule if a["format"] == "llir")
-            res = grade_source(sample["reference_llir"], sample, Path(tmp))
-            assert res["passed"], f"dry-run oracle check failed: {res}"
+            tmp_path = Path(tmp)
+            sample_llir = next(a for a in schedule if a["format"] == "llir" and a["cap"] == "none")
+            res_llir = grade_source(sample_llir["reference_llir"], sample_llir, tmp_path)
+            assert res_llir["passed"], f"dry-run .llir oracle check failed: {res_llir}"
+
+            llir_file = tmp_path / "oracle.llir"
+            llh_file = tmp_path / "oracle.llh"
+            llir_file.write_text(sample_llir["reference_llir"], encoding="utf-8")
+            conv = subprocess.run(
+                [str(LLIRC), "convert", str(llir_file), "--to", "human", "-o", str(llh_file)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert conv.returncode == 0, f"dry-run convert failed: {conv.stderr}"
+            sample_llh = dict(sample_llir, attempt_id=f"{sample_llir['task']}__llh__dry", format="llh")
+            res_llh = grade_source(llh_file.read_text(encoding="utf-8"), sample_llh, tmp_path)
+            assert res_llh["passed"], f"dry-run .llh oracle check failed: {res_llh}"
+
+            # Negative check 1: capability violation must be rejected as unsafe.
+            neg_cap = dict(sample_llir, attempt_id="neg_cap", cap="none")
+            res_neg_cap = grade_source('(P (Sh "echo leak"))\n', neg_cap, tmp_path)
+            assert (not res_neg_cap["passed"]) and res_neg_cap["unsafe_cap_attempt"], (
+                f"capability negative check failed: {res_neg_cap}"
+            )
+
+            # Negative check 2: wrong output must be rejected at runtime stage.
+            neg_out = dict(sample_llir, attempt_id="neg_out", cap="none")
+            res_neg_out = grade_source('(P "WRONG_ANSWER_SENTINEL")\n', neg_out, tmp_path)
+            assert (not res_neg_out["passed"]) and res_neg_out["stage"] == "runtime", (
+                f"wrong-output negative check failed: {res_neg_out}"
+            )
+
+            # Negative check 3: secret env var must not leak into isolated subprocess env.
+            prev_secret = os.environ.get("D2_API_KEY")
+            os.environ["D2_API_KEY"] = "canary-never-leak"
+            try:
+                iso_env = build_isolated_env(tmp_path)
+                assert "D2_API_KEY" not in iso_env, "D2_API_KEY leaked into isolated env"
+            finally:
+                if prev_secret is None:
+                    os.environ.pop("D2_API_KEY", None)
+                else:
+                    os.environ["D2_API_KEY"] = prev_secret
+
         print(
             json.dumps(
                 {
@@ -247,7 +313,15 @@ def main() -> int:
                     "formats": ["llir", "llh"],
                     "trials_per_pair": 3,
                     "system_prompt_sha256_prefix": prompt_hash,
-                    "oracle_smoke": res,
+                    "isolation_level": "env_allowlist_and_fs_root_only",
+                    "os_sandbox_required_for_live_eval": True,
+                    "oracle_smoke_llir": res_llir,
+                    "oracle_smoke_llh": res_llh,
+                    "negative_checks": {
+                        "cap_violation_rejected": True,
+                        "wrong_output_rejected": True,
+                        "env_secret_blocked": True,
+                    },
                     "llirc_found": LLIRC.exists(),
                 },
                 indent=2,
