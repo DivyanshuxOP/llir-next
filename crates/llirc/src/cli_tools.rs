@@ -13,6 +13,7 @@ pub(super) fn dispatch(command: &str, args: &[String]) -> Option<Result<(), Stri
     Some(match command {
         "inspect" => inspect(args),
         "explain" => explain(args),
+        "effects" => effects_cmd(args),
         "convert" => convert_cmd(args),
         "init" => init_cmd(args),
         "bench" | "verify" => native(command, args),
@@ -489,5 +490,169 @@ fn native_inner(command: &str, args: &[String], json: bool) -> Result<(), String
             path.display()
         );
     }
+    Ok(())
+}
+
+fn effects_cmd(args: &[String]) -> Result<(), String> {
+    if args.len() != 1 || args[0].starts_with('-') {
+        return Err("Usage: llirc effects <input.llir|input.llh>".to_string());
+    }
+    let path = Path::new(&args[0]);
+    let (program, _spans) = read_and_parse(path)?;
+    effects_report_for_program(&path.to_string_lossy(), &program)
+}
+
+fn collect_expr_effects(
+    expr: &Expr,
+    caps: &mut std::collections::BTreeSet<String>,
+    callees: &mut std::collections::BTreeSet<String>,
+    unknown: &mut std::collections::BTreeSet<String>,
+) {
+    match expr {
+        Expr::Atom(op) => {
+            if let Some(c) = Compiler::opcode_required_cap(op) {
+                caps.insert(c.to_string());
+            }
+            match op {
+                Opcode::Exec
+                | Opcode::Sh
+                | Opcode::FFIOpen
+                | Opcode::FFISym
+                | Opcode::FFICall0
+                | Opcode::FFICall1
+                | Opcode::FFICall2
+                | Opcode::FFIClose => {
+                    unknown.insert(format!("{op:?}"));
+                }
+                _ => {}
+            }
+        }
+        Expr::List(items) => {
+            if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
+                (items.first(), items.get(1))
+            {
+                callees.insert(callee.clone());
+            }
+            for item in items {
+                collect_expr_effects(item, caps, callees, unknown);
+            }
+        }
+        Expr::Ident(_) => {}
+    }
+}
+
+fn fmt_str_set(set: &std::collections::BTreeSet<String>) -> String {
+    let items: Vec<String> = set
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_effects_json_report(
+    file: &str,
+    top_caps: &std::collections::BTreeSet<String>,
+    top_callees: &std::collections::BTreeSet<String>,
+    top_unknown: &std::collections::BTreeSet<String>,
+    fn_names: &[String],
+    trans_caps: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    direct_caps: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    callees: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    unknown_edges: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> String {
+    let mut fn_entries = Vec::new();
+    for name in fn_names {
+        let dc = &direct_caps[name];
+        let tc = &trans_caps[name];
+        let cl = &callees[name];
+        let un = &unknown_edges[name];
+        fn_entries.push(format!(
+            "\"{}\":{{\"direct_caps\":{},\"transitive_caps\":{},\"callees\":{},\"unknown_native_edges\":{}}}",
+            json_escape(name),
+            fmt_str_set(dc),
+            fmt_str_set(tc),
+            fmt_str_set(cl),
+            fmt_str_set(un),
+        ));
+    }
+    let mut top_trans = top_caps.clone();
+    for c in top_callees {
+        if let Some(tc) = trans_caps.get(c) {
+            top_trans.extend(tc.iter().cloned());
+        }
+    }
+    format!(
+        "{{\"schema_version\":1,\"file\":\"{}\",\"note\":\"Static effect report only; never grants capabilities and is not a formal proof.\",\"top_level\":{{\"direct_caps\":{},\"transitive_caps\":{},\"callees\":{},\"unknown_native_edges\":{}}},\"functions\":{{{}}}}}",
+        json_escape(file),
+        fmt_str_set(top_caps),
+        fmt_str_set(&top_trans),
+        fmt_str_set(top_callees),
+        fmt_str_set(top_unknown),
+        fn_entries.join(","),
+    )
+}
+
+fn effects_report_for_program(
+    path_str: &str,
+    program: &llir_syntax::ast::Program,
+) -> Result<(), String> {
+    let mut direct_top = std::collections::BTreeSet::new();
+    let mut top_callees = std::collections::BTreeSet::new();
+    let mut top_unknown = std::collections::BTreeSet::new();
+    let mut direct_caps: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut callees: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut unknown_edges: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+
+    for expr in &program.exprs {
+        if let Expr::List(items) = expr {
+            if let (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(fname))) =
+                (items.first(), items.get(1))
+            {
+                let mut fc = std::collections::BTreeSet::new();
+                let mut fcl = std::collections::BTreeSet::new();
+                let mut fun = std::collections::BTreeSet::new();
+                for item in items.iter().skip(3) {
+                    collect_expr_effects(item, &mut fc, &mut fcl, &mut fun);
+                }
+                direct_caps.insert(fname.clone(), fc);
+                callees.insert(fname.clone(), fcl);
+                unknown_edges.insert(fname.clone(), fun);
+                continue;
+            }
+        }
+        collect_expr_effects(expr, &mut direct_top, &mut top_callees, &mut top_unknown);
+    }
+
+    let fn_names: Vec<String> = direct_caps.keys().cloned().collect();
+    let mut trans_caps = direct_caps.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for name in &fn_names {
+            let mut next = trans_caps[name].clone();
+            for c in &callees[name] {
+                if let Some(cc) = trans_caps.get(c) {
+                    next.extend(cc.iter().cloned());
+                }
+            }
+            if next.len() > trans_caps[name].len() {
+                trans_caps.insert(name.clone(), next);
+                changed = true;
+            }
+        }
+    }
+    let out = format_effects_json_report(
+        path_str,
+        &direct_top,
+        &top_callees,
+        &top_unknown,
+        &fn_names,
+        &trans_caps,
+        &direct_caps,
+        &callees,
+        &unknown_edges,
+    );
+    println!("{out}");
     Ok(())
 }

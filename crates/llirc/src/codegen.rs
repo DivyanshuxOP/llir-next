@@ -463,7 +463,7 @@ impl Compiler {
         Self::emit_c_internal_with_caps_timed(program, false, spans, caps)
     }
 
-    fn opcode_required_cap(op: &Opcode) -> Option<&'static str> {
+    pub fn opcode_required_cap(op: &Opcode) -> Option<&'static str> {
         match op {
             Opcode::Socket
             | Opcode::Bind

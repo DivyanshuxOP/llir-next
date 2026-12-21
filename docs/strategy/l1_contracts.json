@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "contracts": [
+    {
+      "id": "L1-BYTEAT",
+      "inputs": ["empty ''", "valid 'AB' idx 0..1", "boundary idx 2", "past-end idx 99", "negative idx -1"],
+      "capability_budget": "none",
+      "precondition": "s is Str, idx is Int",
+      "possible_results": "0..255 byte value for 0 <= idx < len(s); -1 for out-of-bounds",
+      "observable_effects": "pure, no I/O, no allocation",
+      "error_code": "none (sentinel -1)"
+    },
+    {
+      "id": "L1-STRBUF-STALE",
+      "inputs": ["SBNew -> SBPush -> SBStr -> SBFree -> stale SBPush/SBStr"],
+      "capability_budget": "none",
+      "precondition": "valid or freed StrBuf handle",
+      "possible_results": "pre-free returns accumulated string; post-free does not crash and returns empty string",
+      "observable_effects": "heap buffer freed on SBFree; stale handle ignored",
+      "error_code": "none (safe stale-handle guard)"
+    },
+    {
+      "id": "L1-DIVZERO-RESULT",
+      "inputs": ["10 / 0", "-2147483648 / -1", "10 / 2"],
+      "capability_budget": "none",
+      "precondition": "two Int operands",
+      "possible_results": "quotient Int on valid input; deterministic abort on division by zero or INT_MIN / -1 overflow",
+      "observable_effects": "pure on valid input; prints 'LLIR arithmetic error: invalid division' and aborts on invalid operands in default and --fast",
+      "error_code": "process abort (non-zero exit)"
+    }
+  ]
+}
