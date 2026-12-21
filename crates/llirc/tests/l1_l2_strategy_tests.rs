@@ -191,3 +191,42 @@ fn l2_effects_reports_direct_transitive_recursive_and_unknown_edges() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn l2_inspect_memory_reports_handle_balance_and_disclaimer() {
+    let dir = temp_dir("llir_l2_mem");
+    let src = r#"(Set sb (SBNew))
+(SBPush sb "ok")
+(Set s (SBStr sb))
+(SBFree sb)
+(Set m (MutexNew))
+(P s)
+"#;
+    let path = dir.join("handles.llir");
+    fs::write(&path, src).unwrap();
+
+    let out = Command::new(llirc_bin())
+        .args(["inspect", "--memory", "--json", &path.to_string_lossy()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "inspect --memory failed.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("\"SBNew\":1"), "stdout={stdout}");
+    assert!(stdout.contains("\"SBFree\":1"), "stdout={stdout}");
+    assert!(stdout.contains("\"MutexNew\":1"), "stdout={stdout}");
+    assert!(
+        stdout.contains("\"strbuf\":{\"acquires\":1,\"releases\":1,\"unbalanced\":false}"),
+        "stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("\"mutex\":{\"acquires\":1,\"releases\":0,\"unbalanced\":true}"),
+        "stdout={stdout}"
+    );
+    assert!(stdout.contains("not an ownership proof"), "stdout={stdout}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

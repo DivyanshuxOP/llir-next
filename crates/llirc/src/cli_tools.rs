@@ -339,16 +339,60 @@ fn inspect(args: &[String]) -> Result<(), String> {
                 .map(|(op, n)| format!(r#""{op}":{n}"#))
                 .collect::<Vec<_>>()
                 .join(",");
-            writeln!(
-                out,
-                r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}}}}"#
-            )
-            .map_err(|e| e.to_string())?;
+            let families = [
+                ("strbuf", "SBNew", "SBFree"),
+                ("ffi", "FFIOpen", "FFIClose"),
+                ("mutex", "MutexNew", "MutexDrop"),
+                ("channel", "ChanNew", "ChanDrop"),
+            ];
+            let balance_entries = families
+                .iter()
+                .filter_map(|(label, acq_key, rel_key)| {
+                    let acq = counts.get(*acq_key).copied().unwrap_or(0);
+                    let rel = counts.get(*rel_key).copied().unwrap_or(0);
+                    (acq > 0 || rel > 0).then(|| {
+                        format!(
+                            r#""{label}":{{"acquires":{acq},"releases":{rel},"unbalanced":{}}}"#,
+                            acq != rel
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            if balance_entries.is_empty() {
+                writeln!(
+                    out,
+                    r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}}}}"#
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                writeln!(
+                    out,
+                    r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}},"handle_balance":{{{balance_entries}}},"note":"Static handle counts only; not an ownership proof."}}"#
+                )
+                .map_err(|e| e.to_string())?;
+            }
         } else {
             writeln!(out, "Static memory operations (including imports)")
                 .map_err(|e| e.to_string())?;
-            for (op, n) in counts {
+            for (op, n) in &counts {
                 writeln!(out, "{op}: {n}").map_err(|e| e.to_string())?;
+            }
+            writeln!(out, "Handle balance (static only, not a proof):")
+                .map_err(|e| e.to_string())?;
+            for (label, acq_key, rel_key) in [
+                ("strbuf", "SBNew", "SBFree"),
+                ("ffi", "FFIOpen", "FFIClose"),
+                ("mutex", "MutexNew", "MutexDrop"),
+                ("channel", "ChanNew", "ChanDrop"),
+            ] {
+                let acq = counts.get(acq_key).copied().unwrap_or(0);
+                let rel = counts.get(rel_key).copied().unwrap_or(0);
+                if acq > 0 || rel > 0 {
+                    let flag = if acq != rel { " [unbalanced]" } else { "" };
+                    writeln!(out, "  {label}: {acq} acquire / {rel} release{flag}")
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
     }
@@ -365,7 +409,9 @@ fn count_memory(expr: &Expr, counts: &mut BTreeMap<String, usize>) {
             VecNew => Some("Vec".into()),
             MapNew => Some("Map".into()),
             Arr | New | Shared | Share | Weak | Upgrade | SharedGet | Drop | MutexNew
-            | MutexDrop | ChanNew | ChanDrop => Some(format!("{op:?}")),
+            | MutexDrop | ChanNew | ChanDrop | SBNew | SBFree | FFIOpen | FFIClose => {
+                Some(format!("{op:?}"))
+            }
             _ => None,
         };
         if let Some(name) = name {
