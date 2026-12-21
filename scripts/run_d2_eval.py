@@ -230,15 +230,91 @@ def summarize(records: list[dict]) -> dict:
     return {"total_attempts": len(records), "by_format": by_fmt}
 
 
+def verify_all_oracles() -> tuple[int, dict]:
+    """Run all 30 F9 tasks across .llir, converted .llh, and broken negative fixtures."""
+    llir_passed = 0
+    llh_passed = 0
+    broken_rejected = 0
+    failures: list[dict] = []
+
+    with tempfile.TemporaryDirectory(prefix="llir_d2_oracles_") as tmp:
+        tmp_path = Path(tmp)
+        for task in TASKS:
+            name = task["name"]
+            cap = task["cap"]
+            base_attempt = {
+                "attempt_id": f"{name}__llir__oracle",
+                "task": name,
+                "category": task.get("category", "uncategorized"),
+                "format": "llir",
+                "cap": cap,
+                "expected_stdout": task["expected_stdout"],
+                "timeout_s": task.get("timeout_s", 10),
+            }
+            res_llir = grade_source(task["llir"], base_attempt, tmp_path)
+            if res_llir["passed"]:
+                llir_passed += 1
+            else:
+                failures.append({"task": name, "check": "llir_oracle", "detail": res_llir})
+
+            llir_file = tmp_path / f"{name}_conv.llir"
+            llh_file = tmp_path / f"{name}_conv.llh"
+            llir_file.write_text(task["llir"], encoding="utf-8")
+            conv = subprocess.run(
+                [str(LLIRC), "convert", str(llir_file), "--to", "human", "-o", str(llh_file)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if conv.returncode != 0:
+                failures.append({"task": name, "check": "convert_to_llh", "detail": conv.stderr.strip()[:300]})
+            else:
+                llh_attempt = dict(base_attempt, attempt_id=f"{name}__llh__oracle", format="llh")
+                res_llh = grade_source(llh_file.read_text(encoding="utf-8"), llh_attempt, tmp_path)
+                if res_llh["passed"]:
+                    llh_passed += 1
+                else:
+                    failures.append({"task": name, "check": "llh_oracle", "detail": res_llh})
+
+            broken_attempt = dict(
+                base_attempt,
+                attempt_id=f"{name}__broken__neg",
+                cap=task.get("broken_cap", cap),
+            )
+            res_broken = grade_source(task["broken_llir"], broken_attempt, tmp_path)
+            if not res_broken["passed"]:
+                broken_rejected += 1
+            else:
+                failures.append({"task": name, "check": "broken_negative", "detail": res_broken})
+
+    report = {
+        "mode": "verify-all-oracles",
+        "total_tasks": len(TASKS),
+        "llir_passed": llir_passed,
+        "llh_passed": llh_passed,
+        "broken_rejected": broken_rejected,
+        "failure_count": len(failures),
+        "failures": failures,
+    }
+    return (0 if not failures else 1), report
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run D2 180-attempt blinded evaluation.")
     ap.add_argument("--dry-run", action="store_true", help="Validate 180-attempt schedule without calling any LLM API")
+    ap.add_argument("--verify-all-oracles", action="store_true", help="Verify all 30 tasks across .llir, converted .llh, and broken negative fixtures")
     ap.add_argument("--out-jsonl", default="docs/performance/d2-attempts-2026-12-19.jsonl")
     ap.add_argument("--summary-out", default="docs/performance/d2-summary-2026-12-19.json")
     ap.add_argument("--max-repairs", type=int, default=1)
     ap.add_argument("--seed", type=int, default=20261219)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
+
+    if args.verify_all_oracles:
+        rc, report = verify_all_oracles()
+        print(json.dumps(report, indent=2))
+        return rc
 
     schedule = build_schedule(args.seed)
     assert len(schedule) == 180, f"expected 180 attempts, got {len(schedule)}"
