@@ -981,6 +981,40 @@ pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -
 const CHECKPOINT_STRIDE: usize = 32;
 const MAX_CHECKPOINTS: usize = 128;
 
+fn adaptive_stride(total_stmts: usize) -> usize {
+    total_stmts.div_ceil(MAX_CHECKPOINTS).max(CHECKPOINT_STRIDE)
+}
+
+/// Compact 24-byte per-statement metadata entry (`line_plus_one == 0` means `None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StmtMeta {
+    stmt_hash: u64,
+    deps_summary_hash: u64,
+    line_plus_one: u32,
+}
+
+impl StmtMeta {
+    fn new(stmt_hash: u64, deps_summary_hash: u64, line: Option<usize>) -> Self {
+        let line_plus_one = line
+            .and_then(|l| u32::try_from(l.saturating_add(1)).ok())
+            .unwrap_or(0);
+        Self {
+            stmt_hash,
+            deps_summary_hash,
+            line_plus_one,
+        }
+    }
+
+    fn matches(self, stmt_hash: u64, deps_summary_hash: u64, line: Option<usize>) -> bool {
+        let expected_line = line
+            .and_then(|l| u32::try_from(l.saturating_add(1)).ok())
+            .unwrap_or(0);
+        self.stmt_hash == stmt_hash
+            && self.deps_summary_hash == deps_summary_hash
+            && self.line_plus_one == expected_line
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
     pub fn_hits: usize,
@@ -989,6 +1023,7 @@ pub struct CacheStats {
     pub top_prefix_reused: usize,
     pub top_stmts_recomputed: usize,
     pub retained_checkpoints: usize,
+    pub checkpoint_stride: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1022,7 +1057,7 @@ struct TopStmtCheckpoint {
 pub struct OwnershipCache {
     summary_hashes: BTreeMap<String, u64>,
     fn_entries: BTreeMap<String, CachedFnEntry>,
-    top_stmt_meta: Vec<(u64, u64, Option<usize>)>,
+    top_stmt_meta: Vec<StmtMeta>,
     top_checkpoints: Vec<TopStmtCheckpoint>,
     pub last_stats: CacheStats,
 }
@@ -1140,6 +1175,10 @@ impl OwnershipCache {
     pub fn retained_meta_len(&self) -> usize {
         self.top_stmt_meta.len()
     }
+
+    pub fn meta_entry_bytes() -> usize {
+        std::mem::size_of::<StmtMeta>()
+    }
 }
 
 /// Incremental M6 ownership analysis reusing unchanged function and top-level entries.
@@ -1176,15 +1215,18 @@ pub fn analyze_ownership_incremental(
 
     let mut prefix_len = 0;
     for (stmt_i, &(_, _, line, sh, dh)) in top_stmts.iter().enumerate() {
-        let Some(&(old_sh, old_dh, old_line)) = cache.top_stmt_meta.get(stmt_i) else {
+        let Some(&old) = cache.top_stmt_meta.get(stmt_i) else {
             break;
         };
-        if old_sh == sh && old_dh == dh && old_line == line {
+        if old.matches(sh, dh, line) {
             prefix_len += 1;
         } else {
             break;
         }
     }
+
+    let stride = adaptive_stride(top_stmts.len());
+    stats.checkpoint_stride = stride;
 
     // Resume from the nearest sparse checkpoint <= prefix_len.
     let mut resume_idx = 0;
@@ -1211,7 +1253,13 @@ pub fn analyze_ownership_incremental(
     for (offset, &(_, expr, line, _, _)) in top_stmts[resume_idx..].iter().enumerate() {
         let stmt_num = resume_idx + offset + 1;
         top.eval_expr(expr, &mut top_state, line);
-        if stmt_num % CHECKPOINT_STRIDE == 0 && cache.top_checkpoints.len() < MAX_CHECKPOINTS {
+        let should_save = stmt_num % stride == 0
+            && cache
+                .top_checkpoints
+                .last()
+                .is_none_or(|last| stmt_num.saturating_sub(last.after_stmt_idx) >= stride)
+            && cache.top_checkpoints.len() < MAX_CHECKPOINTS;
+        if should_save {
             cache.top_checkpoints.push(TopStmtCheckpoint {
                 after_stmt_idx: stmt_num,
                 state_after: top_state.clone(),
@@ -1225,7 +1273,7 @@ pub fn analyze_ownership_incremental(
     }
     cache.top_stmt_meta = top_stmts
         .iter()
-        .map(|&(_, _, line, sh, dh)| (sh, dh, line))
+        .map(|&(_, _, line, sh, dh)| StmtMeta::new(sh, dh, line))
         .collect();
     stats.retained_checkpoints = cache.top_checkpoints.len();
     top.finalize_leaks(&top_state);
