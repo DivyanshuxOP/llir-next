@@ -84,15 +84,16 @@ fn m9_adaptive_checkpoints_cover_10k_25k_and_50k_statements() {
         let st = cache.last_stats;
         assert!(st.retained_checkpoints <= 128, "n={n}: {:?}", st);
         assert!(
-            st.top_stmts_recomputed <= st.checkpoint_stride,
-            "checkpoint coverage stopped early at n={n}: {:?}",
+            st.checkpoint_bytes <= OwnershipCache::max_checkpoint_budget_bytes(),
+            "checkpoint byte budget exceeded at n={n}: {:?}",
             st
         );
         assert_eq!(cache.retained_meta_len(), n + 1);
         println!(
-            "M9_SCALE n={n} stride={} checkpoints={} reused={} recomputed={} cold_us={cold_us} warm_us={warm_us}",
+            "M9_SCALE n={n} stride={} checkpoints={} bytes={} reused={} recomputed={} cold_us={cold_us} warm_us={warm_us}",
             st.checkpoint_stride,
             st.retained_checkpoints,
+            st.checkpoint_bytes,
             st.top_prefix_reused,
             st.top_stmts_recomputed
         );

@@ -980,9 +980,26 @@ pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -
 
 const CHECKPOINT_STRIDE: usize = 32;
 const MAX_CHECKPOINTS: usize = 128;
+const MAX_CHECKPOINT_BUDGET_BYTES: usize = 3 * 1024 * 1024;
 
 fn adaptive_stride(total_stmts: usize) -> usize {
     total_stmts.div_ceil(MAX_CHECKPOINTS).max(CHECKPOINT_STRIDE)
+}
+
+fn estimate_checkpoint_bytes(cp: &TopStmtCheckpoint) -> usize {
+    let bindings = cp.state_after.bindings.len().saturating_mul(128);
+    let sym_libs = cp.state_after.sym_parent_libs.len().saturating_mul(128);
+    let resources = cp.state_after.resources.len().saturating_mul(64);
+    let acq_lines = cp.acq_lines.len().saturating_mul(48);
+    let findings = cp.findings.len().saturating_mul(256);
+    let emitted = cp.emitted.len().saturating_mul(128);
+    std::mem::size_of::<TopStmtCheckpoint>()
+        + bindings
+        + sym_libs
+        + resources
+        + acq_lines
+        + findings
+        + emitted
 }
 
 /// Compact 24-byte per-statement metadata entry (`line_plus_one == 0` means `None`).
@@ -1024,6 +1041,7 @@ pub struct CacheStats {
     pub top_stmts_recomputed: usize,
     pub retained_checkpoints: usize,
     pub checkpoint_stride: usize,
+    pub checkpoint_bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1179,6 +1197,17 @@ impl OwnershipCache {
     pub fn meta_entry_bytes() -> usize {
         std::mem::size_of::<StmtMeta>()
     }
+
+    pub fn estimated_checkpoint_bytes(&self) -> usize {
+        self.top_checkpoints
+            .iter()
+            .map(estimate_checkpoint_bytes)
+            .sum()
+    }
+
+    pub fn max_checkpoint_budget_bytes() -> usize {
+        MAX_CHECKPOINT_BUDGET_BYTES
+    }
 }
 
 /// Incremental M6 ownership analysis reusing unchanged function and top-level entries.
@@ -1269,6 +1298,25 @@ pub fn analyze_ownership_incremental(
                 emitted: top.emitted.clone(),
                 coverage_incomplete: top.coverage_incomplete,
             });
+            // M10 byte-budget enforcement: thin older checkpoints while preserving
+            // full state (including released handles) inside every retained snapshot.
+            while cache.top_checkpoints.len() > 1
+                && cache.estimated_checkpoint_bytes() > MAX_CHECKPOINT_BUDGET_BYTES
+            {
+                let mut kept = Vec::with_capacity(cache.top_checkpoints.len().div_ceil(2));
+                let last_idx = cache.top_checkpoints.len() - 1;
+                for (i, cp) in cache.top_checkpoints.drain(..).enumerate() {
+                    if i % 2 == 1 || i == last_idx {
+                        kept.push(cp);
+                    }
+                }
+                cache.top_checkpoints = kept;
+            }
+            if cache.top_checkpoints.len() == 1
+                && cache.estimated_checkpoint_bytes() > MAX_CHECKPOINT_BUDGET_BYTES
+            {
+                cache.top_checkpoints.clear();
+            }
         }
     }
     cache.top_stmt_meta = top_stmts
@@ -1276,6 +1324,7 @@ pub fn analyze_ownership_incremental(
         .map(|&(_, _, line, sh, dh)| StmtMeta::new(sh, dh, line))
         .collect();
     stats.retained_checkpoints = cache.top_checkpoints.len();
+    stats.checkpoint_bytes = cache.estimated_checkpoint_bytes();
     top.finalize_leaks(&top_state);
     coverage_incomplete |= top.coverage_incomplete;
     all_findings.extend(top.findings);
