@@ -291,3 +291,62 @@ fn m3_mutex_channel_and_ffi_resource_protocols() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn m4_cross_function_consume_return_and_recursion_summaries() {
+    let dir = temp_dir("llir_m4_own");
+
+    // 1. Callee consumes parameter -> caller double free detected
+    let consume_double = run_ownership_json(
+        &dir,
+        "consume_double.llir",
+        "(Fn drop_sb ((h Int)) -> Int (SBFree h) (Ret 0))\n(Set a (SBNew))\n(Call drop_sb a)\n(SBFree a)\n",
+    );
+    assert!(
+        consume_double.contains("\"code\":\"E_OWN_DOUBLE_FREE\"")
+            && consume_double.contains("\"certainty\":\"definite\""),
+        "consume_double={consume_double}"
+    );
+
+    // 2. Callee consumes parameter once -> clean
+    let consume_ok = run_ownership_json(
+        &dir,
+        "consume_ok.llir",
+        "(Fn drop_sb ((h Int)) -> Int (SBFree h) (Ret 0))\n(Set a (SBNew))\n(Call drop_sb a)\n",
+    );
+    assert!(
+        consume_ok.contains("\"findings\":[]"),
+        "consume_ok={consume_ok}"
+    );
+
+    // 3. Callee returns newly allocated StrBuf -> caller leak detected if not freed
+    let ret_leak = run_ownership_json(
+        &dir,
+        "ret_leak.llir",
+        "(Fn make_sb () -> Int (Set b (SBNew)) (Ret b))\n(Set x (Call make_sb))\n",
+    );
+    assert!(
+        ret_leak.contains("\"family\":\"strbuf\"")
+            && ret_leak.contains("\"code\":\"E_OWN_LEAK\"")
+            && ret_leak.contains("\"scope\":\"top_level\""),
+        "ret_leak={ret_leak}"
+    );
+
+    // 4. Callee returns newly allocated StrBuf and caller frees it -> clean
+    let ret_ok = run_ownership_json(
+        &dir,
+        "ret_ok.llir",
+        "(Fn make_sb () -> Int (Set b (SBNew)) (Ret b))\n(Set x (Call make_sb))\n(SBFree x)\n",
+    );
+    assert!(ret_ok.contains("\"findings\":[]"), "ret_ok={ret_ok}");
+
+    // 5. Recursive helper stays conservative (no false definite error)
+    let rec = run_ownership_json(
+        &dir,
+        "rec.llir",
+        "(Fn rec_fn ((n Int) (h Int)) -> Int (If (<= n 0) (Ret 0)) (SBFree h) (Ret (Call rec_fn (- n 1) h)))\n(Set a (SBNew))\n(Call rec_fn 2 a)\n",
+    );
+    assert!(!rec.contains("\"certainty\":\"definite\""), "rec={rec}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

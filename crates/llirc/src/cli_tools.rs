@@ -331,7 +331,7 @@ fn inspect(args: &[String]) -> Result<(), String> {
         } else {
             writeln!(
                 out,
-                "StrBuf ownership analysis (advisory static pass; not a proof)"
+                "Ownership analysis (StrBuf, Mutex, Channel, FFI; advisory static pass, not a proof)"
             )
             .map_err(|e| e.to_string())?;
             if report.findings.is_empty() {

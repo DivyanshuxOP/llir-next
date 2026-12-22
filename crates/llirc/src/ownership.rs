@@ -200,8 +200,140 @@ impl AbstractState {
     }
 }
 
-struct Analyzer {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FnSummary {
+    /// Parameter indices directly released in the callee body (non-recursive).
+    released_params: BTreeMap<usize, HandleFamily>,
+    /// Handle family returned by a newly allocated value, if unambiguous.
+    returns_family: Option<HandleFamily>,
+}
+
+fn direct_alloc_family(expr: &Expr) -> Option<HandleFamily> {
+    let Expr::List(items) = expr else {
+        return None;
+    };
+    match items.first() {
+        Some(Expr::Atom(Opcode::SBNew)) => Some(HandleFamily::StrBuf),
+        Some(Expr::Atom(Opcode::MutexNew)) => Some(HandleFamily::Mutex),
+        Some(Expr::Atom(Opcode::ChanNew)) => Some(HandleFamily::Channel),
+        Some(Expr::Atom(Opcode::FFIOpen)) => Some(HandleFamily::Ffi),
+        _ => None,
+    }
+}
+
+fn direct_release_family(expr: &Expr) -> Option<(HandleFamily, &Expr)> {
+    let Expr::List(items) = expr else {
+        return None;
+    };
+    let arg = items.get(1)?;
+    match items.first() {
+        Some(Expr::Atom(Opcode::SBFree)) => Some((HandleFamily::StrBuf, arg)),
+        Some(Expr::Atom(Opcode::MutexDrop)) => Some((HandleFamily::Mutex, arg)),
+        Some(Expr::Atom(Opcode::ChanDrop)) => Some((HandleFamily::Channel, arg)),
+        Some(Expr::Atom(Opcode::FFIClose)) => Some((HandleFamily::Ffi, arg)),
+        _ => None,
+    }
+}
+
+fn expr_calls_name(expr: &Expr, target: &str) -> bool {
+    let Expr::List(items) = expr else {
+        return false;
+    };
+    if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
+        (items.first(), items.get(1))
+    {
+        if callee == target {
+            return true;
+        }
+    }
+    items.iter().any(|sub| expr_calls_name(sub, target))
+}
+
+fn walk_summary(
+    expr: &Expr,
+    params: &BTreeMap<String, usize>,
+    in_branch: bool,
+    local_allocs: &mut BTreeMap<String, HandleFamily>,
+    summary: &mut FnSummary,
+) {
+    let Expr::List(items) = expr else {
+        return;
+    };
+    if let Some(Expr::Atom(Opcode::If | Opcode::While)) = items.first() {
+        for sub in items.iter().skip(1) {
+            walk_summary(sub, params, true, local_allocs, summary);
+        }
+        return;
+    }
+    if !in_branch {
+        if let Some((fam, Expr::Ident(name))) = direct_release_family(expr) {
+            if let Some(&idx) = params.get(name) {
+                summary.released_params.insert(idx, fam);
+            }
+        }
+    }
+    if let (Some(Expr::Atom(Opcode::Set)), Some(Expr::Ident(var)), Some(rhs)) =
+        (items.first(), items.get(1), items.get(2))
+    {
+        if let Some(fam) = direct_alloc_family(rhs) {
+            local_allocs.insert(var.clone(), fam);
+        }
+    }
+    if let (Some(Expr::Atom(Opcode::Ret)), Some(val)) = (items.first(), items.get(1)) {
+        if let Some(fam) = direct_alloc_family(val) {
+            summary.returns_family = Some(fam);
+        } else if let Expr::Ident(var) = val {
+            if let Some(&fam) = local_allocs.get(var) {
+                summary.returns_family = Some(fam);
+            }
+        }
+    }
+    for sub in items.iter().skip(1) {
+        walk_summary(sub, params, in_branch, local_allocs, summary);
+    }
+}
+
+fn scan_fn_summary(fname: &str, params: &BTreeMap<String, usize>, body: &[Expr]) -> FnSummary {
+    let mut summary = FnSummary::default();
+    if body.iter().any(|e| expr_calls_name(e, fname)) {
+        // Recursive functions stay conservative (no inferred consumption or return ownership).
+        return summary;
+    }
+    let mut local_allocs: BTreeMap<String, HandleFamily> = BTreeMap::new();
+    for expr in body {
+        walk_summary(expr, params, false, &mut local_allocs, &mut summary);
+    }
+    summary
+}
+
+fn build_fn_summaries(program: &Program) -> BTreeMap<String, FnSummary> {
+    let mut summaries = BTreeMap::new();
+    for expr in &program.exprs {
+        let Expr::List(items) = expr else {
+            continue;
+        };
+        let (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(fname)), Some(Expr::List(param_list))) =
+            (items.first(), items.get(1), items.get(2))
+        else {
+            continue;
+        };
+        let mut params = BTreeMap::new();
+        for (idx, p) in param_list.iter().enumerate() {
+            if let Expr::List(p_items) = p {
+                if let Some(Expr::Ident(pname)) = p_items.first() {
+                    params.insert(pname.clone(), idx);
+                }
+            }
+        }
+        let body = &items[3..];
+        summaries.insert(fname.clone(), scan_fn_summary(fname, &params, body));
+    }
+    summaries
+}
+
+struct Analyzer<'a> {
     scope: String,
+    summaries: &'a BTreeMap<String, FnSummary>,
     next_id: usize,
     findings: Vec<OwnershipFinding>,
     coverage_incomplete: bool,
@@ -211,10 +343,11 @@ struct Analyzer {
     loop_alloc_ids: BTreeMap<(usize, usize), usize>,
 }
 
-impl Analyzer {
-    fn new(scope: String) -> Self {
+impl<'a> Analyzer<'a> {
+    fn new(scope: String, summaries: &'a BTreeMap<String, FnSummary>) -> Self {
         Self {
             scope,
+            summaries,
             next_id: 0,
             findings: Vec::new(),
             coverage_incomplete: false,
@@ -721,18 +854,31 @@ impl Analyzer {
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::Call) => {
-                        // Conservative: any handle passed to another function is marked Escaped.
-                        for arg in items.iter().skip(2) {
-                            let ids = self.eval_expr(arg, state, line);
-                            for id in ids {
-                                if let Some((
-                                    fam,
-                                    ResourceState::Live | ResourceState::MaybeReleased,
-                                )) = state.resources.get(&id).copied()
-                                {
-                                    state.resources.insert(id, (fam, ResourceState::Escaped));
+                        let callee_name = match items.get(1) {
+                            Some(Expr::Ident(n)) => Some(n.as_str()),
+                            _ => None,
+                        };
+                        let summary = callee_name.and_then(|n| self.summaries.get(n));
+                        for (arg_idx, arg) in items.iter().skip(2).enumerate() {
+                            if let Some(fam) =
+                                summary.and_then(|s| s.released_params.get(&arg_idx).copied())
+                            {
+                                self.release_handle(state, arg, fam, line);
+                            } else {
+                                let ids = self.eval_expr(arg, state, line);
+                                for id in ids {
+                                    if let Some((
+                                        fam,
+                                        ResourceState::Live | ResourceState::MaybeReleased,
+                                    )) = state.resources.get(&id).copied()
+                                    {
+                                        state.resources.insert(id, (fam, ResourceState::Escaped));
+                                    }
                                 }
                             }
+                        }
+                        if let Some(ret_fam) = summary.and_then(|s| s.returns_family) {
+                            return self.alloc_handle(state, ret_fam, line);
                         }
                         BTreeSet::new()
                     }
@@ -781,11 +927,12 @@ impl Analyzer {
 /// Run the opt-in M1–M3 ownership analysis (`StrBuf`, `Mutex`, `Channel`, `FFI`)
 /// across top-level code and each function.
 pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -> OwnershipReport {
+    let summaries = build_fn_summaries(program);
     let mut all_findings = Vec::new();
     let mut coverage_incomplete = false;
 
     // 1. Top-level pass
-    let mut top = Analyzer::new("top_level".to_string());
+    let mut top = Analyzer::new("top_level".to_string(), &summaries);
     let mut top_state = AbstractState::new();
     for (idx, expr) in program.exprs.iter().enumerate() {
         let line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
@@ -806,7 +953,7 @@ pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -
             continue;
         };
         let fn_line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
-        let mut fa = Analyzer::new(fname.clone());
+        let mut fa = Analyzer::new(fname.clone(), &summaries);
         let mut fstate = AbstractState::new();
         for body_expr in items.iter().skip(3) {
             fa.eval_expr(body_expr, &mut fstate, fn_line);
