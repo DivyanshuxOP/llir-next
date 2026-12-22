@@ -983,6 +983,8 @@ pub struct CacheStats {
     pub fn_hits: usize,
     pub fn_misses: usize,
     pub top_level_hit: bool,
+    pub top_prefix_reused: usize,
+    pub top_stmts_recomputed: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -995,22 +997,28 @@ struct CachedFnEntry {
 }
 
 #[derive(Debug, Clone)]
-struct CachedTopEntry {
-    ast_hash: u64,
+struct TopStmtCheckpoint {
+    stmt_hash: u64,
     deps_summary_hash: u64,
+    line: Option<usize>,
+    state_after: AbstractState,
+    next_id: usize,
+    acq_lines: BTreeMap<usize, Option<usize>>,
     findings: Vec<OwnershipFinding>,
+    emitted: BTreeSet<(String, String, String, Option<usize>)>,
     coverage_incomplete: bool,
 }
 
-/// Incremental per-function cache for M6 editor/LSP reuse.
+/// Incremental per-function and top-level prefix cache for M6/M7 editor/LSP reuse.
 ///
-/// Invalidates any function whose AST hash, source line, or callee `FnSummary`
-/// hash changed — preventing stale diagnostics across edits.
+/// Reuses unchanged top-level statement prefixes via checkpoints and invalidates
+/// any function or statement whose AST hash, line, or callee `FnSummary` hash
+/// changed — preventing stale diagnostics across edits.
 #[derive(Debug, Default)]
 pub struct OwnershipCache {
     summary_hashes: BTreeMap<String, u64>,
     fn_entries: BTreeMap<String, CachedFnEntry>,
-    top_entry: Option<CachedTopEntry>,
+    top_checkpoints: Vec<TopStmtCheckpoint>,
     pub last_stats: CacheStats,
 }
 
@@ -1101,7 +1109,7 @@ impl OwnershipCache {
     pub fn clear(&mut self) {
         self.summary_hashes.clear();
         self.fn_entries.clear();
-        self.top_entry = None;
+        self.top_checkpoints.clear();
         self.last_stats = CacheStats::default();
     }
 }
@@ -1123,48 +1131,73 @@ pub fn analyze_ownership_incremental(
     let mut coverage_incomplete = false;
     let mut stats = CacheStats::default();
 
-    // 1. Top-level incremental check
-    let mut top_hash: u64 = 0xcbf29ce484222325;
-    let mut top_callees = BTreeSet::new();
-    for (idx, expr) in program.exprs.iter().enumerate() {
-        let is_fn = matches!(expr, Expr::List(items) if matches!(items.first(), Some(Expr::Atom(Opcode::Fn))));
-        if is_fn {
-            continue;
-        }
-        let line = spans
-            .and_then(|s| s.get(idx))
-            .map(|n| n.span().line)
-            .unwrap_or(0);
-        fnv1a_u64(&mut top_hash, line as u64);
-        hash_expr_into(expr, &mut top_hash);
-        collect_direct_callees(expr, &mut top_callees);
-    }
-    let top_deps_hash = hash_deps_summaries(&top_callees, &new_summary_hashes);
-    if let Some(entry) = cache
-        .top_entry
-        .as_ref()
-        .filter(|e| e.ast_hash == top_hash && e.deps_summary_hash == top_deps_hash)
-    {
-        stats.top_level_hit = true;
-        coverage_incomplete |= entry.coverage_incomplete;
-        all_findings.extend(entry.findings.iter().cloned());
-    } else {
-        let mut top = Analyzer::new("top_level".to_string(), &summaries);
-        let mut top_state = AbstractState::new();
-        for (idx, expr) in program.exprs.iter().enumerate() {
+    // 1. Top-level incremental prefix checkpointing (M7)
+    let top_stmts: Vec<(usize, &Expr, Option<usize>, u64, u64)> = program
+        .exprs
+        .iter()
+        .enumerate()
+        .filter(|(_, expr)| {
+            !matches!(expr, Expr::List(items) if matches!(items.first(), Some(Expr::Atom(Opcode::Fn))))
+        })
+        .map(|(idx, expr)| {
             let line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
-            top.eval_expr(expr, &mut top_state, line);
+            let mut sh: u64 = 0xcbf29ce484222325;
+            fnv1a_u64(&mut sh, line.unwrap_or(0) as u64);
+            hash_expr_into(expr, &mut sh);
+            let mut callees = BTreeSet::new();
+            collect_direct_callees(expr, &mut callees);
+            let dh = hash_deps_summaries(&callees, &new_summary_hashes);
+            (idx, expr, line, sh, dh)
+        })
+        .collect();
+
+    let mut prefix_len = 0;
+    for (stmt_i, &(_, _, line, sh, dh)) in top_stmts.iter().enumerate() {
+        let Some(cp) = cache.top_checkpoints.get(stmt_i) else {
+            break;
+        };
+        if cp.stmt_hash == sh && cp.deps_summary_hash == dh && cp.line == line {
+            prefix_len += 1;
+        } else {
+            break;
         }
-        top.finalize_leaks(&top_state);
-        coverage_incomplete |= top.coverage_incomplete;
-        all_findings.extend(top.findings.iter().cloned());
-        cache.top_entry = Some(CachedTopEntry {
-            ast_hash: top_hash,
-            deps_summary_hash: top_deps_hash,
-            findings: top.findings,
+    }
+
+    stats.top_prefix_reused = prefix_len;
+    stats.top_stmts_recomputed = top_stmts.len() - prefix_len;
+    stats.top_level_hit =
+        prefix_len == top_stmts.len() && top_stmts.len() == cache.top_checkpoints.len();
+
+    let mut top = Analyzer::new("top_level".to_string(), &summaries);
+    let mut top_state = AbstractState::new();
+    if prefix_len > 0 {
+        let cp = &cache.top_checkpoints[prefix_len - 1];
+        top_state = cp.state_after.clone();
+        top.next_id = cp.next_id;
+        top.acq_lines = cp.acq_lines.clone();
+        top.findings = cp.findings.clone();
+        top.emitted = cp.emitted.clone();
+        top.coverage_incomplete = cp.coverage_incomplete;
+    }
+
+    cache.top_checkpoints.truncate(prefix_len);
+    for &(_, expr, line, sh, dh) in &top_stmts[prefix_len..] {
+        top.eval_expr(expr, &mut top_state, line);
+        cache.top_checkpoints.push(TopStmtCheckpoint {
+            stmt_hash: sh,
+            deps_summary_hash: dh,
+            line,
+            state_after: top_state.clone(),
+            next_id: top.next_id,
+            acq_lines: top.acq_lines.clone(),
+            findings: top.findings.clone(),
+            emitted: top.emitted.clone(),
             coverage_incomplete: top.coverage_incomplete,
         });
     }
+    top.finalize_leaks(&top_state);
+    coverage_incomplete |= top.coverage_incomplete;
+    all_findings.extend(top.findings);
 
     // 2. Per-function incremental check (prune deleted functions)
     let mut live_fn_names = BTreeSet::new();

@@ -194,3 +194,53 @@ fn m6_lsp_ownership_is_opt_in_and_clears_stale_diagnostics_on_fix() {
         "fixed didChange did not clear diagnostics: {on_out}"
     );
 }
+
+#[test]
+fn m7_top_level_prefix_reuse_matches_full_analysis_exactly() {
+    use llirc::ownership::analyze_strbuf_ownership;
+
+    let mut base = String::from("(Set x 1)\n");
+    for i in 0..30 {
+        base.push_str(&format!(
+            "(Set h{i} (SBNew))\n(If (== x 1) (SBFree h{i}) (SBFree h{i}))\n"
+        ));
+    }
+    let v1 = format!("{base}(P \"v1\")\n");
+    let v2 = format!("{base}(P \"v2\")\n");
+    let v3 = format!("{base}(SBFree h0)\n");
+
+    let mut cache = OwnershipCache::new();
+    let (p1, s1) = parse_with_spans(&v1).unwrap();
+    let r1 = analyze_ownership_incremental(&p1, Some(&s1), &mut cache);
+    assert_eq!(r1, analyze_strbuf_ownership(&p1, Some(&s1)));
+    assert_eq!(cache.last_stats.top_prefix_reused, 0);
+    assert_eq!(cache.last_stats.top_stmts_recomputed, 62);
+
+    // Edit ONLY the final statement -> reuse all 61 prefix checkpoints!
+    let (p2, s2) = parse_with_spans(&v2).unwrap();
+    let r2 = analyze_ownership_incremental(&p2, Some(&s2), &mut cache);
+    assert_eq!(r2, analyze_strbuf_ownership(&p2, Some(&s2)));
+    assert_eq!(cache.last_stats.top_prefix_reused, 61);
+    assert_eq!(cache.last_stats.top_stmts_recomputed, 1);
+
+    // Introduce a double-free on the final line -> exact match with full analysis!
+    let (p3, s3) = parse_with_spans(&v3).unwrap();
+    let r3 = analyze_ownership_incremental(&p3, Some(&s3), &mut cache);
+    let full3 = analyze_strbuf_ownership(&p3, Some(&s3));
+    assert_eq!(r3, full3);
+    assert_eq!(cache.last_stats.top_prefix_reused, 61);
+    assert_eq!(cache.last_stats.top_stmts_recomputed, 1);
+    assert!(
+        r3.findings
+            .iter()
+            .any(|f| f.code == "E_OWN_DOUBLE_FREE" && f.certainty == "definite"),
+        "expected definite E_OWN_DOUBLE_FREE, got {:?}",
+        r3.findings
+    );
+
+    // Edit an earlier statement -> invalidates from there forward and matches full analysis!
+    let v4 = v3.replace("(Set h15 (SBNew))", "(Set h15 (SBNew))\n(Set z 9)");
+    let (p4, s4) = parse_with_spans(&v4).unwrap();
+    let r4 = analyze_ownership_incremental(&p4, Some(&s4), &mut cache);
+    assert_eq!(r4, analyze_strbuf_ownership(&p4, Some(&s4)));
+}
