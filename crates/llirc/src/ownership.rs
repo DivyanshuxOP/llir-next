@@ -1040,23 +1040,17 @@ fn fnv1a_u64(h: &mut u64, v: u64) {
     }
 }
 
-fn hash_expr_into(expr: &Expr, h: &mut u64) {
-    match expr {
-        Expr::Atom(op) => {
-            fnv1a_byte(h, 1);
-            fnv1a_str(h, &format!("{op:?}"));
+struct FnvHasher(u64);
+
+impl std::hash::Hasher for FnvHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            fnv1a_byte(&mut self.0, *b);
         }
-        Expr::Ident(s) => {
-            fnv1a_byte(h, 2);
-            fnv1a_str(h, s);
-        }
-        Expr::List(items) => {
-            fnv1a_byte(h, 3);
-            fnv1a_u64(h, items.len() as u64);
-            for item in items {
-                hash_expr_into(item, h);
-            }
-        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
 
@@ -1077,27 +1071,47 @@ fn hash_summary(s: &FnSummary) -> u64 {
     h
 }
 
-fn collect_direct_callees(expr: &Expr, out: &mut BTreeSet<String>) {
-    let Expr::List(items) = expr else {
-        return;
-    };
-    if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
-        (items.first(), items.get(1))
-    {
-        out.insert(callee.clone());
-    }
-    for sub in items {
-        collect_direct_callees(sub, out);
+fn hash_opcode(op: &Opcode, h: &mut u64) {
+    use std::hash::Hash;
+    fnv1a_byte(h, 1);
+    let mut hasher = FnvHasher(*h);
+    std::mem::discriminant(op).hash(&mut hasher);
+    *h = hasher.0;
+    match op {
+        Opcode::Syscall(n) => fnv1a_u64(h, u64::from(*n)),
+        Opcode::ConstI32(n) => fnv1a_u64(h, *n as u32 as u64),
+        Opcode::ConstF64(f) => fnv1a_u64(h, f.to_bits()),
+        Opcode::ConstStr(s) => fnv1a_str(h, s),
+        _ => {}
     }
 }
 
-fn hash_deps_summaries(callees: &BTreeSet<String>, summary_hashes: &BTreeMap<String, u64>) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for callee in callees {
-        fnv1a_str(&mut h, callee);
-        fnv1a_u64(&mut h, summary_hashes.get(callee).copied().unwrap_or(0));
+fn hash_expr_and_deps(
+    expr: &Expr,
+    h: &mut u64,
+    dh: &mut u64,
+    summary_hashes: &BTreeMap<String, u64>,
+) {
+    match expr {
+        Expr::Atom(op) => hash_opcode(op, h),
+        Expr::Ident(s) => {
+            fnv1a_byte(h, 2);
+            fnv1a_str(h, s);
+        }
+        Expr::List(items) => {
+            if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
+                (items.first(), items.get(1))
+            {
+                fnv1a_str(dh, callee);
+                fnv1a_u64(dh, summary_hashes.get(callee).copied().unwrap_or(0));
+            }
+            fnv1a_byte(h, 3);
+            fnv1a_u64(h, items.len() as u64);
+            for item in items {
+                hash_expr_and_deps(item, h, dh, summary_hashes);
+            }
+        }
     }
-    h
 }
 
 impl OwnershipCache {
@@ -1131,25 +1145,20 @@ pub fn analyze_ownership_incremental(
     let mut coverage_incomplete = false;
     let mut stats = CacheStats::default();
 
-    // 1. Top-level incremental prefix checkpointing (M7)
-    let top_stmts: Vec<(usize, &Expr, Option<usize>, u64, u64)> = program
-        .exprs
-        .iter()
-        .enumerate()
-        .filter(|(_, expr)| {
-            !matches!(expr, Expr::List(items) if matches!(items.first(), Some(Expr::Atom(Opcode::Fn))))
-        })
-        .map(|(idx, expr)| {
-            let line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
-            let mut sh: u64 = 0xcbf29ce484222325;
-            fnv1a_u64(&mut sh, line.unwrap_or(0) as u64);
-            hash_expr_into(expr, &mut sh);
-            let mut callees = BTreeSet::new();
-            collect_direct_callees(expr, &mut callees);
-            let dh = hash_deps_summaries(&callees, &new_summary_hashes);
-            (idx, expr, line, sh, dh)
-        })
-        .collect();
+    // 1. Top-level incremental prefix checkpointing (M7, zero-alloc single-pass hash)
+    let mut top_stmts: Vec<(usize, &Expr, Option<usize>, u64, u64)> = Vec::new();
+    for (idx, expr) in program.exprs.iter().enumerate() {
+        if matches!(expr, Expr::List(items) if matches!(items.first(), Some(Expr::Atom(Opcode::Fn))))
+        {
+            continue;
+        }
+        let line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
+        let mut sh: u64 = 0xcbf29ce484222325;
+        let mut dh: u64 = 0xcbf29ce484222325;
+        fnv1a_u64(&mut sh, line.unwrap_or(0) as u64);
+        hash_expr_and_deps(expr, &mut sh, &mut dh, &new_summary_hashes);
+        top_stmts.push((idx, expr, line, sh, dh));
+    }
 
     let mut prefix_len = 0;
     for (stmt_i, &(_, _, line, sh, dh)) in top_stmts.iter().enumerate() {
@@ -1213,12 +1222,8 @@ pub fn analyze_ownership_incremental(
         live_fn_names.insert(fname.clone());
         let fn_line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
         let mut fn_hash: u64 = 0xcbf29ce484222325;
-        let mut fn_callees = BTreeSet::new();
-        hash_expr_into(expr, &mut fn_hash);
-        for body_expr in items.iter().skip(3) {
-            collect_direct_callees(body_expr, &mut fn_callees);
-        }
-        let deps_hash = hash_deps_summaries(&fn_callees, &new_summary_hashes);
+        let mut deps_hash: u64 = 0xcbf29ce484222325;
+        hash_expr_and_deps(expr, &mut fn_hash, &mut deps_hash, &new_summary_hashes);
 
         let hit = cache.fn_entries.get(fname).filter(|e| {
             e.ast_hash == fn_hash && e.deps_summary_hash == deps_hash && e.fn_line == fn_line
