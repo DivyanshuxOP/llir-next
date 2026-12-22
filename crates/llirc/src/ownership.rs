@@ -931,7 +931,7 @@ impl<'a> Analyzer<'a> {
     }
 }
 
-/// Run the opt-in M1–M3 ownership analysis (`StrBuf`, `Mutex`, `Channel`, `FFI`)
+/// Run the opt-in M1–M4 ownership analysis (`StrBuf`, `Mutex`, `Channel`, `FFI`)
 /// across top-level code and each function.
 pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -> OwnershipReport {
     let summaries = build_fn_summaries(program);
@@ -969,6 +969,259 @@ pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -
         coverage_incomplete |= fa.coverage_incomplete;
         all_findings.extend(fa.findings);
     }
+
+    OwnershipReport {
+        findings: all_findings,
+        coverage_incomplete,
+    }
+}
+
+// --- M6: Incremental function-level ownership cache ---
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub fn_hits: usize,
+    pub fn_misses: usize,
+    pub top_level_hit: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedFnEntry {
+    ast_hash: u64,
+    deps_summary_hash: u64,
+    fn_line: Option<usize>,
+    findings: Vec<OwnershipFinding>,
+    coverage_incomplete: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedTopEntry {
+    ast_hash: u64,
+    deps_summary_hash: u64,
+    findings: Vec<OwnershipFinding>,
+    coverage_incomplete: bool,
+}
+
+/// Incremental per-function cache for M6 editor/LSP reuse.
+///
+/// Invalidates any function whose AST hash, source line, or callee `FnSummary`
+/// hash changed — preventing stale diagnostics across edits.
+#[derive(Debug, Default)]
+pub struct OwnershipCache {
+    summary_hashes: BTreeMap<String, u64>,
+    fn_entries: BTreeMap<String, CachedFnEntry>,
+    top_entry: Option<CachedTopEntry>,
+    pub last_stats: CacheStats,
+}
+
+fn fnv1a_byte(h: &mut u64, b: u8) {
+    *h ^= u64::from(b);
+    *h = h.wrapping_mul(0x100000001b3);
+}
+
+fn fnv1a_str(h: &mut u64, s: &str) {
+    for b in s.bytes() {
+        fnv1a_byte(h, b);
+    }
+    fnv1a_byte(h, 0xff);
+}
+
+fn fnv1a_u64(h: &mut u64, v: u64) {
+    for b in v.to_le_bytes() {
+        fnv1a_byte(h, b);
+    }
+}
+
+fn hash_expr_into(expr: &Expr, h: &mut u64) {
+    match expr {
+        Expr::Atom(op) => {
+            fnv1a_byte(h, 1);
+            fnv1a_str(h, &format!("{op:?}"));
+        }
+        Expr::Ident(s) => {
+            fnv1a_byte(h, 2);
+            fnv1a_str(h, s);
+        }
+        Expr::List(items) => {
+            fnv1a_byte(h, 3);
+            fnv1a_u64(h, items.len() as u64);
+            for item in items {
+                hash_expr_into(item, h);
+            }
+        }
+    }
+}
+
+fn hash_summary(s: &FnSummary) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    fnv1a_u64(&mut h, s.released_params.len() as u64);
+    for (idx, fam) in &s.released_params {
+        fnv1a_u64(&mut h, *idx as u64);
+        fnv1a_str(&mut h, fam.as_str());
+    }
+    match s.returns_family {
+        Some(fam) => {
+            fnv1a_byte(&mut h, 1);
+            fnv1a_str(&mut h, fam.as_str());
+        }
+        None => fnv1a_byte(&mut h, 0),
+    }
+    h
+}
+
+fn collect_direct_callees(expr: &Expr, out: &mut BTreeSet<String>) {
+    let Expr::List(items) = expr else {
+        return;
+    };
+    if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
+        (items.first(), items.get(1))
+    {
+        out.insert(callee.clone());
+    }
+    for sub in items {
+        collect_direct_callees(sub, out);
+    }
+}
+
+fn hash_deps_summaries(callees: &BTreeSet<String>, summary_hashes: &BTreeMap<String, u64>) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for callee in callees {
+        fnv1a_str(&mut h, callee);
+        fnv1a_u64(&mut h, summary_hashes.get(callee).copied().unwrap_or(0));
+    }
+    h
+}
+
+impl OwnershipCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Remove all cached entries (e.g. on workspace reset).
+    pub fn clear(&mut self) {
+        self.summary_hashes.clear();
+        self.fn_entries.clear();
+        self.top_entry = None;
+        self.last_stats = CacheStats::default();
+    }
+}
+
+/// Incremental M6 ownership analysis reusing unchanged function and top-level entries.
+/// Re-evaluates any function whose own AST, line, or callee summary changed.
+pub fn analyze_ownership_incremental(
+    program: &Program,
+    spans: Option<&[SpanNode]>,
+    cache: &mut OwnershipCache,
+) -> OwnershipReport {
+    let summaries = build_fn_summaries(program);
+    let mut new_summary_hashes = BTreeMap::new();
+    for (name, sum) in &summaries {
+        new_summary_hashes.insert(name.clone(), hash_summary(sum));
+    }
+
+    let mut all_findings = Vec::new();
+    let mut coverage_incomplete = false;
+    let mut stats = CacheStats::default();
+
+    // 1. Top-level incremental check
+    let mut top_hash: u64 = 0xcbf29ce484222325;
+    let mut top_callees = BTreeSet::new();
+    for (idx, expr) in program.exprs.iter().enumerate() {
+        let is_fn = matches!(expr, Expr::List(items) if matches!(items.first(), Some(Expr::Atom(Opcode::Fn))));
+        if is_fn {
+            continue;
+        }
+        let line = spans
+            .and_then(|s| s.get(idx))
+            .map(|n| n.span().line)
+            .unwrap_or(0);
+        fnv1a_u64(&mut top_hash, line as u64);
+        hash_expr_into(expr, &mut top_hash);
+        collect_direct_callees(expr, &mut top_callees);
+    }
+    let top_deps_hash = hash_deps_summaries(&top_callees, &new_summary_hashes);
+    if let Some(entry) = cache
+        .top_entry
+        .as_ref()
+        .filter(|e| e.ast_hash == top_hash && e.deps_summary_hash == top_deps_hash)
+    {
+        stats.top_level_hit = true;
+        coverage_incomplete |= entry.coverage_incomplete;
+        all_findings.extend(entry.findings.iter().cloned());
+    } else {
+        let mut top = Analyzer::new("top_level".to_string(), &summaries);
+        let mut top_state = AbstractState::new();
+        for (idx, expr) in program.exprs.iter().enumerate() {
+            let line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
+            top.eval_expr(expr, &mut top_state, line);
+        }
+        top.finalize_leaks(&top_state);
+        coverage_incomplete |= top.coverage_incomplete;
+        all_findings.extend(top.findings.iter().cloned());
+        cache.top_entry = Some(CachedTopEntry {
+            ast_hash: top_hash,
+            deps_summary_hash: top_deps_hash,
+            findings: top.findings,
+            coverage_incomplete: top.coverage_incomplete,
+        });
+    }
+
+    // 2. Per-function incremental check (prune deleted functions)
+    let mut live_fn_names = BTreeSet::new();
+    for (idx, expr) in program.exprs.iter().enumerate() {
+        let Expr::List(items) = expr else {
+            continue;
+        };
+        let (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(fname))) =
+            (items.first(), items.get(1))
+        else {
+            continue;
+        };
+        live_fn_names.insert(fname.clone());
+        let fn_line = spans.and_then(|s| s.get(idx)).map(|n| n.span().line);
+        let mut fn_hash: u64 = 0xcbf29ce484222325;
+        let mut fn_callees = BTreeSet::new();
+        hash_expr_into(expr, &mut fn_hash);
+        for body_expr in items.iter().skip(3) {
+            collect_direct_callees(body_expr, &mut fn_callees);
+        }
+        let deps_hash = hash_deps_summaries(&fn_callees, &new_summary_hashes);
+
+        let hit = cache.fn_entries.get(fname).filter(|e| {
+            e.ast_hash == fn_hash && e.deps_summary_hash == deps_hash && e.fn_line == fn_line
+        });
+        if let Some(entry) = hit {
+            stats.fn_hits += 1;
+            coverage_incomplete |= entry.coverage_incomplete;
+            all_findings.extend(entry.findings.iter().cloned());
+        } else {
+            stats.fn_misses += 1;
+            let mut fa = Analyzer::new(fname.clone(), &summaries);
+            let mut fstate = AbstractState::new();
+            for body_expr in items.iter().skip(3) {
+                fa.eval_expr(body_expr, &mut fstate, fn_line);
+            }
+            fa.finalize_leaks(&fstate);
+            coverage_incomplete |= fa.coverage_incomplete;
+            all_findings.extend(fa.findings.iter().cloned());
+            cache.fn_entries.insert(
+                fname.clone(),
+                CachedFnEntry {
+                    ast_hash: fn_hash,
+                    deps_summary_hash: deps_hash,
+                    fn_line,
+                    findings: fa.findings,
+                    coverage_incomplete: fa.coverage_incomplete,
+                },
+            );
+        }
+    }
+
+    cache
+        .fn_entries
+        .retain(|name, _| live_fn_names.contains(name));
+    cache.summary_hashes = new_summary_hashes;
+    cache.last_stats = stats;
 
     OwnershipReport {
         findings: all_findings,
