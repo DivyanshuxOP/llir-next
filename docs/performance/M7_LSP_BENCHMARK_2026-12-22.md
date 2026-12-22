@@ -2,7 +2,7 @@
 
 Date: 2026-12-22
 Commits: `5a1eaf9` (M7 top-level statement prefix checkpoints), `b492549` (zero-alloc exact opcode & dependency hashing)
-Harness: `scripts/benchmark_ownership_release.py --live-lsp` (unmodified release LSP, 400 measured `didChange` responses per workload per mode, `3,200` total responses per platform, all matching expected diagnostics)
+Harness: `scripts/benchmark_ownership_release.py --live-lsp` (unmodified release LSP, `4` workloads × `2` modes × `2` sessions × `100` measured edits = **`1,600`** measured `didChange` responses per platform, all matching expected diagnostics)
 
 ## Windows (release `--live-lsp`, p95)
 

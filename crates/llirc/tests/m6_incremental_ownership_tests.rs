@@ -216,20 +216,21 @@ fn m7_top_level_prefix_reuse_matches_full_analysis_exactly() {
     assert_eq!(cache.last_stats.top_prefix_reused, 0);
     assert_eq!(cache.last_stats.top_stmts_recomputed, 62);
 
-    // Edit ONLY the final statement -> reuse all 61 prefix checkpoints!
+    // Edit ONLY the final statement -> reuse nearest sparse stride checkpoint (32 of 62)
     let (p2, s2) = parse_with_spans(&v2).unwrap();
     let r2 = analyze_ownership_incremental(&p2, Some(&s2), &mut cache);
     assert_eq!(r2, analyze_strbuf_ownership(&p2, Some(&s2)));
-    assert_eq!(cache.last_stats.top_prefix_reused, 61);
-    assert_eq!(cache.last_stats.top_stmts_recomputed, 1);
+    assert_eq!(cache.last_stats.top_prefix_reused, 32);
+    assert_eq!(cache.last_stats.top_stmts_recomputed, 30);
+    assert!(cache.retained_checkpoints() <= 2);
 
     // Introduce a double-free on the final line -> exact match with full analysis!
     let (p3, s3) = parse_with_spans(&v3).unwrap();
     let r3 = analyze_ownership_incremental(&p3, Some(&s3), &mut cache);
     let full3 = analyze_strbuf_ownership(&p3, Some(&s3));
     assert_eq!(r3, full3);
-    assert_eq!(cache.last_stats.top_prefix_reused, 61);
-    assert_eq!(cache.last_stats.top_stmts_recomputed, 1);
+    assert_eq!(cache.last_stats.top_prefix_reused, 32);
+    assert_eq!(cache.last_stats.top_stmts_recomputed, 30);
     assert!(
         r3.findings
             .iter()
