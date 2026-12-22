@@ -143,7 +143,6 @@ struct AbstractState {
     /// Maps an FFI symbol binding name to the parent library resource ID(s) it borrows from.
     sym_parent_libs: BTreeMap<String, BTreeSet<usize>>,
     resources: BTreeMap<usize, (HandleFamily, ResourceState)>,
-    acq_lines: BTreeMap<usize, Option<usize>>,
     terminated: bool,
 }
 
@@ -153,9 +152,45 @@ impl AbstractState {
             bindings: BTreeMap::new(),
             sym_parent_libs: BTreeMap::new(),
             resources: BTreeMap::new(),
-            acq_lines: BTreeMap::new(),
             terminated: false,
         }
+    }
+
+    fn join_in_place(&mut self, other: Self) {
+        if self.terminated && !other.terminated {
+            *self = other;
+            return;
+        }
+        if other.terminated && !self.terminated {
+            return;
+        }
+        for (k, v) in other.bindings {
+            match self.bindings.entry(k) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(v);
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.get_mut().extend(v);
+                }
+            }
+        }
+        for (k, v) in other.sym_parent_libs {
+            match self.sym_parent_libs.entry(k) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(v);
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.get_mut().extend(v);
+                }
+            }
+        }
+        for (id, (fam, st)) in other.resources {
+            self.resources
+                .entry(id)
+                .and_modify(|cur| cur.1 = cur.1.join(st))
+                .or_insert((fam, st));
+        }
+        self.terminated = self.terminated && other.terminated;
     }
 
     fn join(&self, other: &Self) -> Self {
@@ -165,38 +200,9 @@ impl AbstractState {
         if other.terminated && !self.terminated {
             return self.clone();
         }
-        let mut bindings = self.bindings.clone();
-        for (k, v) in &other.bindings {
-            bindings
-                .entry(k.clone())
-                .or_default()
-                .extend(v.iter().copied());
-        }
-        let mut sym_parent_libs = self.sym_parent_libs.clone();
-        for (k, v) in &other.sym_parent_libs {
-            sym_parent_libs
-                .entry(k.clone())
-                .or_default()
-                .extend(v.iter().copied());
-        }
-        let mut resources = self.resources.clone();
-        for (id, &(fam, st)) in &other.resources {
-            resources
-                .entry(*id)
-                .and_modify(|cur| cur.1 = cur.1.join(st))
-                .or_insert((fam, st));
-        }
-        let mut acq_lines = self.acq_lines.clone();
-        for (id, ln) in &other.acq_lines {
-            acq_lines.entry(*id).or_insert(*ln);
-        }
-        Self {
-            bindings,
-            sym_parent_libs,
-            resources,
-            acq_lines,
-            terminated: self.terminated && other.terminated,
-        }
+        let mut out = self.clone();
+        out.join_in_place(other.clone());
+        out
     }
 }
 
@@ -335,6 +341,7 @@ struct Analyzer<'a> {
     scope: String,
     summaries: &'a BTreeMap<String, FnSummary>,
     next_id: usize,
+    acq_lines: BTreeMap<usize, Option<usize>>,
     findings: Vec<OwnershipFinding>,
     coverage_incomplete: bool,
     emitted: BTreeSet<(String, String, String, Option<usize>)>,
@@ -349,6 +356,7 @@ impl<'a> Analyzer<'a> {
             scope,
             summaries,
             next_id: 0,
+            acq_lines: BTreeMap::new(),
             findings: Vec::new(),
             coverage_incomplete: false,
             emitted: BTreeSet::new(),
@@ -415,7 +423,7 @@ impl<'a> Analyzer<'a> {
             fresh
         };
         state.resources.insert(id, (family, ResourceState::Live));
-        state.acq_lines.insert(id, line);
+        self.acq_lines.entry(id).or_insert(line);
         let mut s = BTreeSet::new();
         s.insert(id);
         s
@@ -811,15 +819,14 @@ impl<'a> Analyzer<'a> {
                         if let Some(cond) = items.get(1) {
                             self.eval_expr(cond, state, line);
                         }
-                        let mut then_state = state.clone();
-                        let mut else_state = state.clone();
+                        let mut other_state = state.clone();
                         if let Some(t) = items.get(2) {
-                            self.eval_expr(t, &mut then_state, line);
+                            self.eval_expr(t, state, line);
                         }
                         if let Some(e) = items.get(3) {
-                            self.eval_expr(e, &mut else_state, line);
+                            self.eval_expr(e, &mut other_state, line);
                         }
-                        *state = then_state.join(&else_state);
+                        state.join_in_place(other_state);
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::While) => {
@@ -900,7 +907,7 @@ impl<'a> Analyzer<'a> {
         }
         for (&id, &(fam, st)) in &state.resources {
             if st == ResourceState::Live {
-                let line = state.acq_lines.get(&id).copied().flatten();
+                let line = self.acq_lines.get(&id).copied().flatten();
                 self.push_finding(
                     "E_OWN_LEAK",
                     "warning",

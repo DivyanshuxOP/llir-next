@@ -30,8 +30,19 @@ Debug `llirc` binary comparing `llirc check` (pass disabled) vs `llirc inspect -
 - `definite=0`, `possible=1`
 - Real advisory finding: `examples/ffi_pinned_adapter/main.llir` (`safe_add`, `ff0`, `[E_OWN_LEAK / possible]`, line 4) — early `Try` returns on `ffi_sym` / `ffi_call0` skip `(Call ffi_close h)`.
 
-## Next optimization before considering default-on
+## Alternating paired benchmark — after `If` clone optimization (2 warmups + 15 pairs)
 
-1. Replace full `AbstractState` cloning on `If` branches with delta/undo logging or copy-on-write maps (`im`/persistent map or rollback journal) and re-run `branch_heavy_if`.
-2. Measure compiler peak RSS and incremental LSP latency (≥100 edits) on release builds before any promotion decision.
-3. Keep `llirc inspect --ownership` opt-in/advisory until a separate compatibility decision.
+Moved append-only `acq_lines` onto `Analyzer`, added `AbstractState::join_in_place`, and cut `If` from two clones to one clone.
+
+| Workload | Windows `check` med / p95 | Windows `--ownership` med / p95 | Win Δ | WSL `check` med / p95 | WSL `--ownership` med / p95 | WSL Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| `alias_heavy_strbuf` (40×) | `16.60 / 22.98 ms` | `14.91 / 16.05 ms` | `-10.2%` | `2.48 / 2.87 ms` | `1.97 / 2.32 ms` | `-20.7%` |
+| `branch_heavy_if` (30×) | `13.10 / 14.07 ms` | `13.19 / 15.61 ms` | **`+0.7%`** | `1.76 / 1.93 ms` | `1.81 / 2.06 ms` | **`+2.7%`** |
+| `ffi_pinned_adapter` | `14.77 / 19.27 ms` | `13.77 / 16.07 ms` | `-6.8%` | `1.65 / 1.72 ms` | `1.17 / 1.29 ms` | `-28.8%` |
+
+`branch_heavy_if` improved from `+11.6%` → **`+0.7%`** on Windows and from `+39.7%` → **`+2.7%`** on WSL Ubuntu 24.04 — all three workloads are now well inside the proposed `≤10%` check-time target on both platforms.
+
+## Remaining gates before any default-on decision
+
+1. Measure compiler peak RSS and incremental LSP latency (≥100 edits) on release builds.
+2. Keep `llirc inspect --ownership` opt-in/advisory until a separate compatibility decision.
