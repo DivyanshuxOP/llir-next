@@ -1,5 +1,6 @@
-//! Opt-in static ownership and lifetime analyzer (M1/M2: `StrBuf`).
+//! Opt-in static ownership and lifetime analyzer (M1–M3).
 //!
+//! Covers `StrBuf`, `Mutex`, `Channel`, and `FFI` handle protocols.
 //! Read-only pass executed on demand via `llirc inspect --ownership`.
 //! Never modifies generated C, runtime checks, or capability defaults.
 //! Reports definite vs possible findings separately and preserves compatibility
@@ -13,6 +14,43 @@ use llir_syntax::parser::SpanNode;
 use crate::json_escape;
 
 const MAX_LOOP_ITERS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HandleFamily {
+    StrBuf,
+    Mutex,
+    Channel,
+    Ffi,
+}
+
+impl HandleFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HandleFamily::StrBuf => "strbuf",
+            HandleFamily::Mutex => "mutex",
+            HandleFamily::Channel => "channel",
+            HandleFamily::Ffi => "ffi",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            HandleFamily::StrBuf => "sb",
+            HandleFamily::Mutex => "mx",
+            HandleFamily::Channel => "ch",
+            HandleFamily::Ffi => "ff",
+        }
+    }
+
+    fn release_op(self) -> &'static str {
+        match self {
+            HandleFamily::StrBuf => "SBFree",
+            HandleFamily::Mutex => "MutexDrop",
+            HandleFamily::Channel => "ChanDrop",
+            HandleFamily::Ffi => "FFIClose",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResourceState {
@@ -92,7 +130,7 @@ impl OwnershipReport {
             })
             .collect();
         format!(
-            "{{\"schema_version\":1,\"mode\":\"ownership\",\"family\":\"strbuf\",\"coverage_incomplete\":{},\"note\":\"Advisory static analysis only; not a formal proof and never modifies runtime checks.\",\"findings\":[{}]}}",
+            "{{\"schema_version\":1,\"mode\":\"ownership\",\"family\":\"all\",\"coverage_incomplete\":{},\"note\":\"Advisory static analysis only; not a formal proof and never modifies runtime checks.\",\"findings\":[{}]}}",
             self.coverage_incomplete,
             items.join(","),
         )
@@ -102,8 +140,9 @@ impl OwnershipReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AbstractState {
     bindings: BTreeMap<String, BTreeSet<usize>>,
-    resources: BTreeMap<usize, ResourceState>,
-    /// Line where each abstract resource was acquired (best effort).
+    /// Maps an FFI symbol binding name to the parent library resource ID(s) it borrows from.
+    sym_parent_libs: BTreeMap<String, BTreeSet<usize>>,
+    resources: BTreeMap<usize, (HandleFamily, ResourceState)>,
     acq_lines: BTreeMap<usize, Option<usize>>,
     terminated: bool,
 }
@@ -112,6 +151,7 @@ impl AbstractState {
     fn new() -> Self {
         Self {
             bindings: BTreeMap::new(),
+            sym_parent_libs: BTreeMap::new(),
             resources: BTreeMap::new(),
             acq_lines: BTreeMap::new(),
             terminated: false,
@@ -132,12 +172,19 @@ impl AbstractState {
                 .or_default()
                 .extend(v.iter().copied());
         }
+        let mut sym_parent_libs = self.sym_parent_libs.clone();
+        for (k, v) in &other.sym_parent_libs {
+            sym_parent_libs
+                .entry(k.clone())
+                .or_default()
+                .extend(v.iter().copied());
+        }
         let mut resources = self.resources.clone();
-        for (id, st) in &other.resources {
+        for (id, &(fam, st)) in &other.resources {
             resources
                 .entry(*id)
-                .and_modify(|cur| *cur = cur.join(*st))
-                .or_insert(*st);
+                .and_modify(|cur| cur.1 = cur.1.join(st))
+                .or_insert((fam, st));
         }
         let mut acq_lines = self.acq_lines.clone();
         for (id, ln) in &other.acq_lines {
@@ -145,6 +192,7 @@ impl AbstractState {
         }
         Self {
             bindings,
+            sym_parent_libs,
             resources,
             acq_lines,
             terminated: self.terminated && other.terminated,
@@ -182,13 +230,14 @@ impl Analyzer {
         &mut self,
         code: &'static str,
         severity: &'static str,
+        family: HandleFamily,
         certainty: &'static str,
         rid: usize,
         line: Option<usize>,
         message: String,
         next_action: &'static str,
     ) {
-        let resource_id = format!("sb{rid}");
+        let resource_id = format!("{}{rid}", family.prefix());
         let key = (
             code.to_string(),
             self.scope.clone(),
@@ -199,7 +248,7 @@ impl Analyzer {
             self.findings.push(OwnershipFinding {
                 code,
                 severity,
-                family: "strbuf",
+                family: family.as_str(),
                 certainty,
                 scope: self.scope.clone(),
                 resource_id,
@@ -210,7 +259,12 @@ impl Analyzer {
         }
     }
 
-    fn alloc_strbuf(&mut self, state: &mut AbstractState, line: Option<usize>) -> BTreeSet<usize> {
+    fn alloc_handle(
+        &mut self,
+        state: &mut AbstractState,
+        family: HandleFamily,
+        line: Option<usize>,
+    ) -> BTreeSet<usize> {
         let id = if self.loop_depth > 0 {
             let key = (self.loop_depth, self.iter_alloc_idx);
             self.iter_alloc_idx += 1;
@@ -227,7 +281,7 @@ impl Analyzer {
             self.next_id += 1;
             fresh
         };
-        state.resources.insert(id, ResourceState::Live);
+        state.resources.insert(id, (family, ResourceState::Live));
         state.acq_lines.insert(id, line);
         let mut s = BTreeSet::new();
         s.insert(id);
@@ -237,16 +291,84 @@ impl Analyzer {
     fn handle_state_set(
         state: &AbstractState,
         ids: &BTreeSet<usize>,
-    ) -> Vec<(usize, ResourceState)> {
+    ) -> Vec<(usize, HandleFamily, ResourceState)> {
         ids.iter()
-            .filter_map(|id| state.resources.get(id).copied().map(|st| (*id, st)))
+            .filter_map(|id| {
+                state
+                    .resources
+                    .get(id)
+                    .copied()
+                    .map(|(fam, st)| (*id, fam, st))
+            })
             .collect()
+    }
+
+    fn release_handle(
+        &mut self,
+        state: &mut AbstractState,
+        arg: &Expr,
+        expected_family: HandleFamily,
+        line: Option<usize>,
+    ) {
+        let ids = self.eval_expr(arg, state, line);
+        let states = Self::handle_state_set(state, &ids);
+        let unique = states.len() == 1;
+        let rel_op = expected_family.release_op();
+        for (id, fam, st) in states {
+            if fam != expected_family {
+                continue;
+            }
+            match st {
+                ResourceState::Released => {
+                    let certainty = if unique { "definite" } else { "possible" };
+                    let severity = if unique { "error" } else { "warning" };
+                    self.push_finding(
+                        "E_OWN_DOUBLE_FREE",
+                        severity,
+                        fam,
+                        certainty,
+                        id,
+                        line,
+                        format!(
+                            "{} handle is passed to {rel_op} more than once",
+                            fam.as_str()
+                        ),
+                        "Release each acquired handle at most once per ownership path.",
+                    );
+                }
+                ResourceState::MaybeReleased => {
+                    self.push_finding(
+                        "E_OWN_DOUBLE_FREE",
+                        "warning",
+                        fam,
+                        "possible",
+                        id,
+                        line,
+                        format!(
+                            "{} handle may already have been passed to {rel_op} on an earlier path",
+                            fam.as_str()
+                        ),
+                        "Check branch/loop release paths so each handle is freed once.",
+                    );
+                }
+                ResourceState::Live => {
+                    let next = if unique {
+                        ResourceState::Released
+                    } else {
+                        ResourceState::MaybeReleased
+                    };
+                    state.resources.insert(id, (fam, next));
+                }
+                ResourceState::Escaped | ResourceState::Returned => {}
+            }
+        }
     }
 
     fn check_use(
         &mut self,
         state: &AbstractState,
         handle_expr: &Expr,
+        expected_family: HandleFamily,
         op_name: &str,
         line: Option<usize>,
     ) {
@@ -258,7 +380,11 @@ impl Analyzer {
         };
         let states = Self::handle_state_set(state, ids);
         let unique = states.len() == 1;
-        for (id, st) in states {
+        let rel_op = expected_family.release_op();
+        for (id, fam, st) in states {
+            if fam != expected_family {
+                continue;
+            }
             match st {
                 ResourceState::Released => {
                     let certainty = if unique { "definite" } else { "possible" };
@@ -266,22 +392,85 @@ impl Analyzer {
                     self.push_finding(
                         "E_OWN_USE_AFTER_FREE",
                         severity,
+                        fam,
                         certainty,
                         id,
                         line,
-                        format!("{op_name} uses StrBuf handle '{name}' after SBFree"),
-                        "Avoid using a StrBuf handle after SBFree; copy its text with SBStr before freeing.",
+                        format!(
+                            "{op_name} uses {} handle '{name}' after {rel_op}",
+                            fam.as_str()
+                        ),
+                        "Avoid using a handle after releasing it; keep the handle live until all uses complete.",
                     );
                 }
                 ResourceState::MaybeReleased => {
                     self.push_finding(
                         "E_OWN_USE_AFTER_FREE",
                         "warning",
+                        fam,
                         "possible",
                         id,
                         line,
-                        format!("{op_name} may use StrBuf handle '{name}' after SBFree on some path"),
-                        "Ensure all control-flow paths leave the StrBuf live before calling SBStr/SBPush/SBLen.",
+                        format!(
+                            "{op_name} may use {} handle '{name}' after {rel_op} on some path",
+                            fam.as_str()
+                        ),
+                        "Ensure all control-flow paths leave the handle live before using it.",
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_ffi_sym_call(
+        &mut self,
+        state: &AbstractState,
+        sym_expr: &Expr,
+        op_name: &str,
+        line: Option<usize>,
+    ) {
+        let Expr::Ident(sym_name) = sym_expr else {
+            return;
+        };
+        let Some(lib_ids) = state.sym_parent_libs.get(sym_name) else {
+            return;
+        };
+        let states = Self::handle_state_set(state, lib_ids);
+        let unique = states.len() == 1;
+        for (id, fam, st) in states {
+            if fam != HandleFamily::Ffi {
+                continue;
+            }
+            match st {
+                ResourceState::Released => {
+                    let certainty = if unique { "definite" } else { "possible" };
+                    let severity = if unique { "error" } else { "warning" };
+                    self.push_finding(
+                        "E_OWN_USE_AFTER_FREE",
+                        severity,
+                        HandleFamily::Ffi,
+                        certainty,
+                        id,
+                        line,
+                        format!(
+                            "{op_name} invokes FFI symbol '{sym_name}' after parent library FFIClose"
+                        ),
+                        "Keep the parent FFI library handle open until all calls through its symbols complete.",
+                    );
+                }
+                ResourceState::MaybeReleased => {
+                    self.push_finding(
+                        "E_OWN_USE_AFTER_FREE",
+                        "warning",
+                        HandleFamily::Ffi,
+                        "possible",
+                        id,
+                        line,
+                        format!(
+                            "{op_name} may invoke FFI symbol '{sym_name}' after parent library FFIClose on some path"
+                        ),
+                        "Ensure all control-flow paths keep the parent FFI library open during symbol calls.",
                     );
                 }
                 _ => {}
@@ -306,57 +495,18 @@ impl Analyzer {
                     return BTreeSet::new();
                 };
                 match head {
-                    Expr::Atom(Opcode::SBNew) => self.alloc_strbuf(state, line),
+                    Expr::Atom(Opcode::SBNew) => {
+                        self.alloc_handle(state, HandleFamily::StrBuf, line)
+                    }
                     Expr::Atom(Opcode::SBFree) => {
                         if let Some(arg) = items.get(1) {
-                            let ids = self.eval_expr(arg, state, line);
-                            let states = Self::handle_state_set(state, &ids);
-                            let unique = states.len() == 1;
-                            for (id, st) in states {
-                                match st {
-                                    ResourceState::Released => {
-                                        let certainty =
-                                            if unique { "definite" } else { "possible" };
-                                        let severity = if unique { "error" } else { "warning" };
-                                        self.push_finding(
-                                            "E_OWN_DOUBLE_FREE",
-                                            severity,
-                                            certainty,
-                                            id,
-                                            line,
-                                            "StrBuf handle is passed to SBFree more than once".to_string(),
-                                            "Release each acquired StrBuf handle at most once per ownership path.",
-                                        );
-                                    }
-                                    ResourceState::MaybeReleased => {
-                                        self.push_finding(
-                                            "E_OWN_DOUBLE_FREE",
-                                            "warning",
-                                            "possible",
-                                            id,
-                                            line,
-                                            "StrBuf handle may already have been passed to SBFree on an earlier path".to_string(),
-                                            "Check branch/loop release paths so each handle is freed once.",
-                                        );
-                                    }
-                                    ResourceState::Live => {
-                                        if unique {
-                                            state.resources.insert(id, ResourceState::Released);
-                                        } else {
-                                            state
-                                                .resources
-                                                .insert(id, ResourceState::MaybeReleased);
-                                        }
-                                    }
-                                    ResourceState::Escaped | ResourceState::Returned => {}
-                                }
-                            }
+                            self.release_handle(state, arg, HandleFamily::StrBuf, line);
                         }
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::SBPush) => {
                         if let Some(h) = items.get(1) {
-                            self.check_use(state, h, "SBPush", line);
+                            self.check_use(state, h, HandleFamily::StrBuf, "SBPush", line);
                         }
                         for arg in items.iter().skip(2) {
                             self.eval_expr(arg, state, line);
@@ -365,19 +515,132 @@ impl Analyzer {
                     }
                     Expr::Atom(Opcode::SBStr) => {
                         if let Some(h) = items.get(1) {
-                            self.check_use(state, h, "SBStr", line);
+                            self.check_use(state, h, HandleFamily::StrBuf, "SBStr", line);
                         }
                         // SBStr returns a copied Str, never an alias to the StrBuf handle.
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::SBLen) => {
                         if let Some(h) = items.get(1) {
-                            self.check_use(state, h, "SBLen", line);
+                            self.check_use(state, h, HandleFamily::StrBuf, "SBLen", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::MutexNew) => {
+                        self.alloc_handle(state, HandleFamily::Mutex, line)
+                    }
+                    Expr::Atom(Opcode::MutexLock) => {
+                        if let Some(h) = items.get(1) {
+                            self.check_use(state, h, HandleFamily::Mutex, "MutexLock", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::MutexUnlock) => {
+                        // MutexUnlock releases the lock guard, NOT the mutex handle itself.
+                        if let Some(h) = items.get(1) {
+                            self.check_use(state, h, HandleFamily::Mutex, "MutexUnlock", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::MutexDrop) => {
+                        if let Some(arg) = items.get(1) {
+                            self.release_handle(state, arg, HandleFamily::Mutex, line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::ChanNew) => {
+                        for arg in items.iter().skip(1) {
+                            self.eval_expr(arg, state, line);
+                        }
+                        self.alloc_handle(state, HandleFamily::Channel, line)
+                    }
+                    Expr::Atom(Opcode::ChanSend) => {
+                        if let Some(h) = items.get(1) {
+                            self.check_use(state, h, HandleFamily::Channel, "ChanSend", line);
+                        }
+                        for arg in items.iter().skip(2) {
+                            self.eval_expr(arg, state, line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::ChanRecv) => {
+                        if let Some(h) = items.get(1) {
+                            self.check_use(state, h, HandleFamily::Channel, "ChanRecv", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::ChanClose) => {
+                        // ChanClose closes the channel for sends; only ChanDrop frees ownership.
+                        if let Some(h) = items.get(1) {
+                            self.check_use(state, h, HandleFamily::Channel, "ChanClose", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::ChanDrop) => {
+                        if let Some(arg) = items.get(1) {
+                            self.release_handle(state, arg, HandleFamily::Channel, line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::FFIOpen) => {
+                        for arg in items.iter().skip(1) {
+                            self.eval_expr(arg, state, line);
+                        }
+                        self.alloc_handle(state, HandleFamily::Ffi, line)
+                    }
+                    Expr::Atom(Opcode::FFISym) => {
+                        if let Some(lib) = items.get(1) {
+                            self.check_use(state, lib, HandleFamily::Ffi, "FFISym", line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::FFICall0)
+                    | Expr::Atom(Opcode::FFICall1)
+                    | Expr::Atom(Opcode::FFICall2) => {
+                        let op_name = match head {
+                            Expr::Atom(Opcode::FFICall0) => "FFICall0",
+                            Expr::Atom(Opcode::FFICall1) => "FFICall1",
+                            _ => "FFICall2",
+                        };
+                        if let Some(sym) = items.get(1) {
+                            self.check_ffi_sym_call(state, sym, op_name, line);
+                        }
+                        for arg in items.iter().skip(2) {
+                            self.eval_expr(arg, state, line);
+                        }
+                        BTreeSet::new()
+                    }
+                    Expr::Atom(Opcode::FFIClose) => {
+                        if let Some(arg) = items.get(1) {
+                            self.release_handle(state, arg, HandleFamily::Ffi, line);
                         }
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::Set) => {
                         if let (Some(Expr::Ident(var)), Some(rhs)) = (items.get(1), items.get(2)) {
+                            // Track symbol -> parent FFI library borrow (distinct from library ownership).
+                            if let Expr::List(rhs_items) = rhs {
+                                if let (Some(Expr::Atom(Opcode::FFISym)), Some(lib_expr)) =
+                                    (rhs_items.first(), rhs_items.get(1))
+                                {
+                                    self.check_use(
+                                        state,
+                                        lib_expr,
+                                        HandleFamily::Ffi,
+                                        "FFISym",
+                                        line,
+                                    );
+                                    if let Expr::Ident(lib_name) = lib_expr {
+                                        if let Some(lib_ids) = state.bindings.get(lib_name).cloned()
+                                        {
+                                            state.sym_parent_libs.insert(var.clone(), lib_ids);
+                                        }
+                                    }
+                                    state.bindings.remove(var);
+                                    return BTreeSet::new();
+                                }
+                            }
+                            state.sym_parent_libs.remove(var);
                             let rhs_ids = self.eval_expr(rhs, state, line);
                             if rhs_ids.is_empty() {
                                 state.bindings.remove(var);
@@ -391,8 +654,10 @@ impl Analyzer {
                         if let Some(val) = items.get(1) {
                             let ids = self.eval_expr(val, state, line);
                             for id in ids {
-                                if matches!(state.resources.get(&id), Some(ResourceState::Live)) {
-                                    state.resources.insert(id, ResourceState::Returned);
+                                if let Some((fam, ResourceState::Live)) =
+                                    state.resources.get(&id).copied()
+                                {
+                                    state.resources.insert(id, (fam, ResourceState::Returned));
                                 }
                             }
                         }
@@ -456,15 +721,16 @@ impl Analyzer {
                         BTreeSet::new()
                     }
                     Expr::Atom(Opcode::Call) => {
-                        // Conservative: any StrBuf handle passed to another function is marked Escaped.
+                        // Conservative: any handle passed to another function is marked Escaped.
                         for arg in items.iter().skip(2) {
                             let ids = self.eval_expr(arg, state, line);
                             for id in ids {
-                                if matches!(
-                                    state.resources.get(&id),
-                                    Some(ResourceState::Live | ResourceState::MaybeReleased)
-                                ) {
-                                    state.resources.insert(id, ResourceState::Escaped);
+                                if let Some((
+                                    fam,
+                                    ResourceState::Live | ResourceState::MaybeReleased,
+                                )) = state.resources.get(&id).copied()
+                                {
+                                    state.resources.insert(id, (fam, ResourceState::Escaped));
                                 }
                             }
                         }
@@ -486,24 +752,34 @@ impl Analyzer {
         if self.coverage_incomplete {
             return;
         }
-        for (&id, &st) in &state.resources {
+        for (&id, &(fam, st)) in &state.resources {
             if st == ResourceState::Live {
                 let line = state.acq_lines.get(&id).copied().flatten();
                 self.push_finding(
                     "E_OWN_LEAK",
                     "warning",
+                    fam,
                     "possible",
                     id,
                     line,
-                    "StrBuf handle acquired here may never be released on all paths".to_string(),
-                    "Call (SBFree handle) before leaving scope or return the handle to transfer ownership.",
+                    format!(
+                        "{} handle acquired here may never be released on all paths",
+                        fam.as_str()
+                    ),
+                    match fam {
+                        HandleFamily::StrBuf => "Call (SBFree handle) before leaving scope or return the handle to transfer ownership.",
+                        HandleFamily::Mutex => "Call (MutexDrop handle) before leaving scope or return the handle to transfer ownership.",
+                        HandleFamily::Channel => "Call (ChanDrop handle) before leaving scope or return the handle to transfer ownership.",
+                        HandleFamily::Ffi => "Call (FFIClose handle) after symbol calls complete or return the handle to transfer ownership.",
+                    },
                 );
             }
         }
     }
 }
 
-/// Run the opt-in M1/M2 `StrBuf` ownership analysis across top-level code and each function.
+/// Run the opt-in M1–M3 ownership analysis (`StrBuf`, `Mutex`, `Channel`, `FFI`)
+/// across top-level code and each function.
 pub fn analyze_strbuf_ownership(program: &Program, spans: Option<&[SpanNode]>) -> OwnershipReport {
     let mut all_findings = Vec::new();
     let mut coverage_incomplete = false;

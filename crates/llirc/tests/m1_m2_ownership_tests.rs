@@ -190,3 +190,104 @@ fn m2_branch_joins_and_loop_fixed_point_handle_uncertainty() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn m3_mutex_channel_and_ffi_resource_protocols() {
+    let dir = temp_dir("llir_m3_own");
+
+    // 1. Mutex: Unlock does NOT free; clean Drop passes; Lock after Drop flags definite UAF; double Drop flags definite double free
+    let mx_ok = run_ownership_json(
+        &dir,
+        "mx_ok.llir",
+        "(Set m (MutexNew))\n(MutexLock m)\n(MutexUnlock m)\n(MutexDrop m)\n",
+    );
+    assert!(mx_ok.contains("\"findings\":[]"), "mx_ok={mx_ok}");
+
+    let mx_unlock_only = run_ownership_json(
+        &dir,
+        "mx_unlock_only.llir",
+        "(Set m (MutexNew))\n(MutexLock m)\n(MutexUnlock m)\n",
+    );
+    assert!(
+        mx_unlock_only.contains("\"family\":\"mutex\"")
+            && mx_unlock_only.contains("\"code\":\"E_OWN_LEAK\""),
+        "mx_unlock_only={mx_unlock_only}"
+    );
+
+    let mx_bad = run_ownership_json(
+        &dir,
+        "mx_bad.llir",
+        "(Set m (MutexNew))\n(MutexDrop m)\n(MutexLock m)\n(MutexDrop m)\n",
+    );
+    assert!(
+        mx_bad.contains("\"family\":\"mutex\"")
+            && mx_bad.contains("\"code\":\"E_OWN_USE_AFTER_FREE\"")
+            && mx_bad.contains("\"code\":\"E_OWN_DOUBLE_FREE\""),
+        "mx_bad={mx_bad}"
+    );
+
+    // 2. Channel: Close does NOT free; clean Drop passes; Send after Drop + double Drop detected
+    let ch_ok = run_ownership_json(
+        &dir,
+        "ch_ok.llir",
+        "(Set c (ChanNew 4))\n(ChanSend c \"hi\")\n(ChanRecv c)\n(ChanClose c)\n(ChanDrop c)\n",
+    );
+    assert!(ch_ok.contains("\"findings\":[]"), "ch_ok={ch_ok}");
+
+    let ch_close_only = run_ownership_json(
+        &dir,
+        "ch_close_only.llir",
+        "(Set c (ChanNew 4))\n(ChanClose c)\n",
+    );
+    assert!(
+        ch_close_only.contains("\"family\":\"channel\"")
+            && ch_close_only.contains("\"code\":\"E_OWN_LEAK\""),
+        "ch_close_only={ch_close_only}"
+    );
+
+    let ch_bad = run_ownership_json(
+        &dir,
+        "ch_bad.llir",
+        "(Set c (ChanNew 4))\n(ChanDrop c)\n(ChanSend c \"x\")\n(ChanDrop c)\n",
+    );
+    assert!(
+        ch_bad.contains("\"family\":\"channel\"")
+            && ch_bad.contains("\"code\":\"E_OWN_USE_AFTER_FREE\"")
+            && ch_bad.contains("\"code\":\"E_OWN_DOUBLE_FREE\""),
+        "ch_bad={ch_bad}"
+    );
+
+    // 3. FFI: symbol borrow tracks parent library lifetime separately from ownership
+    let ffi_ok = run_ownership_json(
+        &dir,
+        "ffi_ok.llir",
+        "(Set lib (FFIOpen \"libfoo.so\"))\n(Set sym (FFISym lib \"fn0\"))\n(FFICall0 sym)\n(FFIClose lib)\n",
+    );
+    assert!(ffi_ok.contains("\"findings\":[]"), "ffi_ok={ffi_ok}");
+
+    let ffi_sym_uaf = run_ownership_json(
+        &dir,
+        "ffi_sym_uaf.llir",
+        "(Set lib (FFIOpen \"libfoo.so\"))\n(Set sym (FFISym lib \"fn0\"))\n(FFIClose lib)\n(FFICall0 sym)\n",
+    );
+    assert!(
+        ffi_sym_uaf.contains("\"family\":\"ffi\"")
+            && ffi_sym_uaf.contains("\"code\":\"E_OWN_USE_AFTER_FREE\"")
+            && ffi_sym_uaf.contains("\"certainty\":\"definite\""),
+        "ffi_sym_uaf={ffi_sym_uaf}"
+    );
+
+    let ffi_double = run_ownership_json(
+        &dir,
+        "ffi_double.llir",
+        "(Set lib (FFIOpen \"libfoo.so\"))\n(FFIClose lib)\n(FFIClose lib)\n",
+    );
+    assert!(
+        ffi_double.contains("\"family\":\"ffi\"")
+            && ffi_double.contains("\"code\":\"E_OWN_DOUBLE_FREE\"")
+            && ffi_double.contains("\"certainty\":\"definite\""),
+        "ffi_double={ffi_double}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
