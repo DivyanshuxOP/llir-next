@@ -1,0 +1,192 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn llirc_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_llirc"))
+}
+
+fn temp_dir(prefix: &str) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("{}_{}_{}", prefix, std::process::id(), stamp));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run_ownership_json(dir: &std::path::Path, name: &str, src: &str) -> String {
+    let path = dir.join(name);
+    fs::write(&path, src).unwrap();
+    let out = Command::new(llirc_bin())
+        .args(["inspect", "--ownership", "--json", &path.to_string_lossy()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "inspect --ownership failed for {name}.\nstdout={stdout}\nstderr={stderr}"
+    );
+    stdout
+}
+
+#[test]
+fn m1_detects_double_free_leak_alias_uaf_and_ignores_copied_str() {
+    let dir = temp_dir("llir_m1_own");
+
+    // 1. Reproduced gap: a freed twice, b leaked
+    let gap = run_ownership_json(
+        &dir,
+        "gap.llir",
+        "(Set a (SBNew))\n(Set b (SBNew))\n(SBFree a)\n(SBFree a)\n",
+    );
+    assert!(
+        gap.contains("\"code\":\"E_OWN_DOUBLE_FREE\"")
+            && gap.contains("\"certainty\":\"definite\""),
+        "gap={gap}"
+    );
+    assert!(
+        gap.contains("\"code\":\"E_OWN_LEAK\"") && gap.contains("\"certainty\":\"possible\""),
+        "gap={gap}"
+    );
+
+    // 2. Control: a and b each freed once -> clean
+    let ok = run_ownership_json(
+        &dir,
+        "ok.llir",
+        "(Set a (SBNew))\n(Set b (SBNew))\n(SBFree a)\n(SBFree b)\n",
+    );
+    assert!(ok.contains("\"findings\":[]"), "ok={ok}");
+
+    // 3. Direct alias double free
+    let alias = run_ownership_json(
+        &dir,
+        "alias.llir",
+        "(Set a (SBNew))\n(Set alias a)\n(SBFree a)\n(SBFree alias)\n",
+    );
+    assert!(
+        alias.contains("\"code\":\"E_OWN_DOUBLE_FREE\"")
+            && alias.contains("\"certainty\":\"definite\""),
+        "alias={alias}"
+    );
+
+    // 4. Copied string via SBStr remains usable after SBFree (no false positive)
+    let copy_ok = run_ownership_json(
+        &dir,
+        "copy_ok.llir",
+        "(Set a (SBNew))\n(SBPush a \"hi\")\n(Set s (SBStr a))\n(SBFree a)\n(P s)\n",
+    );
+    assert!(copy_ok.contains("\"findings\":[]"), "copy_ok={copy_ok}");
+
+    // 5. Definite use-after-free
+    let uaf = run_ownership_json(
+        &dir,
+        "uaf.llir",
+        "(Set a (SBNew))\n(SBFree a)\n(SBPush a \"stale\")\n",
+    );
+    assert!(
+        uaf.contains("\"code\":\"E_OWN_USE_AFTER_FREE\"")
+            && uaf.contains("\"certainty\":\"definite\""),
+        "uaf={uaf}"
+    );
+
+    // 6. Dual-syntax parity (.llir vs converted .llh)
+    let gap_llir = dir.join("gap.llir");
+    let gap_llh = dir.join("gap.llh");
+    let conv = Command::new(llirc_bin())
+        .args([
+            "convert",
+            &gap_llir.to_string_lossy(),
+            "--to",
+            "human",
+            "-o",
+            &gap_llh.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(conv.status.success());
+    let llh_out = Command::new(llirc_bin())
+        .args([
+            "inspect",
+            "--ownership",
+            "--json",
+            &gap_llh.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(llh_out.status.success());
+    let llh_json = String::from_utf8_lossy(&llh_out.stdout);
+    assert!(llh_json.contains("\"E_OWN_DOUBLE_FREE\""), "llh={llh_json}");
+    assert!(llh_json.contains("\"E_OWN_LEAK\""), "llh={llh_json}");
+
+    // 7. Reassignment replaces only the reassigned binding (alias stays alive)
+    let reassign = run_ownership_json(
+        &dir,
+        "reassign.llir",
+        "(Set a (SBNew))\n(Set keep a)\n(Set a (SBNew))\n(SBFree a)\n(SBFree keep)\n",
+    );
+    assert!(reassign.contains("\"findings\":[]"), "reassign={reassign}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m2_branch_joins_and_loop_fixed_point_handle_uncertainty() {
+    let dir = temp_dir("llir_m2_own");
+
+    // 1. Release on one branch only, then free again -> possible (not definite) double free
+    let one_branch = run_ownership_json(
+        &dir,
+        "one_branch.llir",
+        "(Set x 1)\n(Set a (SBNew))\n(If (== x 1) (SBFree a))\n(SBFree a)\n",
+    );
+    assert!(
+        one_branch.contains("\"code\":\"E_OWN_DOUBLE_FREE\"")
+            && one_branch.contains("\"certainty\":\"possible\""),
+        "one_branch={one_branch}"
+    );
+    assert!(
+        !one_branch.contains("\"certainty\":\"definite\""),
+        "one_branch={one_branch}"
+    );
+
+    // 2. Release on both branches -> clean
+    let both_branches = run_ownership_json(
+        &dir,
+        "both_branches.llir",
+        "(Set x 1)\n(Set a (SBNew))\n(If (== x 1) (SBFree a) (SBFree a))\n",
+    );
+    assert!(
+        both_branches.contains("\"findings\":[]"),
+        "both_branches={both_branches}"
+    );
+
+    // 3. Loop allocation + free converges cleanly with coverage_incomplete=false
+    let loop_ok = run_ownership_json(
+        &dir,
+        "loop_ok.llir",
+        "(Set i 0)\n(While (< i 3) (Do (Set a (SBNew)) (SBPush a \"x\") (SBFree a) (Set i (+ i 1))))\n",
+    );
+    assert!(
+        loop_ok.contains("\"coverage_incomplete\":false"),
+        "loop_ok={loop_ok}"
+    );
+    assert!(
+        !loop_ok.contains("\"certainty\":\"definite\""),
+        "loop_ok={loop_ok}"
+    );
+
+    // 4. Explain works for all three new ownership codes
+    for code in ["E_OWN_DOUBLE_FREE", "E_OWN_USE_AFTER_FREE", "E_OWN_LEAK"] {
+        let ex = Command::new(llirc_bin())
+            .args(["explain", code])
+            .output()
+            .unwrap();
+        assert!(ex.status.success(), "explain {code} failed");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

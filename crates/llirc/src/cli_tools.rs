@@ -304,13 +304,13 @@ fn explain(args: &[String]) -> Result<(), String> {
 
 fn inspect(args: &[String]) -> Result<(), String> {
     let usage =
-        "Usage: llirc inspect --ast <input.llir> | llirc inspect --memory <input.llir> [--json]";
+        "Usage: llirc inspect --ast <input.llir> | llirc inspect --memory <input.llir> [--json] | llirc inspect --ownership <input.llir> [--json]";
     let mut mode = None;
     let mut file = None;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
-            "--ast" | "--memory" if mode.is_none() => mode = Some(arg.as_str()),
+            "--ast" | "--memory" | "--ownership" if mode.is_none() => mode = Some(arg.as_str()),
             "--json" if !json => json = true,
             path if !path.starts_with('-') && file.is_none() => file = Some(path),
             _ => return Err(usage.into()),
@@ -322,8 +322,51 @@ fn inspect(args: &[String]) -> Result<(), String> {
     if mode == "--ast" && json {
         return Err(usage.into());
     }
-    let (program, _) = read_and_parse(Path::new(file))?;
+    let (program, spans) = read_and_parse(Path::new(file))?;
     let mut out = io::BufWriter::new(io::stdout().lock());
+    if mode == "--ownership" {
+        let report = llirc::ownership::analyze_strbuf_ownership(&program, Some(&spans));
+        if json {
+            writeln!(out, "{}", report.to_json()).map_err(|e| e.to_string())?;
+        } else {
+            writeln!(
+                out,
+                "StrBuf ownership analysis (advisory static pass; not a proof)"
+            )
+            .map_err(|e| e.to_string())?;
+            if report.findings.is_empty() {
+                writeln!(out, "No StrBuf ownership findings.").map_err(|e| e.to_string())?;
+            } else {
+                for f in &report.findings {
+                    let loc = f
+                        .line
+                        .map(|l| format!("line {l}"))
+                        .unwrap_or_else(|| "unknown line".into());
+                    writeln!(
+                        out,
+                        "[{} / {}] {} ({}, {}, {}): {}\n  -> {}",
+                        f.code,
+                        f.certainty,
+                        f.scope,
+                        f.resource_id,
+                        f.severity,
+                        loc,
+                        f.message,
+                        f.next_action
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            if report.coverage_incomplete {
+                writeln!(
+                    out,
+                    "Note: coverage_incomplete=true (loop iteration cap reached)"
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        return out.flush().map_err(|e| e.to_string());
+    }
     if mode == "--ast" {
         for expr in program.exprs {
             writeln!(out, "{expr:?}").map_err(|e| e.to_string())?;

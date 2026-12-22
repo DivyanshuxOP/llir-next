@@ -2,6 +2,7 @@ pub mod codegen;
 mod json_escape;
 pub mod lsp;
 pub mod manifest;
+pub mod ownership;
 pub use json_escape::json_escape;
 
 /// Classify a compiler/parser error message into one stable diagnostic code
@@ -58,6 +59,9 @@ pub fn diagnostic_next_action(code: &str) -> Option<&'static str> {
         "E_NATIVE" => Some("Native compilation or linking failed. Check the C compiler and required libraries. Run llirc check to isolate source errors."),
         "E_CODEGEN" => Some("The compiler could not lower the program. Inspect the reported expression with llirc inspect --ast and reduce it to a minimal example."),
         "E_CLI" => Some("The command or its options are incompatible. Run llirc --help to check supported combinations."),
+        "E_OWN_DOUBLE_FREE" => Some("Release each acquired StrBuf handle at most once per ownership path."),
+        "E_OWN_USE_AFTER_FREE" => Some("Avoid using a StrBuf handle after SBFree; copy its text with SBStr before freeing."),
+        "E_OWN_LEAK" => Some("Call (SBFree handle) before leaving scope or return the handle to transfer ownership."),
         _ => None,
     }
 }
