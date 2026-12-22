@@ -414,8 +414,13 @@ fn parse_for_uri(
     parse_with_spans(text)
 }
 
-fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Result<()> {
-    let mut diag_json = String::new();
+fn publish_diagnostics(
+    out: &mut impl Write,
+    uri: &str,
+    text: &str,
+    ownership_cache: Option<&mut crate::ownership::OwnershipCache>,
+) -> io::Result<()> {
+    let mut diags: Vec<String> = Vec::new();
     match parse_for_uri(uri, text) {
         Ok((program, spans)) => {
             if let Err(err) =
@@ -424,7 +429,7 @@ fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Resul
                 let err_str = err.to_string();
                 let (line, ch, msg) = strip_loc(&err_str);
                 let code = crate::classify_diagnostic_code("codegen", msg);
-                diag_json = format!(
+                diags.push(format!(
                     "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"llirc\",\"message\":\"{}\"}}",
                     line,
                     ch,
@@ -432,14 +437,27 @@ fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Resul
                     ch + 1,
                     code,
                     json_escape(msg)
-                );
+                ));
+            } else if let Some(cache) = ownership_cache {
+                let report =
+                    crate::ownership::analyze_ownership_incremental(&program, Some(&spans), cache);
+                for f in report.findings {
+                    let line0 = f.line.unwrap_or(1).saturating_sub(1);
+                    let sev = if f.severity == "error" { 1 } else { 2 };
+                    let msg = format!("[{}/{}] {}", f.family, f.certainty, f.message);
+                    diags.push(format!(
+                        "{{\"range\":{{\"start\":{{\"line\":{line0},\"character\":0}},\"end\":{{\"line\":{line0},\"character\":1}}}},\"severity\":{sev},\"code\":\"{}\",\"source\":\"llirc-ownership\",\"message\":\"{}\"}}",
+                        f.code,
+                        json_escape(&msg)
+                    ));
+                }
             }
         }
         Err(err) => {
             let err_str = err.to_string();
             let (line, ch, msg) = strip_loc(&err_str);
             let code = crate::classify_diagnostic_code("parse", msg);
-            diag_json = format!(
+            diags.push(format!(
                 "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"llirc\",\"message\":\"{}\"}}",
                 line,
                 ch,
@@ -447,13 +465,13 @@ fn publish_diagnostics(out: &mut impl Write, uri: &str, text: &str) -> io::Resul
                 ch + 1,
                 code,
                 json_escape(msg)
-            );
+            ));
         }
     }
     let note = format!(
         "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{}\",\"diagnostics\":[{}]}}}}",
         json_escape(uri),
-        diag_json
+        diags.join(",")
     );
     write_lsp_message(out, &note)
 }
@@ -1011,7 +1029,15 @@ fn build_code_actions(diagnostics_json: &[JsonVal]) -> String {
             .unwrap_or_else(|| crate::classify_diagnostic_code("codegen", msg));
         if matches!(
             code,
-            "E_RESULT" | "E_CAPABILITY" | "E_ARITY" | "E_SYNTAX" | "E_TYPE" | "E_UNBOUND"
+            "E_RESULT"
+                | "E_CAPABILITY"
+                | "E_ARITY"
+                | "E_SYNTAX"
+                | "E_TYPE"
+                | "E_UNBOUND"
+                | "E_OWN_DOUBLE_FREE"
+                | "E_OWN_USE_AFTER_FREE"
+                | "E_OWN_LEAK"
         ) {
             if let Some(hint) = crate::diagnostic_next_action(code) {
                 actions.push(format!(
@@ -1030,6 +1056,8 @@ pub fn run_lsp_stdio() -> i32 {
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = io::BufWriter::new(stdout.lock());
     let mut docs: HashMap<String, String> = HashMap::new();
+    let ownership_enabled = std::env::var("LLIR_LSP_OWNERSHIP").ok().as_deref() == Some("1");
+    let mut ownership_caches: HashMap<String, crate::ownership::OwnershipCache> = HashMap::new();
     let mut shutdown_requested = false;
 
     while let Ok(Some(raw)) = read_lsp_message(&mut reader) {
@@ -1059,7 +1087,12 @@ pub fn run_lsp_stdio() -> i32 {
                     ) {
                         let text_owned = text.to_string();
                         docs.insert(uri.to_string(), text_owned.clone());
-                        let _ = publish_diagnostics(&mut writer, uri, &text_owned);
+                        let cache = if ownership_enabled {
+                            Some(ownership_caches.entry(uri.to_string()).or_default())
+                        } else {
+                            None
+                        };
+                        let _ = publish_diagnostics(&mut writer, uri, &text_owned, cache);
                     }
                 }
             }
@@ -1078,7 +1111,12 @@ pub fn run_lsp_stdio() -> i32 {
                         {
                             let text_owned = text.to_string();
                             docs.insert(uri.to_string(), text_owned.clone());
-                            let _ = publish_diagnostics(&mut writer, uri, &text_owned);
+                            let cache = if ownership_enabled {
+                                Some(ownership_caches.entry(uri.to_string()).or_default())
+                            } else {
+                                None
+                            };
+                            let _ = publish_diagnostics(&mut writer, uri, &text_owned, cache);
                         }
                     }
                 }
@@ -1090,6 +1128,7 @@ pub fn run_lsp_stdio() -> i32 {
                     .and_then(JsonVal::as_str)
                 {
                     docs.remove(uri);
+                    ownership_caches.remove(uri);
                     let _ = clear_diagnostics(&mut writer, uri);
                 }
             }
