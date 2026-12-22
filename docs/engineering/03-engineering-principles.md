@@ -1,5 +1,7 @@
 # 3. Engineering principles applied to LLIR
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 The unit of delivery is a behavior that another person can reproduce and reverse. Use the table to decide what belongs in a change. The examples below describe how to extend existing code. They are not fixes already applied by this handbook.
 
 ## Principles and review questions

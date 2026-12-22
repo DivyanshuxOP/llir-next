@@ -6,6 +6,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.widget.TextView;
+import android.widget.Button;
+import android.widget.LinearLayout;
 
 public class MainActivity extends Activity {
     private static final String TAG = "LLIR_TEMPLATE";
@@ -29,20 +31,41 @@ public class MainActivity extends Activity {
     private static native int nativeUiCommitDirtyMask();
 
     private TextView statusView;
+    private TextView titleView;
+    private Button navigation;
+    private final ScreenState screenState = new ScreenState();
     private String abiSmoke;
     private boolean probesStarted;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(48, 96, 48, 48);
+        titleView = new TextView(this);
         statusView = new TextView(this);
-        statusView.setPadding(48, 96, 48, 48);
-        setContentView(statusView);
+        navigation = new Button(this);
+        layout.addView(titleView);
+        layout.addView(statusView);
+        layout.addView(navigation);
+        setContentView(layout);
+        if (savedInstanceState != null) {
+            String savedScreen = savedInstanceState.getString("screen");
+            if (!ScreenState.DETAILS.equals(savedScreen)) savedScreen = ScreenState.HOME;
+            screenState.restore(savedScreen, savedInstanceState.getString("status"));
+        }
+        navigation.setOnClickListener(v -> {
+            screenState.navigate(ScreenState.HOME.equals(screenState.screen())
+                ? ScreenState.DETAILS : ScreenState.HOME);
+            renderScreen();
+        });
+        renderScreen();
 
         abiSmoke = runSmoke();
         nativeInitHost();
         nativePushLifecycle(1, 0, "onCreate");
-        statusView.setText(abiSmoke + "\nRequesting required permissions...");
+        updateStatus(abiSmoke + "\nRequesting required permissions...");
         if (hasAllRequestedPermissions()) {
             startPlatformProbes();
         } else {
@@ -76,7 +99,7 @@ public class MainActivity extends Activity {
             return;
         }
         probesStarted = true;
-        statusView.setText(abiSmoke + "\nRunning Android platform probes...");
+        updateStatus(abiSmoke + "\nRunning Android platform probes...");
 
         final boolean hasMic = LlirAndroidPlatform.hasPermission(
             this,
@@ -122,11 +145,31 @@ public class MainActivity extends Activity {
             Log.i(TAG, summary.replace('\n', ' '));
             runOnUiThread(() -> {
                 if (!isFinishing() && statusView != null) {
-                    statusView.setText(summary);
+                    updateStatus(summary);
                 }
             });
         }, "llir-android-platform-probes");
         probeThread.start();
+    }
+
+    private void updateStatus(String status) {
+        screenState.setStatus(status);
+        renderScreen();
+    }
+
+    private void renderScreen() {
+        java.util.Map<String, String> updates = screenState.takeUpdates();
+        if (updates.isEmpty()) return;
+        if (updates.containsKey("title")) titleView.setText(updates.get("title"));
+        if (updates.containsKey("status")) statusView.setText(updates.get("status"));
+        if (updates.containsKey("navigation")) navigation.setText(updates.get("navigation"));
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("screen", screenState.screen());
+        out.putString("status", screenState.status());
     }
 
     @Override

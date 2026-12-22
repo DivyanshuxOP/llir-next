@@ -1,0 +1,6 @@
+{
+  "exit": 0,
+  "output": "resize_requested=1 sync=1 actual_size=400x240\nresize=1 raise_requested=1 minimize_requested=1 restore_requested=1 text_event=1 present=1 close_event=1 closed=1 stale_rejected=1\nresize_requested=1 sync=1 actual_size=400x240\nresize=1 raise_requested=1 minimize_requested=1 restore_requested=1 text_event=1 present=1 close_event=1 closed=1 stale_rejected=1\nreopen=PASS",
+  "stderr": "",
+  "scope": "visible programmatic resize and synthetic SDL events; focus requests may be denied by OS"
+}

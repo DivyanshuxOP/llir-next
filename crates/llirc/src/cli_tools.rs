@@ -13,6 +13,7 @@ pub(super) fn dispatch(command: &str, args: &[String]) -> Option<Result<(), Stri
     Some(match command {
         "inspect" => inspect(args),
         "explain" => explain(args),
+        "effects" => effects_cmd(args),
         "convert" => convert_cmd(args),
         "init" => init_cmd(args),
         "bench" | "verify" => native(command, args),
@@ -292,17 +293,10 @@ fn explain(args: &[String]) -> Result<(), String> {
         return Err("Usage: llirc explain <error-code>".into());
     };
     let code = code.to_ascii_uppercase();
-    let hint = match code.as_str() {
-        "E_SYNTAX" => "Parsing failed. Check parentheses, string escapes and imported files at the reported location.",
-        "E_TYPE" => "Types are incompatible. Check the original binding and argument types. Use (Str value) to convert a number to text.",
-        "E_ARITY" => "An operation received the wrong number of arguments. Compare the call with its signature, for example (Len text).",
-        "E_UNBOUND" => "A name could not be resolved. Check spelling, scope and imports, and bind variables with Set before reading them.",
-        "E_CAPABILITY" => "An operation requires a disabled capability. Review the manifest and --cap settings. Enable only the permissions the program needs.",
-        "E_IO" => "File access failed. Check the path, permissions, output directory and 16 MiB source limit.",
-        "E_NATIVE" => "Native compilation or linking failed. Check the C compiler and required libraries. Run llirc check to isolate source errors.",
-        "E_CODEGEN" => "The compiler could not lower the program. Inspect the reported expression with llirc inspect --ast and reduce it to a minimal example.",
-        "E_CLI" => "The command or its options are incompatible. Run llirc --help to check supported combinations.",
-        _ => return Err(format!("Unknown diagnostic code '{code}'. Use the code from llirc check --diagnostics=json.")),
+    let Some(hint) = llirc::diagnostic_next_action(&code) else {
+        return Err(format!(
+            "Unknown diagnostic code '{code}'. Use the code from llirc check --diagnostics=json."
+        ));
     };
     println!("{code}: {hint}");
     Ok(())
@@ -310,13 +304,13 @@ fn explain(args: &[String]) -> Result<(), String> {
 
 fn inspect(args: &[String]) -> Result<(), String> {
     let usage =
-        "Usage: llirc inspect --ast <input.llir> | llirc inspect --memory <input.llir> [--json]";
+        "Usage: llirc inspect --ast <input.llir> | llirc inspect --memory <input.llir> [--json] | llirc inspect --ownership <input.llir> [--json]";
     let mut mode = None;
     let mut file = None;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
-            "--ast" | "--memory" if mode.is_none() => mode = Some(arg.as_str()),
+            "--ast" | "--memory" | "--ownership" if mode.is_none() => mode = Some(arg.as_str()),
             "--json" if !json => json = true,
             path if !path.starts_with('-') && file.is_none() => file = Some(path),
             _ => return Err(usage.into()),
@@ -328,8 +322,51 @@ fn inspect(args: &[String]) -> Result<(), String> {
     if mode == "--ast" && json {
         return Err(usage.into());
     }
-    let (program, _) = read_and_parse(Path::new(file))?;
+    let (program, spans) = read_and_parse(Path::new(file))?;
     let mut out = io::BufWriter::new(io::stdout().lock());
+    if mode == "--ownership" {
+        let report = llirc::ownership::analyze_strbuf_ownership(&program, Some(&spans));
+        if json {
+            writeln!(out, "{}", report.to_json()).map_err(|e| e.to_string())?;
+        } else {
+            writeln!(
+                out,
+                "Ownership analysis (StrBuf, Mutex, Channel, FFI; advisory static pass, not a proof)"
+            )
+            .map_err(|e| e.to_string())?;
+            if report.findings.is_empty() {
+                writeln!(out, "No StrBuf ownership findings.").map_err(|e| e.to_string())?;
+            } else {
+                for f in &report.findings {
+                    let loc = f
+                        .line
+                        .map(|l| format!("line {l}"))
+                        .unwrap_or_else(|| "unknown line".into());
+                    writeln!(
+                        out,
+                        "[{} / {}] {} ({}, {}, {}): {}\n  -> {}",
+                        f.code,
+                        f.certainty,
+                        f.scope,
+                        f.resource_id,
+                        f.severity,
+                        loc,
+                        f.message,
+                        f.next_action
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            if report.coverage_incomplete {
+                writeln!(
+                    out,
+                    "Note: coverage_incomplete=true (loop iteration cap reached)"
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        return out.flush().map_err(|e| e.to_string());
+    }
     if mode == "--ast" {
         for expr in program.exprs {
             writeln!(out, "{expr:?}").map_err(|e| e.to_string())?;
@@ -345,16 +382,60 @@ fn inspect(args: &[String]) -> Result<(), String> {
                 .map(|(op, n)| format!(r#""{op}":{n}"#))
                 .collect::<Vec<_>>()
                 .join(",");
-            writeln!(
-                out,
-                r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}}}}"#
-            )
-            .map_err(|e| e.to_string())?;
+            let families = [
+                ("strbuf", "SBNew", "SBFree"),
+                ("ffi", "FFIOpen", "FFIClose"),
+                ("mutex", "MutexNew", "MutexDrop"),
+                ("channel", "ChanNew", "ChanDrop"),
+            ];
+            let balance_entries = families
+                .iter()
+                .filter_map(|(label, acq_key, rel_key)| {
+                    let acq = counts.get(*acq_key).copied().unwrap_or(0);
+                    let rel = counts.get(*rel_key).copied().unwrap_or(0);
+                    (acq > 0 || rel > 0).then(|| {
+                        format!(
+                            r#""{label}":{{"acquires":{acq},"releases":{rel},"unbalanced":{}}}"#,
+                            acq != rel
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            if balance_entries.is_empty() {
+                writeln!(
+                    out,
+                    r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}}}}"#
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                writeln!(
+                    out,
+                    r#"{{"schema_version":1,"mode":"memory","static_counts":{{{fields}}},"handle_balance":{{{balance_entries}}},"note":"Static handle counts only; not an ownership proof."}}"#
+                )
+                .map_err(|e| e.to_string())?;
+            }
         } else {
             writeln!(out, "Static memory operations (including imports)")
                 .map_err(|e| e.to_string())?;
-            for (op, n) in counts {
+            for (op, n) in &counts {
                 writeln!(out, "{op}: {n}").map_err(|e| e.to_string())?;
+            }
+            writeln!(out, "Handle balance (static only, not a proof):")
+                .map_err(|e| e.to_string())?;
+            for (label, acq_key, rel_key) in [
+                ("strbuf", "SBNew", "SBFree"),
+                ("ffi", "FFIOpen", "FFIClose"),
+                ("mutex", "MutexNew", "MutexDrop"),
+                ("channel", "ChanNew", "ChanDrop"),
+            ] {
+                let acq = counts.get(acq_key).copied().unwrap_or(0);
+                let rel = counts.get(rel_key).copied().unwrap_or(0);
+                if acq > 0 || rel > 0 {
+                    let flag = if acq != rel { " [unbalanced]" } else { "" };
+                    writeln!(out, "  {label}: {acq} acquire / {rel} release{flag}")
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
     }
@@ -371,7 +452,9 @@ fn count_memory(expr: &Expr, counts: &mut BTreeMap<String, usize>) {
             VecNew => Some("Vec".into()),
             MapNew => Some("Map".into()),
             Arr | New | Shared | Share | Weak | Upgrade | SharedGet | Drop | MutexNew
-            | MutexDrop | ChanNew | ChanDrop => Some(format!("{op:?}")),
+            | MutexDrop | ChanNew | ChanDrop | SBNew | SBFree | FFIOpen | FFIClose => {
+                Some(format!("{op:?}"))
+            }
             _ => None,
         };
         if let Some(name) = name {
@@ -489,5 +572,169 @@ fn native_inner(command: &str, args: &[String], json: bool) -> Result<(), String
             path.display()
         );
     }
+    Ok(())
+}
+
+fn effects_cmd(args: &[String]) -> Result<(), String> {
+    if args.len() != 1 || args[0].starts_with('-') {
+        return Err("Usage: llirc effects <input.llir|input.llh>".to_string());
+    }
+    let path = Path::new(&args[0]);
+    let (program, _spans) = read_and_parse(path)?;
+    effects_report_for_program(&path.to_string_lossy(), &program)
+}
+
+fn collect_expr_effects(
+    expr: &Expr,
+    caps: &mut std::collections::BTreeSet<String>,
+    callees: &mut std::collections::BTreeSet<String>,
+    unknown: &mut std::collections::BTreeSet<String>,
+) {
+    match expr {
+        Expr::Atom(op) => {
+            if let Some(c) = Compiler::opcode_required_cap(op) {
+                caps.insert(c.to_string());
+            }
+            match op {
+                Opcode::Exec
+                | Opcode::Sh
+                | Opcode::FFIOpen
+                | Opcode::FFISym
+                | Opcode::FFICall0
+                | Opcode::FFICall1
+                | Opcode::FFICall2
+                | Opcode::FFIClose => {
+                    unknown.insert(format!("{op:?}"));
+                }
+                _ => {}
+            }
+        }
+        Expr::List(items) => {
+            if let (Some(Expr::Atom(Opcode::Call)), Some(Expr::Ident(callee))) =
+                (items.first(), items.get(1))
+            {
+                callees.insert(callee.clone());
+            }
+            for item in items {
+                collect_expr_effects(item, caps, callees, unknown);
+            }
+        }
+        Expr::Ident(_) => {}
+    }
+}
+
+fn fmt_str_set(set: &std::collections::BTreeSet<String>) -> String {
+    let items: Vec<String> = set
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_effects_json_report(
+    file: &str,
+    top_caps: &std::collections::BTreeSet<String>,
+    top_callees: &std::collections::BTreeSet<String>,
+    top_unknown: &std::collections::BTreeSet<String>,
+    fn_names: &[String],
+    trans_caps: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    direct_caps: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    callees: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    unknown_edges: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> String {
+    let mut fn_entries = Vec::new();
+    for name in fn_names {
+        let dc = &direct_caps[name];
+        let tc = &trans_caps[name];
+        let cl = &callees[name];
+        let un = &unknown_edges[name];
+        fn_entries.push(format!(
+            "\"{}\":{{\"direct_caps\":{},\"transitive_caps\":{},\"callees\":{},\"unknown_native_edges\":{}}}",
+            json_escape(name),
+            fmt_str_set(dc),
+            fmt_str_set(tc),
+            fmt_str_set(cl),
+            fmt_str_set(un),
+        ));
+    }
+    let mut top_trans = top_caps.clone();
+    for c in top_callees {
+        if let Some(tc) = trans_caps.get(c) {
+            top_trans.extend(tc.iter().cloned());
+        }
+    }
+    format!(
+        "{{\"schema_version\":1,\"file\":\"{}\",\"note\":\"Static effect report only; never grants capabilities and is not a formal proof.\",\"top_level\":{{\"direct_caps\":{},\"transitive_caps\":{},\"callees\":{},\"unknown_native_edges\":{}}},\"functions\":{{{}}}}}",
+        json_escape(file),
+        fmt_str_set(top_caps),
+        fmt_str_set(&top_trans),
+        fmt_str_set(top_callees),
+        fmt_str_set(top_unknown),
+        fn_entries.join(","),
+    )
+}
+
+fn effects_report_for_program(
+    path_str: &str,
+    program: &llir_syntax::ast::Program,
+) -> Result<(), String> {
+    let mut direct_top = std::collections::BTreeSet::new();
+    let mut top_callees = std::collections::BTreeSet::new();
+    let mut top_unknown = std::collections::BTreeSet::new();
+    let mut direct_caps: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut callees: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut unknown_edges: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+
+    for expr in &program.exprs {
+        if let Expr::List(items) = expr {
+            if let (Some(Expr::Atom(Opcode::Fn)), Some(Expr::Ident(fname))) =
+                (items.first(), items.get(1))
+            {
+                let mut fc = std::collections::BTreeSet::new();
+                let mut fcl = std::collections::BTreeSet::new();
+                let mut fun = std::collections::BTreeSet::new();
+                for item in items.iter().skip(3) {
+                    collect_expr_effects(item, &mut fc, &mut fcl, &mut fun);
+                }
+                direct_caps.insert(fname.clone(), fc);
+                callees.insert(fname.clone(), fcl);
+                unknown_edges.insert(fname.clone(), fun);
+                continue;
+            }
+        }
+        collect_expr_effects(expr, &mut direct_top, &mut top_callees, &mut top_unknown);
+    }
+
+    let fn_names: Vec<String> = direct_caps.keys().cloned().collect();
+    let mut trans_caps = direct_caps.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for name in &fn_names {
+            let mut next = trans_caps[name].clone();
+            for c in &callees[name] {
+                if let Some(cc) = trans_caps.get(c) {
+                    next.extend(cc.iter().cloned());
+                }
+            }
+            if next.len() > trans_caps[name].len() {
+                trans_caps.insert(name.clone(), next);
+                changed = true;
+            }
+        }
+    }
+    let out = format_effects_json_report(
+        path_str,
+        &direct_top,
+        &top_callees,
+        &top_unknown,
+        &fn_names,
+        &trans_caps,
+        &direct_caps,
+        &callees,
+        &unknown_edges,
+    );
+    println!("{out}");
     Ok(())
 }

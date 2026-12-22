@@ -3,6 +3,7 @@
 ; Run:   WEB_ENV=dev WEB_PORT=18950 WEB_DB=issues.db ./issue_tracker
 
 (Import "std/web/http.llir")
+(Import "std/web/static.llir")
 (Import "std/web/html.llir")
 (Import "std/web/form.llir")
 (Import "std/web/cookie.llir")
@@ -41,13 +42,29 @@
     (Do
         (P "ERROR: SQLite pragma setup failed\n")
         (Ret 1)))
-(ErrClr)
-(SQLExec web_db "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
-(If (> (Len (Err)) 0)
-    (Do
-        (P "ERROR: SQLite schema initialization failed\n")
-        (Ret 1)))
+; Supported writes use INSERT, UPDATE and DELETE. INSERT OR REPLACE is unsupported
+; because SQLite may suppress its implicit DELETE trigger.
+(Fn init_issue_schema ((tx Int)) -> Result
+    (Try (Call db_tx_exec tx "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')"))
+    (Try (Call db_tx_exec tx "CREATE TABLE IF NOT EXISTS issue_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"))
+    (Try (Call db_tx_exec tx "INSERT OR REPLACE INTO issue_meta (key, value) VALUES ('total', (SELECT COUNT(*) FROM issues))"))
+    (Try (Call db_tx_exec tx "CREATE TRIGGER IF NOT EXISTS trg_issues_inc AFTER INSERT ON issues BEGIN UPDATE issue_meta SET value = value + 1 WHERE key = 'total'; END"))
+    (Try (Call db_tx_exec tx "CREATE TRIGGER IF NOT EXISTS trg_issues_dec AFTER DELETE ON issues BEGIN UPDATE issue_meta SET value = value - 1 WHERE key = 'total'; END"))
+    (Ret (Ok 1)))
 
+(Set begin_res (Call db_tx_begin web_db))
+(If (Not (IsOk begin_res))
+    (Do (P "ERROR: SQLite migration begin failed\n") (Ret 1)))
+(Set migration_tx (Int (ResultValue begin_res)))
+(Set init_res (Call init_issue_schema migration_tx))
+(If (Not (IsOk init_res))
+    (Do
+        (Set rollback_res (Call db_tx_rollback migration_tx))
+        (P "ERROR: SQLite issue schema initialization failed\n")
+        (Ret 1)))
+(Set commit_res (Call db_tx_commit migration_tx))
+(If (Not (IsOk commit_res))
+    (Do (P "ERROR: SQLite migration commit failed\n") (Ret 1)))
 (Fn render_issues ((db_path Str) (csrf_tok Str)) -> Str
     (Set rows (Call db_query_rows db_path "SELECT id, title, status FROM issues ORDER BY id DESC LIMIT 50"))
     (Set n (VLen rows))
@@ -129,6 +146,16 @@
     (Ret (Ok 1)))
 
 (Serve (Str web_host) web_port
+    (Route "GET" "/static/*"
+        (Set static_res (Call web_static_resolve (Call http_path) "/static/" "public"))
+        (If (IsOk static_res)
+            (Do
+                (Set fpath (Str (ResultValue static_res)))
+                (RespHeader "X-Content-Type-Options" "nosniff")
+                (RespFile fpath (Call web_static_mime fpath)))
+            (Do
+                (Set static_err (ResultError static_res))
+                (Resp (If (== (Starts static_err "400:") 1) 400 404) "text/plain; charset=utf-8" static_err))))
     (Route "GET" "/"
         (Set res (Call handle_index web_db csrf_secret secure_cookies))
         (If (Not (IsOk res))
@@ -150,7 +177,11 @@
             (Call http_json_val 200 (M "ok" 1 "service" "llir-issue-tracker" "db" "ok"))
             (Call http_json_val 503 (M "ok" 0 "service" "llir-issue-tracker" "db" "unavailable"))))
     (Route "GET" "/metrics"
-        (Set rows (Call db_query_rows web_db "SELECT id FROM issues"))
-        (Set out (Cat (Call prom_help "issue_tracker_total" "gauge" "Total issues stored")
-                      (Call prom_sample "issue_tracker_total" (VLen rows))))
-        (Resp 200 "text/plain; version=0.0.4; charset=utf-8" out)))
+        (Set rows (Call db_query_rows web_db "SELECT value AS total FROM issue_meta WHERE key = 'total'"))
+        (If (== (VLen rows) 1)
+            (Do
+                (Set total (Int (MGet (VGet rows 0) "total")))
+                (Set out (Cat (Call prom_help "issue_tracker_total" "gauge" "Total issues stored")
+                              (Call prom_sample "issue_tracker_total" total)))
+                (Resp 200 "text/plain; version=0.0.4; charset=utf-8" out))
+            (Resp 503 "text/plain" "metrics unavailable"))))

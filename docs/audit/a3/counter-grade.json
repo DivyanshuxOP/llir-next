@@ -1,0 +1,12 @@
+{
+  "stage_evidence_pass": false,
+  "tls_workload_pass": true,
+  "problems": [
+    "alert endpoint delivery unverified"
+  ],
+  "diagnostic_warnings": [],
+  "production_acceptance": false,
+  "limitations": [
+    "Sampled RSS can miss peaks. Post-drain retention, DB size, host identity and owner sign-off require separate evidence."
+  ]
+}

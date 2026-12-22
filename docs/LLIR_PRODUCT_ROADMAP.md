@@ -1,5 +1,7 @@
 # LLIR Product Roadmap and Timeline
 
+[Next release plan](strategy/LLIR_NEXT.md) · [Language comparison](strategy/COMPARISON.md) · [Open gates](strategy/GATES.csv)
+
 **Planning start:** January 2027  
 **Current baseline:** LLIR `1.0.0`, an early C11-emitting native compiler/runtime  
 **Status:** proposed sequence and estimates; not a release commitment  

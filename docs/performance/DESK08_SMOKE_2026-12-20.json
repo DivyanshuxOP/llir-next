@@ -1,0 +1,26 @@
+{
+  "visible_smoke": {
+    "visible": true,
+    "renderer": "direct3d11",
+    "elapsed_seconds": 5.0,
+    "frame_samples": 442,
+    "p95_upper_ms": 10.2,
+    "p99_upper_ms": 11.6,
+    "rss_peak_bytes": 54018048,
+    "rss_median_change_bytes": 0,
+    "handles_median_change": 0,
+    "cpu_seconds_sampled": 1.0
+  },
+  "endurance": {
+    "visible": false,
+    "renderer": "direct3d11",
+    "elapsed_seconds": 5.0,
+    "frame_samples": 469,
+    "p95_upper_ms": 9.5,
+    "p99_upper_ms": 9.7,
+    "rss_peak_bytes": 50487296,
+    "rss_median_change_bytes": 0,
+    "handles_median_change": 0,
+    "cpu_seconds_sampled": 0.71875
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "endurance": {
+    "visible": false,
+    "renderer": "direct3d11",
+    "elapsed_seconds": 1799.9680000000008,
+    "frame_samples": 186441,
+    "p95_upper_ms": 11.4,
+    "p99_upper_ms": 13.3,
+    "rss_peak_bytes": 68608000,
+    "rss_median_change_bytes": 4251648.0,
+    "handles_median_change": -10.0,
+    "cpu_seconds_sampled": 256.265625
+  }
+}

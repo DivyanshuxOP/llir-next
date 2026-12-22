@@ -86,8 +86,8 @@ int main(void) {
     memset(af, 0x33, sizeof(af));
     timespec_get(&t0, TIME_UTC);
     for (int i = 0; i < 100000; i++) {
-        if (llir_android_audio_push_frame(&ast, af, sizeof(af)) != LLIR_ANDROID_AUDIO_OK) return 11;
-        if (llir_android_audio_pop_frame(&ast, aout, sizeof(aout), &alen) != LLIR_ANDROID_AUDIO_OK) return 12;
+        if (llir_android_audio_playback_write_frame(&ast, af, sizeof(af)) != LLIR_ANDROID_AUDIO_OK) return 11;
+        if (llir_android_audio_test_playback_read(&ast, aout, sizeof(aout), &alen) != LLIR_ANDROID_AUDIO_OK) return 12;
     }
     timespec_get(&t1, TIME_UTC);
     double audio_ns = elapsed_ns(t0, t1) / 100000.0;
@@ -179,6 +179,7 @@ def run_host_bench() -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
+            "-DLLIR_ANDROID_AUDIO_TESTING",
             "-I",
             str(tmp),
             str(tmp / "bench.c"),

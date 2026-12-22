@@ -1,5 +1,7 @@
 # 7. Release, deployment and recovery runbook
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 **Scope.** Use this runbook for a named release candidate and a declared support matrix. It grants no permission to publish, contact a guild, purchase API calls, change infrastructure or direct live traffic. All destructive rehearsals use disposable data. The [production tracker](../LLIR_EXECUTION_BACKLOG.csv) records approval. The [readiness matrix](../RELEASE_READINESS_MATRIX.md) and [service rollout guide](../SERVICE_ROLLOUT_GUIDE.md) provide additional scope-specific requirements.
 
 ## 1. Establish control of the candidate

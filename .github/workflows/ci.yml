@@ -2,7 +2,7 @@ name: LLIR CI & Release
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/llir-rc2]
     tags: ["v*"]
   pull_request:
     branches: [main, master]

@@ -14,6 +14,7 @@ use llirc::codegen::{Capabilities, Compiler, OptLevel, TargetProfile};
 use llirc::json_escape;
 use llirc::lsp::run_lsp_stdio;
 use llirc::manifest::{load_manifest, sync_or_verify_lockfile};
+use llirc::{classify_diagnostic_code, diagnostic_next_action};
 
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 static RUN_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -823,42 +824,6 @@ fn strip_leading_location(msg: &str) -> (Option<usize>, Option<usize>, &str) {
     }
 }
 
-fn classify_diagnostic_code(phase: &str, message: &str) -> &'static str {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("disabled by --cap") || lower.contains("capability") {
-        "E_CAPABILITY"
-    } else if lower.contains("error accessing input file")
-        || lower.contains("exceeds 16 mib limit")
-        || lower.contains("error writing")
-    {
-        "E_IO"
-    } else if phase == "parse" {
-        "E_SYNTAX"
-    } else if lower.contains("type")
-        || lower.contains("cannot change type")
-        || lower.contains("mismatch")
-        || lower.contains("require numeric")
-        || lower.contains("expected ")
-    {
-        "E_TYPE"
-    } else if lower.contains("undefined")
-        || lower.contains("unknown")
-        || lower.contains("not found")
-    {
-        "E_UNBOUND"
-    } else if lower.contains("expects") || lower.contains("arity") || lower.contains("argument") {
-        "E_ARITY"
-    } else if lower.contains("gcc")
-        || lower.contains("clang")
-        || lower.contains("linker")
-        || lower.contains("native")
-    {
-        "E_NATIVE"
-    } else {
-        "E_CODEGEN"
-    }
-}
-
 fn parse_diagnostic_record(
     default_phase: &'static str,
     raw_msg: &str,
@@ -907,8 +872,9 @@ fn print_diagnostics_json(mode: &str, file: &Path, diagnostics: &[DiagnosticReco
             .column
             .map(|v| v.to_string())
             .unwrap_or_else(|| "null".to_string());
+        let next_action = diagnostic_next_action(d.code).unwrap_or("");
         items.push_str(&format!(
-            "{{\"code\":\"{}\",\"phase\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"column\":{},\"message\":\"{}\"}}",
+            "{{\"code\":\"{}\",\"phase\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"column\":{},\"message\":\"{}\",\"next_action\":\"{}\"}}",
             d.code,
             d.phase,
             d.severity,
@@ -916,6 +882,7 @@ fn print_diagnostics_json(mode: &str, file: &Path, diagnostics: &[DiagnosticReco
             line_json,
             col_json,
             json_escape(&d.message),
+            json_escape(next_action),
         ));
     }
     eprintln!(

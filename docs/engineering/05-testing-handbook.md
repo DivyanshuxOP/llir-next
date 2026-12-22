@@ -1,5 +1,7 @@
 # 5. Software testing handbook
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 **Goal.** For every supported behavior, demonstrate a correct success, a defined failure and recovery without damage. This guide lists test entry points and proposed additions. A file in the repository is evidence of a test design, not proof the candidate passed.
 
 ## Set up and collect a trustworthy run

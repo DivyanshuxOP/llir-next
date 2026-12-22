@@ -16,6 +16,8 @@ tmp/
 
 !crates/llirc/src/rt/*.c
 !templates/android/app/src/main/cpp/*.c
+!tools/gpu_friend/driver.c
+!examples/ffi_pinned_adapter/adapter_v1.c
 oracle_ports/
 personal_ai_data/
 crates/llirc/tests/oracle_*.rs

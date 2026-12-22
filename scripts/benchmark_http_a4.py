@@ -127,7 +127,7 @@ def main() -> None:
     rustc = shutil.which("rustc")
     with tempfile.TemporaryDirectory(prefix="llir-a4-") as td:
         exe = Path(td) / ("http_api.exe" if os.name == "nt" else "http_api")
-        subprocess.run([llirc, str(SRC), "--cap=net", "-o", str(exe)], check=True, stdout=subprocess.PIPE, text=True)
+        subprocess.run([llirc, str(SRC), "--cap=net,env", "-o", str(exe)], check=True, stdout=subprocess.PIPE, text=True)
 
         print("| Config | req/s | p50 ms | p95 ms | p99 ms | Mcycles | Peak MiB | Errors |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|")

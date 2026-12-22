@@ -1,0 +1,63 @@
+{
+  "platform": "win32",
+  "frames_per_run": 180,
+  "hidden_window": true,
+  "sdl_sha256": "f12ff7a1666b3207ef70151565a052fea736547e1b470d2fa3281ee3190e39e6",
+  "results": {
+    "default": [
+      {
+        "renderer": "direct3d11",
+        "frames": 180,
+        "avg_frame_ms": 9.162,
+        "fps": 109.1,
+        "peak_rss_bytes": 55492608
+      },
+      {
+        "renderer": "direct3d11",
+        "frames": 180,
+        "avg_frame_ms": 9.034,
+        "fps": 110.7,
+        "peak_rss_bytes": 50241536
+      },
+      {
+        "renderer": "direct3d11",
+        "frames": 180,
+        "avg_frame_ms": 9.116,
+        "fps": 109.7,
+        "peak_rss_bytes": 50417664
+      }
+    ],
+    "software": [
+      {
+        "renderer": "software",
+        "frames": 180,
+        "avg_frame_ms": 8.696,
+        "fps": 115.0,
+        "peak_rss_bytes": 21831680
+      },
+      {
+        "renderer": "software",
+        "frames": 180,
+        "avg_frame_ms": 8.728,
+        "fps": 114.6,
+        "peak_rss_bytes": 21819392
+      },
+      {
+        "renderer": "software",
+        "frames": 180,
+        "avg_frame_ms": 8.726,
+        "fps": 114.6,
+        "peak_rss_bytes": 21835776
+      }
+    ],
+    "missing": [
+      {
+        "guidance": "SDL3_UNAVAILABLE: failed to load SDL3 shared library"
+      }
+    ]
+  },
+  "median_frame_ms": {
+    "default": 9.116,
+    "software": 8.726
+  }
+}

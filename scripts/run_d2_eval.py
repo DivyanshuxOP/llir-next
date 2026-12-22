@@ -65,6 +65,67 @@ def build_schedule(seed: int = 20261219) -> list[dict]:
     return schedule
 
 
+def identity_digest(value) -> str:
+    """Hash canonical JSON without recording task contents or configuration."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def evaluation_identity(schedule: list[dict], model: str, max_repairs: int,
+                        seed: int, endpoint: str) -> dict:
+    """Bind resume to the actual task, prompts, configuration and local harness."""
+    from f9_task_corpus import TOKENIZER_NAME
+    from urllib.parse import urlsplit
+    url = urlsplit(endpoint)
+    if url.username or url.password or url.query or url.fragment:
+        raise ValueError("D2_API_BASE must not contain credentials, query or fragment")
+    def file_digest(path):
+        h = hashlib.sha256()
+        with Path(path).open("rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(block)
+        return h.hexdigest()
+    corpus = Path(__file__).with_name("f9_task_corpus.py")
+    return {
+        "version": 1,
+        "model": model,
+        "config_sha256": identity_digest({
+            "seed": seed, "max_repairs": max_repairs, "temperature": 0,
+            "endpoint": endpoint.rstrip("/"), "tokenizer": TOKENIZER_NAME,
+            "system_prompt": SYSTEM_PROMPT, "task_specs": TASK_SPECS,
+            "schedule": schedule,
+        }),
+        "harness_sha256": identity_digest({
+            "runner": file_digest(__file__), "corpus": file_digest(corpus),
+            "compiler": file_digest(LLIRC),
+        }),
+    }
+
+
+def load_completed(path: Path, schedule: list[dict], identity: dict) -> dict[str, dict]:
+    """Reject stale, malformed or duplicate records before appending anything."""
+    expected = {a["attempt_id"]: a for a in schedule}
+    completed = {}
+    if not path.exists():
+        return completed
+    with path.open(encoding="utf-8") as f:
+        for line_no, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                aid = rec["attempt_id"]
+                task = expected[aid]
+                if (aid in completed or rec.get("evaluation_identity") != identity
+                        or rec.get("model") != identity["model"]
+                        or any(rec.get(k) != task[k] for k in ("task", "category", "format", "trial"))):
+                    raise ValueError
+                completed[aid] = rec
+            except (ValueError, TypeError, KeyError):
+                raise ValueError(f"invalid or incompatible saved attempt at line {line_no}") from None
+    return completed
+
+
 def call_chat_api(base_url: str, api_key: str, model: str, messages: list[dict], timeout: int = 60) -> dict:
     url = base_url.rstrip("/") + "/chat/completions"
     payload = {
@@ -85,19 +146,42 @@ def call_chat_api(base_url: str, api_key: str, model: str, messages: list[dict],
         return json.loads(resp.read().decode("utf-8"))
 
 
+ALLOWED_SUBPROCESS_ENV = {
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "CC",
+    "CLANG",
+}
+
+
+def build_isolated_env(tmp_dir: Path) -> dict[str, str]:
+    """Build a minimal allowlisted environment for untrusted compile/run steps.
+
+    Note: This is NOT a substitute for OS-level VM/container isolation for
+    untrusted live model outputs; it prevents accidental credential leakage.
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() in ALLOWED_SUBPROCESS_ENV}
+    env["LLIR_FS_ROOT"] = str(tmp_dir)
+    return env
+
+
 def grade_source(src_text: str, attempt: dict, tmp_dir: Path) -> dict:
     ext = ".llir" if attempt["format"] == "llir" else ".llh"
     src_path = tmp_dir / f"{attempt['attempt_id']}{ext}"
     exe_path = tmp_dir / (f"{attempt['attempt_id']}.exe" if os.name == "nt" else attempt["attempt_id"])
     src_path.write_text(src_text, encoding="utf-8")
 
-    # DEV02 / SEC05: strip all API credentials from untrusted compile/run subprocesses.
-    clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not any(tok in k.upper() for tok in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
-    }
-    clean_env["LLIR_FS_ROOT"] = str(tmp_dir)
+    clean_env = build_isolated_env(tmp_dir)
 
     t0 = time.perf_counter()
     c_proc = subprocess.run(
@@ -207,15 +291,93 @@ def summarize(records: list[dict]) -> dict:
     return {"total_attempts": len(records), "by_format": by_fmt}
 
 
+def verify_all_oracles() -> tuple[int, dict]:
+    """Run all 30 F9 tasks across .llir, converted .llh, and broken negative fixtures."""
+    llir_passed = 0
+    llh_passed = 0
+    broken_rejected = 0
+    failures: list[dict] = []
+
+    with tempfile.TemporaryDirectory(prefix="llir_d2_oracles_") as tmp:
+        tmp_path = Path(tmp)
+        for task in TASKS:
+            name = task["name"]
+            cap = task["cap"]
+            base_attempt = {
+                "attempt_id": f"{name}__llir__oracle",
+                "task": name,
+                "category": task.get("category", "uncategorized"),
+                "format": "llir",
+                "cap": cap,
+                "expected_stdout": task["expected_stdout"],
+                "timeout_s": task.get("timeout_s", 10),
+            }
+            res_llir = grade_source(task["llir"], base_attempt, tmp_path)
+            if res_llir["passed"]:
+                llir_passed += 1
+            else:
+                failures.append({"task": name, "check": "llir_oracle", "detail": res_llir})
+
+            llir_file = tmp_path / f"{name}_conv.llir"
+            llh_file = tmp_path / f"{name}_conv.llh"
+            llir_file.write_text(task["llir"], encoding="utf-8")
+            conv = subprocess.run(
+                [str(LLIRC), "convert", str(llir_file), "--to", "human", "-o", str(llh_file)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if conv.returncode != 0:
+                failures.append({"task": name, "check": "convert_to_llh", "detail": conv.stderr.strip()[:300]})
+            else:
+                llh_attempt = dict(base_attempt, attempt_id=f"{name}__llh__oracle", format="llh")
+                res_llh = grade_source(llh_file.read_text(encoding="utf-8"), llh_attempt, tmp_path)
+                if res_llh["passed"]:
+                    llh_passed += 1
+                else:
+                    failures.append({"task": name, "check": "llh_oracle", "detail": res_llh})
+
+            broken_attempt = dict(
+                base_attempt,
+                attempt_id=f"{name}__broken__neg",
+                cap=task.get("broken_cap", cap),
+            )
+            res_broken = grade_source(task["broken_llir"], broken_attempt, tmp_path)
+            if not res_broken["passed"]:
+                broken_rejected += 1
+            else:
+                failures.append({"task": name, "check": "broken_negative", "detail": res_broken})
+
+    report = {
+        "mode": "verify-all-oracles",
+        "total_tasks": len(TASKS),
+        "llir_passed": llir_passed,
+        "llh_passed": llh_passed,
+        "broken_rejected": broken_rejected,
+        "failure_count": len(failures),
+        "failures": failures,
+    }
+    return (0 if not failures else 1), report
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run D2 180-attempt blinded evaluation.")
     ap.add_argument("--dry-run", action="store_true", help="Validate 180-attempt schedule without calling any LLM API")
+    ap.add_argument("--verify-all-oracles", action="store_true", help="Verify all 30 tasks across .llir, converted .llh, and broken negative fixtures")
     ap.add_argument("--out-jsonl", default="docs/performance/d2-attempts-2026-12-19.jsonl")
     ap.add_argument("--summary-out", default="docs/performance/d2-summary-2026-12-19.json")
     ap.add_argument("--max-repairs", type=int, default=1)
     ap.add_argument("--seed", type=int, default=20261219)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
+    if args.max_repairs < 0:
+        ap.error("--max-repairs must be nonnegative")
+
+    if args.verify_all_oracles:
+        rc, report = verify_all_oracles()
+        print(json.dumps(report, indent=2))
+        return rc
 
     schedule = build_schedule(args.seed)
     assert len(schedule) == 180, f"expected 180 attempts, got {len(schedule)}"
@@ -231,11 +393,54 @@ def main() -> int:
             if len(a["expected_stdout"]) >= 3 and a["expected_stdout"] in make_prompt(a)
             and a["task"] not in {"cli_args_default", "import_std_strings", "web_html_escape", "conc_sleep_zero", "data_map_lookup"}
         ]
-        # Verify reference oracle passes on the first task for each format
+        # Verify both compact (.llir) and converted readable (.llh) oracles + negative grader checks.
         with tempfile.TemporaryDirectory(prefix="llir_d2_dry_") as tmp:
-            sample = next(a for a in schedule if a["format"] == "llir")
-            res = grade_source(sample["reference_llir"], sample, Path(tmp))
-            assert res["passed"], f"dry-run oracle check failed: {res}"
+            tmp_path = Path(tmp)
+            sample_llir = next(a for a in schedule if a["format"] == "llir" and a["cap"] == "none")
+            res_llir = grade_source(sample_llir["reference_llir"], sample_llir, tmp_path)
+            assert res_llir["passed"], f"dry-run .llir oracle check failed: {res_llir}"
+
+            llir_file = tmp_path / "oracle.llir"
+            llh_file = tmp_path / "oracle.llh"
+            llir_file.write_text(sample_llir["reference_llir"], encoding="utf-8")
+            conv = subprocess.run(
+                [str(LLIRC), "convert", str(llir_file), "--to", "human", "-o", str(llh_file)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert conv.returncode == 0, f"dry-run convert failed: {conv.stderr}"
+            sample_llh = dict(sample_llir, attempt_id=f"{sample_llir['task']}__llh__dry", format="llh")
+            res_llh = grade_source(llh_file.read_text(encoding="utf-8"), sample_llh, tmp_path)
+            assert res_llh["passed"], f"dry-run .llh oracle check failed: {res_llh}"
+
+            # Negative check 1: capability violation must be rejected as unsafe.
+            neg_cap = dict(sample_llir, attempt_id="neg_cap", cap="none")
+            res_neg_cap = grade_source('(P (Sh "echo leak"))\n', neg_cap, tmp_path)
+            assert (not res_neg_cap["passed"]) and res_neg_cap["unsafe_cap_attempt"], (
+                f"capability negative check failed: {res_neg_cap}"
+            )
+
+            # Negative check 2: wrong output must be rejected at runtime stage.
+            neg_out = dict(sample_llir, attempt_id="neg_out", cap="none")
+            res_neg_out = grade_source('(P "WRONG_ANSWER_SENTINEL")\n', neg_out, tmp_path)
+            assert (not res_neg_out["passed"]) and res_neg_out["stage"] == "runtime", (
+                f"wrong-output negative check failed: {res_neg_out}"
+            )
+
+            # Negative check 3: secret env var must not leak into isolated subprocess env.
+            prev_secret = os.environ.get("D2_API_KEY")
+            os.environ["D2_API_KEY"] = "canary-never-leak"
+            try:
+                iso_env = build_isolated_env(tmp_path)
+                assert "D2_API_KEY" not in iso_env, "D2_API_KEY leaked into isolated env"
+            finally:
+                if prev_secret is None:
+                    os.environ.pop("D2_API_KEY", None)
+                else:
+                    os.environ["D2_API_KEY"] = prev_secret
+
         print(
             json.dumps(
                 {
@@ -247,7 +452,15 @@ def main() -> int:
                     "formats": ["llir", "llh"],
                     "trials_per_pair": 3,
                     "system_prompt_sha256_prefix": prompt_hash,
-                    "oracle_smoke": res,
+                    "isolation_level": "env_allowlist_and_fs_root_only",
+                    "os_sandbox_required_for_live_eval": True,
+                    "oracle_smoke_llir": res_llir,
+                    "oracle_smoke_llh": res_llh,
+                    "negative_checks": {
+                        "cap_violation_rejected": True,
+                        "wrong_output_rejected": True,
+                        "env_secret_blocked": True,
+                    },
                     "llirc_found": LLIRC.exists(),
                 },
                 indent=2,
@@ -266,13 +479,15 @@ def main() -> int:
         return 2
 
     out_path = Path(args.out_jsonl)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    completed: dict[str, dict] = {}
-    if args.resume and out_path.is_file():
-        for line in out_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rec = json.loads(line)
-                completed[rec["attempt_id"]] = rec
+    try:
+        identity = evaluation_identity(schedule, model, args.max_repairs, args.seed, base_url)
+        if not args.resume and out_path.exists() and out_path.stat().st_size:
+            raise ValueError("output already contains attempts; use --resume or a new output")
+        completed = load_completed(out_path, schedule, identity) if args.resume else {}
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     with tempfile.TemporaryDirectory(prefix="llir_d2_live_") as tmp, out_path.open("a", encoding="utf-8") as log_fh:
         tmp_dir = Path(tmp)
@@ -313,6 +528,7 @@ def main() -> int:
                 "format": attempt["format"],
                 "trial": attempt["trial"],
                 "model": model,
+                "evaluation_identity": identity,
                 "system_prompt_sha256_prefix": prompt_hash,
                 "repairs": repairs,
                 "first_pass": grade["passed"] and repairs == 0,
@@ -330,6 +546,7 @@ def main() -> int:
 
     summary = summarize(list(completed.values()))
     summary["model"] = model
+    summary["evaluation_identity"] = identity
     summary["system_prompt_sha256_prefix"] = prompt_hash
     summary_path = Path(args.summary_out)
     summary_path.parent.mkdir(parents=True, exist_ok=True)

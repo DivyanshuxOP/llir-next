@@ -19,6 +19,9 @@ REF_APPS = [
     ("examples/log_analyzer/main.llir", "fs"),
     ("examples/issue_tracker/main.llir", "fs,net,sqlite,env"),
     ("examples/notes_app/main.llir", "fs,sqlite"),
+    ("examples/desktop_notes/main.llir", "sqlite"),
+    ("examples/web_starter/main.llir", "fs,net,sqlite,env"),
+    ("examples/web_htmx_starter/main.llir", "fs,net,sqlite,env"),
 ]
 
 # Hardware / platform-specific samples explicitly documented as non-portable.
@@ -85,7 +88,14 @@ def main() -> int:
                 failures.append(f"PARITY_MISMATCH {rel_path}: emitted C differs between .llir and .llh")
                 continue
 
-            print(f"OK {rel_path} (caps={caps}, .llir/.llh C parity, {len(c_llir)} bytes)")
+            r3 = run([str(llirc), "-c", f"--cap={caps}", str(back_llir), "-o", str(out_c)])
+            if r3.returncode != 0:
+                failures.append(f"EMIT_C_ROUNDTRIP FAIL {rel_path}: {r3.stderr.strip()}")
+                continue
+            if c_llir != out_c.read_text(encoding="utf-8"):
+                failures.append(f"ROUNDTRIP_MISMATCH {rel_path}: compact conversion changed emitted C")
+                continue
+            print(f"OK {rel_path} (caps={caps}, .llir/.llh/.llir C parity, {len(c_llir)} chars)")
 
     print(f"Hardware-dependent samples explicitly excluded: {', '.join(HARDWARE_ONLY)}")
     if failures:

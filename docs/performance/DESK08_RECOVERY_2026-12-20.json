@@ -1,0 +1,8 @@
+{
+  "initial_notes": 2,
+  "interrupted_transaction_rolled_back": true,
+  "restart_preserved_notes": true,
+  "final_notes": 4,
+  "integrity": "ok",
+  "scope": "headless notes and SQLite transaction interruption"
+}
