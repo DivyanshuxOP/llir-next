@@ -61,6 +61,7 @@ EXERCISES_LLIR: dict[str, tuple[str, str]] = {
 START_HERE_MD = """# LLIR Production Test Kit (v1.0.0-rc.1-local, Unsigned)
 
 Thank you for testing LLIR! No prior LLIR experience is needed.
+The automated runners require a C compiler (clang or gcc, or cc on Ubuntu) on PATH.
 Plan on **15–20 minutes per day** across seven days (you do **not** need to leave your PC on).
 
 > **Note:** This is an **unsigned internal evaluation build**. Verify SHA-256 checksums before extracting/installing. Do **not** commit or share personal files, usernames, or credentials — the automated test scripts write only sanitized results to `results/`.
@@ -81,13 +82,13 @@ Plan on **15–20 minutes per day** across seven days (you do **not** need to le
 1. Open PowerShell in this folder and verify checksums:
    `Get-FileHash installer\\llirc-windows-x86_64.zip -Algorithm SHA256`
 2. Double-click or run: `.\\test-windows.bat`
-3. Send back the generated `results\\report-windows.txt`.
+3. Send back the newly generated `results\\report-windows-*.txt`.
 
 ### Ubuntu Linux x86-64
 1. In a terminal inside this folder:
-   `sha256sum -c installer/llirc-linux-x86_64.tar.gz.sha256`
+   `(cd installer && sha256sum -c llirc-linux-x86_64.tar.gz.sha256)`
 2. Run: `chmod +x test-linux.sh && ./test-linux.sh`
-3. Send back the generated `results/report-linux.txt`.
+3. Send back the newly generated `results/report-linux-*.txt`.
 
 ## 7-Day Schedule
 
@@ -103,164 +104,178 @@ Plan on **15–20 minutes per day** across seven days (you do **not** need to le
 """
 
 TEST_WINDOWS_BAT = r"""@echo off
-setlocal enabledelayedexpansion
-cd /d "%~dp0"
+setlocal EnableExtensions EnableDelayedExpansion
+set "PSModulePath="
+cd /d "%~dp0" || exit /b 1
 if not exist results mkdir results
-if exist _work rmdir /s /q _work
-mkdir _work
-
-set "REPORT=results\report-windows.txt"
+:new_report
+set "REPORT=results\report-windows-%RANDOM%-%RANDOM%.txt"
+if exist "%REPORT%" goto new_report
 echo LLIR Independent Test Report (Windows) > "%REPORT%"
-echo Generated-UTC: %DATE% %TIME% >> "%REPORT%"
-echo OS: Windows >> "%REPORT%"
-
-powershell -NoProfile -Command "$exp = (Get-Content 'installer\llirc-windows-x86_64.zip.sha256').Split(' ')[0].ToLower(); $act = (Get-FileHash 'installer\llirc-windows-x86_64.zip' -Algorithm SHA256).Hash.ToLower(); if ($exp -ne $act) { exit 1 }; Write-Output ('Archive-SHA256: OK ' + $act)" >> "%REPORT%"
+if errorlevel 1 exit /b 1
+:new_work
+set "WORK=%CD%\work-windows-%RANDOM%-%RANDOM%"
+mkdir "%WORK%" 2>nul
+if errorlevel 1 exit /b 1
+set "FAILED=0"
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $exp = (Get-Content 'installer\llirc-windows-x86_64.zip.sha256').Split(' ')[0].ToLower(); $act = (Get-FileHash 'installer\llirc-windows-x86_64.zip' -Algorithm SHA256).Hash.ToLower(); if ($exp -ne $act) { exit 1 }"
 if errorlevel 1 (
-  echo ERROR: Windows archive checksum mismatch! >> "%REPORT%"
-  echo Checksum mismatch. See %REPORT%.
+  echo Archive checksum: FAIL >> "%REPORT%"
   exit /b 1
 )
-
-powershell -NoProfile -Command "Expand-Archive -Force 'installer\llirc-windows-x86_64.zip' '_work\pkg'"
-set "LLIRC=%CD%\_work\pkg\llirc.exe"
+echo Archive checksum: OK >> "%REPORT%"
+powershell -NoProfile -Command "Expand-Archive 'installer\llirc-windows-x86_64.zip' (Join-Path $env:WORK 'pkg')"
+if errorlevel 1 (
+  echo Extract: FAIL >> "%REPORT%"
+  exit /b 1
+)
+set "LLIRC=%WORK%\pkg\llirc.exe"
 if not exist "%LLIRC%" (
-  echo ERROR: llirc.exe not found after extract >> "%REPORT%"
+  echo Compiler missing >> "%REPORT%"
   exit /b 1
 )
-
-"%LLIRC%" --version >> "%REPORT%" 2>&1
-
-where clang >nul 2>&1 && (echo C-Compiler: clang-found >> "%REPORT%") || (where gcc >nul 2>&1 && (echo C-Compiler: gcc-found >> "%REPORT%") || (echo C-Compiler: MISSING >> "%REPORT%"))
-
-set "LLIR_FS_ROOT=%CD%\_work"
-
+"%LLIRC%" --version >nul 2>&1
+if errorlevel 1 (
+  echo Compiler startup: FAIL >> "%REPORT%"
+  exit /b 1
+)
+where clang >nul 2>&1
+if errorlevel 1 (
+  where gcc >nul 2>&1
+  if errorlevel 1 (
+    echo C compiler: MISSING >> "%REPORT%"
+    exit /b 1
+  )
+)
+set "LLIR_FS_ROOT=%WORK%"
 call :run_ex hello_world none "Hello from LLIR"
 call :run_ex calculator none "calc_ok=10"
 call :run_ex file_processing fs "file_ok=llir-pilot-ok"
 call :run_ex sqlite_app "fs,sqlite" "sqlite_ok=hello-sqlite"
 call :run_ex native_module none "native_ok=llir-native"
-
-"%LLIRC%" check --cap=net "exercises\http_server.llh" >> "%REPORT%" 2>&1
-if errorlevel 1 (echo EX http_server: CHECK_FAIL >> "%REPORT%") else (echo EX http_server: CHECK_OK >> "%REPORT%")
-
-"%LLIRC%" inspect --ownership "exercises\native_module.llh" >> "%REPORT%" 2>&1
+"%LLIRC%" check --cap=net "exercises\http_server.llh" >nul 2>&1
+if errorlevel 1 (
+  echo EX http_server: CHECK_FAIL >> "%REPORT%"
+  set "FAILED=1"
+) else (
+  echo EX http_server: CHECK_OK >> "%REPORT%"
+)
+"%LLIRC%" inspect --ownership "exercises\native_module.llh" >nul 2>&1
+if errorlevel 1 (
+  echo Ownership inspection: FAIL >> "%REPORT%"
+  set "FAILED=1"
+) else (
+  echo Ownership inspection: OK >> "%REPORT%"
+)
+"%LLIRC%" check --cap=fs "exercises\file_processing.llh" >nul 2>&1
+if errorlevel 1 (
+  echo NEG cap_denied: BASELINE_FAIL >> "%REPORT%"
+  set "FAILED=1"
+  goto finish
+)
 "%LLIRC%" check --cap=none "exercises\file_processing.llh" >nul 2>&1
-if errorlevel 1 (echo NEG cap_denied: OK >> "%REPORT%") else (echo NEG cap_denied: UNEXPECTED_PASS >> "%REPORT%")
-
-echo Cleanup: removing temporary _work folder >> "%REPORT%"
-rmdir /s /q _work
-echo DONE. Sanitized report written to %REPORT%.
+if errorlevel 1 (
+  echo NEG cap_denied: OK >> "%REPORT%"
+) else (
+  echo NEG cap_denied: UNEXPECTED_PASS >> "%REPORT%"
+  set "FAILED=1"
+)
+:finish
+echo Work directory retained for inspection >> "%REPORT%"
 type "%REPORT%"
-exit /b 0
+exit /b %FAILED%
 
 :run_ex
 set "EX=%~1"
 set "CAPS=%~2"
 set "EXPECT=%~3"
-"%LLIRC%" "exercises\%EX%.llh" "--cap=%CAPS%" -o "_work\%EX%.exe" >nul 2>> "%REPORT%"
+"%LLIRC%" "exercises\%EX%.llh" "--cap=%CAPS%" -o "%WORK%\%EX%.exe" >nul 2>&1
 if errorlevel 1 (
   echo EX %EX%: COMPILE_FAIL >> "%REPORT%"
+  set "FAILED=1"
+  exit /b 1
+)
+pushd "%WORK%" || (set "FAILED=1" & exit /b 1)
+".\%EX%.exe" > "%EX%.out" 2>nul
+set "RC=!ERRORLEVEL!"
+set "GOT="
+set /p GOT=<"%EX%.out"
+popd
+if "!RC!"=="0" if "!GOT!"=="!EXPECT!" (
+  echo EX %EX%: PASS >> "%REPORT%"
   exit /b 0
 )
-for %%F in ("_work\%EX%.exe") do set "SZ=%%~zF"
-pushd _work
-"%CD%\%EX%.exe" > "%EX%.out" 2> "%EX%.err"
-set "RC=%ERRORLEVEL%"
-popd
-set /p GOT=<"_work\%EX%.out"
-if "%RC%"=="0" if "!GOT!"=="%EXPECT%" (
-  echo EX %EX%: PASS bytes=!SZ! out=!GOT! >> "%REPORT%"
-) else (
-  echo EX %EX%: FAIL rc=%RC% bytes=!SZ! out=!GOT! >> "%REPORT%"
-)
-exit /b 0
+echo EX %EX%: FAIL >> "%REPORT%"
+set "FAILED=1"
+exit /b 1
 """
 
 TEST_LINUX_SH = r"""#!/usr/bin/env bash
 set -uo pipefail
-cd "$(dirname "$0")"
-mkdir -p results
-rm -rf _work
-mkdir -p _work/pkg
-
-REPORT="results/report-linux.txt"
-{
-  echo "LLIR Independent Test Report (Linux)"
-  echo "Generated-UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "Kernel: $(uname -sm)"
-} > "$REPORT"
-
-(cd installer && sha256sum -c llirc-linux-x86_64.tar.gz.sha256) >> "$REPORT" 2>&1 || {
-  echo "ERROR: Linux archive checksum mismatch!" >> "$REPORT"
-  cat "$REPORT"
-  exit 1
-}
-
-tar -xzf installer/llirc-linux-x86_64.tar.gz -C _work/pkg
-LLIRC="$(find _work/pkg -maxdepth 3 -name llirc -type f | head -n 1)"
-if [[ -z "$LLIRC" ]]; then
-  echo "ERROR: llirc binary not found after extract" >> "$REPORT"
-  exit 1
-fi
-chmod +x "$LLIRC"
-"$LLIRC" --version >> "$REPORT" 2>&1
-
-if command -v clang >/dev/null 2>&1; then
-  echo "C-Compiler: clang-found" >> "$REPORT"
-elif command -v gcc >/dev/null 2>&1; then
-  echo "C-Compiler: gcc-found" >> "$REPORT"
-elif command -v cc >/dev/null 2>&1; then
-  echo "C-Compiler: cc-found" >> "$REPORT"
+cd -- "$(dirname -- "$0")" || exit 1
+mkdir -p results || exit 1
+REPORT=$(mktemp results/report-linux-XXXXXX.txt) || exit 1
+echo "LLIR Independent Test Report (Linux)" > "$REPORT"
+echo "Generated-UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REPORT"
+fail() { echo "ERROR: $1" >> "$REPORT"; cat "$REPORT"; exit 1; }
+(cd installer && sha256sum -c llirc-linux-x86_64.tar.gz.sha256) >> "$REPORT" 2>&1 || fail "archive checksum"
+WORK=$(mktemp -d "$PWD/work-linux-XXXXXX") || fail "work directory"
+mkdir "$WORK/pkg" || fail "package directory"
+tar -xzf installer/llirc-linux-x86_64.tar.gz -C "$WORK/pkg" >> "$REPORT" 2>&1 || fail "archive extraction"
+LLIRC=$(find "$WORK/pkg" -maxdepth 3 -name llirc -type f -print -quit)
+[[ -n "$LLIRC" ]] || fail "compiler missing"
+chmod +x "$LLIRC" || fail "compiler permissions"
+"$LLIRC" --version >> "$REPORT" 2>&1 || fail "compiler startup"
+if command -v clang >/dev/null || command -v gcc >/dev/null || command -v cc >/dev/null; then
+  echo "C compiler: found" >> "$REPORT"
 else
-  echo "C-Compiler: MISSING" >> "$REPORT"
+  fail "C compiler missing"
 fi
-
-export LLIR_FS_ROOT="$PWD/_work"
-
+export LLIR_FS_ROOT="$WORK"
+FAILED=0
 run_ex() {
-  local ex="$1" caps="$2" expect="$3"
-  local t0 t1 ms sz got rc
-  t0=$(date +%s%3N 2>/dev/null || echo 0)
-  if ! "$LLIRC" "exercises/${ex}.llh" --cap="$caps" -o "_work/${ex}" >/dev/null 2>>"$REPORT"; then
-    echo "EX ${ex}: COMPILE_FAIL" >> "$REPORT"
+  local ex="$1" caps="$2" expect="$3" got
+  if ! "$LLIRC" "exercises/$ex.llh" "--cap=$caps" -o "$WORK/$ex" >/dev/null 2>&1; then
+    echo "EX $ex: COMPILE_FAIL" >> "$REPORT"
+    FAILED=1
     return
   fi
-  t1=$(date +%s%3N 2>/dev/null || echo 0)
-  ms=$((t1 - t0))
-  sz=$(wc -c < "_work/${ex}" | tr -d ' ')
-  got=$(cd _work && "./${ex}" 2>/dev/null)
-  rc=$?
-  if [[ "$rc" -eq 0 && "$got" == "$expect" ]]; then
-    echo "EX ${ex}: PASS compile_ms=${ms} bytes=${sz} out=${got}" >> "$REPORT"
+  if got=$(cd "$WORK" && "./$ex" 2>/dev/null) && [[ "$got" == "$expect" ]]; then
+    echo "EX $ex: PASS" >> "$REPORT"
   else
-    echo "EX ${ex}: FAIL rc=${rc} compile_ms=${ms} bytes=${sz} out=${got}" >> "$REPORT"
+    echo "EX $ex: FAIL" >> "$REPORT"
+    FAILED=1
   fi
 }
-
 run_ex hello_world none "Hello from LLIR"
 run_ex calculator none "calc_ok=10"
 run_ex file_processing fs "file_ok=llir-pilot-ok"
 run_ex sqlite_app fs,sqlite "sqlite_ok=hello-sqlite"
 run_ex native_module none "native_ok=llir-native"
-
-if "$LLIRC" check --cap=net "exercises/http_server.llh" >> "$REPORT" 2>&1; then
+if "$LLIRC" check --cap=net exercises/http_server.llh >/dev/null 2>&1; then
   echo "EX http_server: CHECK_OK" >> "$REPORT"
 else
   echo "EX http_server: CHECK_FAIL" >> "$REPORT"
+  FAILED=1
 fi
-
-"$LLIRC" inspect --ownership "exercises/native_module.llh" >> "$REPORT" 2>&1 || true
-
-if "$LLIRC" check --cap=none "exercises/file_processing.llh" >/dev/null 2>&1; then
+if "$LLIRC" inspect --ownership exercises/native_module.llh >/dev/null 2>&1; then
+  echo "Ownership inspection: OK" >> "$REPORT"
+else
+  echo "Ownership inspection: FAIL" >> "$REPORT"
+  FAILED=1
+fi
+if ! "$LLIRC" check --cap=fs exercises/file_processing.llh >/dev/null 2>&1; then
+  echo "NEG cap_denied: BASELINE_FAIL" >> "$REPORT"
+  FAILED=1
+elif "$LLIRC" check --cap=none exercises/file_processing.llh >/dev/null 2>&1; then
   echo "NEG cap_denied: UNEXPECTED_PASS" >> "$REPORT"
+  FAILED=1
 else
   echo "NEG cap_denied: OK" >> "$REPORT"
 fi
-
-echo "Cleanup: removing temporary _work folder" >> "$REPORT"
-rm -rf _work
-echo "DONE. Sanitized report written to ${REPORT}."
+echo "Work directory retained for inspection" >> "$REPORT"
 cat "$REPORT"
+exit "$FAILED"
 """
 
 UPGRADE_MD = """# Day 6A — Upgrade Test
@@ -301,15 +316,13 @@ def main() -> int:
     if not args.llirc.is_file():
         raise SystemExit(f"llirc not found: {args.llirc}")
 
-    if args.out_dir.exists():
-        shutil.rmtree(args.out_dir)
     kit = args.out_dir
     for sub in ("installer", "exercises", "upgrade-test", "rollback-test", "results"):
         (kit / sub).mkdir(parents=True, exist_ok=True)
 
     # Docs and scripts
     (kit / "START_HERE.md").write_text(START_HERE_MD, encoding="utf-8")
-    (kit / "test-windows.bat").write_text(TEST_WINDOWS_BAT.replace("\n", "\r\n"), encoding="ascii")
+    (kit / "test-windows.bat").write_text(TEST_WINDOWS_BAT, encoding="ascii", newline="\r\n")
     sh_path = kit / "test-linux.sh"
     sh_path.write_text(TEST_LINUX_SH.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
     (kit / "upgrade-test" / "README.md").write_text(UPGRADE_MD, encoding="utf-8")
@@ -348,7 +361,18 @@ def main() -> int:
     # Zip cleanly with normalized forward-slash paths
     args.zip_out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.zip_out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in sorted(kit.rglob("*")):
+        generated = [
+            kit / "START_HERE.md", kit / "test-windows.bat", sh_path,
+            kit / "upgrade-test" / "README.md", kit / "rollback-test" / "README.md",
+            kit / "results" / ".keep",
+            *(kit / "exercises" / f"{name}.llh" for name in EXERCISES_LLIR),
+            *(kit / "installer" / Path(rel).name for rel in (
+                "pair/llirc-windows-x86_64.zip", "pair/llirc-windows-x86_64.zip.sha256",
+                "pair/llirc-linux-x86_64.tar.gz", "pair/llirc-linux-x86_64.tar.gz.sha256",
+                "SBOM.json", "LICENSE", "install.ps1", "install.sh"
+            )),
+        ]
+        for f in sorted(generated):
             if f.is_file():
                 arcname = "LLIR-Production-Test-Kit/" + f.relative_to(kit).as_posix()
                 zf.write(f, arcname)
