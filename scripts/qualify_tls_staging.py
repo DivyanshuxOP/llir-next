@@ -154,6 +154,7 @@ def main():
     parser.add_argument("--rollback-binary", type=Path)
     parser.add_argument("--alert-format", choices=("generic", "discord"))
     parser.add_argument("--reuse-worker-reads", action="store_true")
+    parser.add_argument("--reuse-worker-writes", action="store_true")
     parser.add_argument("--upstream-keepalive", action="store_true")
     parser.add_argument("--backend-timing", action="store_true", help="summarize LLIR request logs for a diagnostic run")
     args = parser.parse_args()
@@ -180,6 +181,7 @@ def main():
     print(json.dumps({"event": "start", "incident_id": incident_id, "candidate_sha256": candidate_digest,
                       "rollback_sha256": rollback_digest, "seed_issues": args.seed_issues,
                       "worker_read_reuse": args.reuse_worker_reads,
+                      "worker_write_reuse": args.reuse_worker_writes,
                       "upstream_keepalive": args.upstream_keepalive}), flush=True)
     with tempfile.TemporaryDirectory(prefix="llir-tls-", dir=Path.cwd()) as tmp:
         root = Path(tmp)
@@ -231,11 +233,15 @@ http {{
                    WEB_ENV="production", WEB_CSRF_SECRET=secrets.token_hex(32),
                    WEB_SECURE_COOKIES="1", WEB_DB="issues.db", LLIR_FS_ROOT=str(root))
         env.pop("LLIR_SQL_REUSE_READ_DB", None)
+        env.pop("LLIR_SQL_REUSE_WRITE_DB", None)
+        env.pop("WEB_ENABLE_WAL", None)
         env["LLIR_ACCESS_LOG"] = "1" if args.backend_timing else "0"
         def start_server(executable, database):
             server_env = dict(env, WEB_DB=database)
             if args.reuse_worker_reads:
                 server_env["LLIR_SQL_REUSE_READ_DB"] = str(root / database)
+            if args.reuse_worker_writes:
+                server_env["LLIR_SQL_REUSE_WRITE_DB"] = str(root / database)
             return subprocess.Popen([str(executable)], cwd=root, env=server_env, stdout=log, stderr=log)
         context = ssl.create_default_context(cafile=str(cert))
         url = f"https://localhost:{proxy}/api/healthz"

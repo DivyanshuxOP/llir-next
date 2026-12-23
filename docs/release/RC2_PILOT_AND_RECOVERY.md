@@ -1,6 +1,6 @@
 # RC2 pilot and recovery draft
 
-This is a working REL07/REL08 handoff for the unsigned local candidate. It does not authorize publication or start the seven-day pilot. The release lead must select and approve final signed bytes, identify the previous accepted release and assign independent users and reviewers first. Any byte change requires fresh digest-specific verification.
+This is a working REL07/REL08 handoff for the unsigned local candidate. It does not authorize publication or start the seven-day pilot. The release lead must select and approve final signed bytes, identify the previous accepted release and assign independent users and reviewers first, subject to the SEC07 waiver below. Any byte change requires fresh digest-specific verification.
 
 ## Candidate and support
 
@@ -21,6 +21,10 @@ The [local handoff](../../dist/rc-local/README.md) records the [source ZIP](../.
 | Other targets | No support commitment without a separate decision and verification. |
 
 Historical evidence includes [regression results](../../dist/rc-local/regression.md), [A3 workload](../audit/a3/counter-155bc63.md), [GPU measurements](../performance/GPU_RTX3050_PROFILE_2026-12-20.md) and the [readiness matrix](../RELEASE_READINESS_MATRIX.md). Local smoke covers extraction, temporary installation and compiling/running a sample on each target. The final snapshot contains evidence and generator changes after testing. Rebuild and verify the final approved bytes on independent clean runners before relying on the pilot.
+
+## SEC07 waiver
+
+The owner explicitly skipped the independent human security review for RC2. SEC07 is skipped and does not represent a security pass. Automated security checks and remediation remain required. Signing, independent pilot users, operator sign-off and other release approvals remain pending.
 
 ## Pilot record
 

@@ -46,12 +46,17 @@ def deliver(incident_id, state, *, discord=False, url=None):
              "event_id": event_id, "state": state}
     payload = {"content": f"A3 staging test {state} | incident {incident_id} | event {event_id}"} if discord else event
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": "LLIR-A3-Staging-Alert/1.0"}, method="POST")
     try:
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=8) as response:
             status = response.status
             if not 200 <= status < 300:
-                raise DeliveryError("Webhook rejected request")
+                raise DeliveryError(f"Webhook returned HTTP {status}")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        exc.close()
+        raise DeliveryError(f"Webhook returned HTTP {status}") from None
     except (OSError, urllib.error.URLError, ValueError):
         raise DeliveryError("Webhook delivery failed; outcome may be unknown") from None
     return {"event_id": event_id, "http_status": status}

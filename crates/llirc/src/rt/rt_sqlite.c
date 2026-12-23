@@ -244,6 +244,8 @@ typedef struct LlirSqlCachedStmt {
 
 static _Thread_local sqlite3* llir_sql_worker_read_db;
 static _Thread_local char* llir_sql_worker_read_path;
+static _Thread_local sqlite3* llir_sql_worker_write_db;
+static _Thread_local char* llir_sql_worker_write_path;
 static _Thread_local LlirSqlCachedStmt llir_sql_worker_stmts[LLIR_SQL_STMT_CACHE_CAP];
 static _Thread_local uint64_t llir_sql_worker_stmt_clock;
 
@@ -288,9 +290,17 @@ static void llir_sql_close_all_txs(void) {
     }
 }
 
+static void llir_sql_close_worker_write_db(void) {
+    if (llir_sql_worker_write_db && g_llir_s3.close) g_llir_s3.close(llir_sql_worker_write_db);
+    free(llir_sql_worker_write_path);
+    llir_sql_worker_write_db = NULL;
+    llir_sql_worker_write_path = NULL;
+}
+
 LLIR_FN void llir_sql_close_worker_read_db(void) {
     llir_sql_close_all_txs();
     llir_sql_clear_worker_stmts();
+    llir_sql_close_worker_write_db();
     if (llir_sql_worker_read_db) g_llir_s3.close(llir_sql_worker_read_db);
     free(llir_sql_worker_read_path);
     llir_sql_worker_read_db = NULL;
@@ -603,6 +613,39 @@ LLIR_FN const char* llir_sql_exec_params(const char* db_path, const char* query,
     return (res && res[0] != '\0') ? res : "[]";
 }
 
+/* Opt-in per-worker reusable write connection for a stable absolute path.
+ * Preserves default synchronous=FULL durability unless WEB_ENABLE_WAL=1 is
+ * explicitly set, and closes cleanly on worker exit or non-query errors. */
+static sqlite3* llir_sql_get_worker_write_db(const char* path) {
+    if (!llir_tls_ev_active() || !g_llir_s3.open) return NULL;
+    const char* setting = getenv("LLIR_SQL_REUSE_WRITE_DB");
+    if (!setting || strcmp(setting, path) != 0) return NULL;
+#ifdef _WIN32
+    if (!isalpha((unsigned char)path[0]) || path[1] != ':' ||
+        (path[2] != '/' && path[2] != 92)) return NULL;
+#else
+    if (path[0] != '/') return NULL;
+#endif
+    if (llir_sql_worker_write_path && strcmp(llir_sql_worker_write_path, path) != 0) {
+        llir_sql_close_worker_write_db();
+    }
+    if (!llir_sql_worker_write_db) {
+        if (g_llir_s3.open(path, &llir_sql_worker_write_db) != 0 || !llir_sql_worker_write_db) {
+            llir_sql_close_worker_write_db();
+            return NULL;
+        }
+        size_t size = strlen(path) + 1;
+        llir_sql_worker_write_path = (char*)malloc(size);
+        if (!llir_sql_worker_write_path) {
+            llir_sql_close_worker_write_db();
+            return NULL;
+        }
+        memcpy(llir_sql_worker_write_path, path, size);
+        llir_sql_apply_conn_pragmas(llir_sql_worker_write_db, 0);
+    }
+    return llir_sql_worker_write_db;
+}
+
 LLIR_FN int llir_sql_stmt_params(const char* db_path, const char* query, int nparams, const LlirSqlBind* params) {
     if (!db_path || !query) return 0;
     char safe_db[2048];
@@ -610,22 +653,25 @@ LLIR_FN int llir_sql_stmt_params(const char* db_path, const char* query, int npa
         return -1;
     }
     if (llir_s3_ensure()) {
-        sqlite3* db = NULL;
-        if (g_llir_s3.open(safe_db, &db) != 0) {
-            llir_set_err(db && g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite open failed");
-            if (db) g_llir_s3.close(db);
-            return -1;
+        sqlite3* db = llir_sql_get_worker_write_db(safe_db);
+        int reused = db != NULL;
+        if (!reused) {
+            if (g_llir_s3.open(safe_db, &db) != 0) {
+                llir_set_err(db && g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite open failed");
+                if (db) g_llir_s3.close(db);
+                return -1;
+            }
+            llir_sql_apply_conn_pragmas(db, 0);
         }
-        llir_sql_apply_conn_pragmas(db, 0);
         sqlite3_stmt* stmt = NULL;
         if (g_llir_s3.prepare_v2(db, query, -1, &stmt, NULL) != 0) {
             llir_set_err(g_llir_s3.errmsg ? g_llir_s3.errmsg(db) : "sqlite prepare failed");
-            g_llir_s3.close(db);
+            if (!reused) g_llir_s3.close(db);
             return -1;
         }
         if (!llir_s3_bind_params(db, stmt, nparams, params)) {
             g_llir_s3.finalize(stmt);
-            g_llir_s3.close(db);
+            if (!reused) g_llir_s3.close(db);
             return -1;
         }
         int rc = g_llir_s3.step(stmt);
@@ -640,7 +686,15 @@ LLIR_FN int llir_sql_stmt_params(const char* db_path, const char* query, int npa
             chg = -1;
         }
         g_llir_s3.finalize(stmt);
-        g_llir_s3.close(db);
+        if (reused) {
+            /* Close reused connection on unexpected I/O, busy, readonly, or corrupt errors
+             * (keep open on benign SQL syntax/constraint codes 1 and 19). */
+            if (rc != 101 && rc != 1 && rc != 19) {
+                llir_sql_close_worker_write_db();
+            }
+        } else {
+            g_llir_s3.close(db);
+        }
         return chg;
     }
     const char* eff_q = llir_sql_format_cli_query(query, nparams, params);

@@ -14,6 +14,7 @@ from scripts import a3_stage_alert as alert
 
 class ReceiptHandler(BaseHTTPRequestHandler):
     def do_POST(self):
+        self.server.user_agents.append(self.headers.get("User-Agent"))
         self.server.receipts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.send_response(204)
         self.end_headers()
@@ -36,6 +37,7 @@ class AlertTest(unittest.TestCase):
                 tls.load_cert_chain(cert, key)
                 server.socket = tls.wrap_socket(server.socket, server_side=True)
                 server.receipts = []
+                server.user_agents = []
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -45,6 +47,7 @@ class AlertTest(unittest.TestCase):
                         firing = alert.deliver("wire-test", "firing")
                         resolved = alert.deliver("wire-test", "resolved", discord=True)
                     self.assertEqual(firing["http_status"], 204)
+                    self.assertEqual(server.user_agents, ["LLIR-A3-Staging-Alert/1.0"] * 2)
                     self.assertEqual(server.receipts[0]["event_id"], firing["event_id"])
                     self.assertIn(resolved["event_id"], server.receipts[1]["content"])
                 finally:
@@ -54,6 +57,7 @@ class AlertTest(unittest.TestCase):
     def test_local_receipts(self):
         server = HTTPServer(("127.0.0.1", 0), ReceiptHandler)
         server.receipts = []
+        server.user_agents = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -73,6 +77,13 @@ class AlertTest(unittest.TestCase):
         with patch.dict("os.environ", {"A3_STAGE_WEBHOOK_URL": "http://example.invalid/"}):
             with self.assertRaises(alert.DeliveryError):
                 alert.endpoint()
+
+    def test_http_error_is_sanitized(self):
+        error = alert.urllib.error.HTTPError("https://secret.invalid/token", 403, "secret", {}, None)
+        with patch.object(alert.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = error
+            with self.assertRaisesRegex(alert.DeliveryError, "^Webhook returned HTTP 403$"):
+                alert.deliver("test", "firing", url="https://secret.invalid/token")
 
 
 if __name__ == "__main__":

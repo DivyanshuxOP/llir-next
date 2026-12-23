@@ -70,7 +70,7 @@ python scripts/release_attestation.py verify --stage STAGED --metadata METADATA.
 
 | Gates | Next action and evidence |
 |---|---|
-| SEC07 | Assign a reviewer independent of the implementation. Review threat boundaries, native ownership, capability denial and release inputs. Record findings, fixes and reviewer decision. |
+| SEC07 | Owner waived the independent human security review for RC2. SEC07 is skipped and no security pass is claimed. Automated security checks and remediation remain required. |
 | REL05/07/08 | Signing is deferred. Resume only on an owner decision. Run the exact signed candidate with two independent pilot users for seven days. Publish support and rollback instructions after acceptance. |
 | FFI05/07/08 | Transfer pinned sources and lockfile to two clean machines, rebuild offline and compare results. Have an independent consumer maintain and upgrade the adapter. Record ownership. |
 | NET06, OPS04–08 | Obtain an isolated authorized TLS endpoint and test alert receiver. Run certificate renewal, trusted forwarding, readiness failure, alert receipt, restore, rollback and peak-cycle pilot. Record RPO/RTO and operator approval. |

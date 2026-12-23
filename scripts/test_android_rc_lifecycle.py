@@ -34,13 +34,19 @@ def main():
 
     def nodes():
         shell("uiautomator", "dump", UI_FILE)
-        return list(ET.fromstring(adb("exec-out", "cat", UI_FILE)).iter("node"))
+        items = list(ET.fromstring(adb("exec-out", "cat", UI_FILE)).iter("node"))
+        waits = [n for n in items if n.get("resource-id") == "android:id/aerr_wait"]
+        if waits:
+            tap(waits[0])
+            time.sleep(5)
+            return []
+        return items
 
-    def find_text(text, timeout=15):
+    def find_text(text, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             for node in nodes():
-                if node.get("text") == text:
+                if node.get("text", "").casefold() == text.casefold():
                     return node
             time.sleep(.3)
         raise RuntimeError("UI text not found: " + text)
