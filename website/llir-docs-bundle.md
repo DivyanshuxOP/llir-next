@@ -7,161 +7,233 @@ name: llir
 description: Use when generating, compiling, or running ultra-compact native systems code in LLIR (Low-Level Intermediate Representation) without Python or Electron bloat
 ---
 
-# LLIR 1.0 (Low-Level Intermediate Representation)
+# LLIR v1.0 (Low-Level Intermediate Representation)
 
-LLIR is a compact, statically type-checked systems language and native compiler for Windows and Linux. It emits C11 and uses explicit runtime ownership and arena rules. Because generated programs include a C runtime, LLIR does not provide a language-wide memory-safety guarantee. Binary size and performance depend on the selected runtime features, C toolchain, target, and workload.
+LLIR is a compact, statically type-checked systems language and native compiler for Windows and Linux. It parses both compact S-expression **`.llir`** (agent-friendly) and readable brace-syntax **`.llh`** (human-friendly) into one shared AST, runs static type/capability checks, emits C11, and links native binaries with an explicit arena/scratch runtime and generation-checked handles. Because emitted code links a C runtime, LLIR does **not** claim a language-wide memory-safety guarantee. Binary size and latency depend on selected runtime features, C toolchain, target, and workload.
 
-## Execution Modes
+- **Exact stdlib API (459 functions / 40 modules):** [stdlib-reference.md](stdlib-reference.md) — regenerate via `python scripts/generate_llir_api_reference.py`.
+- **Paired `.llir` ↔ `.llh` examples & common mistakes:** [examples-and-errors.md](examples-and-errors.md).
+- **Normative spec:** [`docs/LLIR_V1_LANGUAGE_REFERENCE.md`](../../../docs/LLIR_V1_LANGUAGE_REFERENCE.md) · **Compatibility matrix:** [`docs/LANGUAGE_COMPATIBILITY_MATRIX.md`](../../../docs/LANGUAGE_COMPATIBILITY_MATRIX.md) · **Dual-source protocol:** [`docs/SOURCE_CONVERSION_PROTOCOL.md`](../../../docs/SOURCE_CONVERSION_PROTOCOL.md).
 
-1. **Fast Compile / Check / Instant Script Run / Watch:**
-   ```bash
-   llirc run <script.llir>
-   llirc check <source.llir|source.llh>   # Type-check & validate without emitting a binary
-   llirc fmt <source.llir>               # Canonical S-expression formatter
-   llirc watch <app.llir>                # Auto-recompile + restart on edit
-   llirc <source.llir|source.llh> --fast -o <binary>
-   ```
-2. **Dual-Source Conversion (`.llir` ↔ `.llh`):**
-   ```bash
-   llirc convert app.llir --to human -o app.llh
-   llirc convert app.llh --to compact -o app.llir [--force]
-   ```
-   `.llir` is the compact agent format; `.llh` is the readable brace-syntax (`fn`, `let`, `if`/`else`, `while`, `for`, `[...]`, `{k: v}`, `@Op(...)`) that compiles directly via `llirc app.llh`.
-3. **Release Native Binary (`~10 KB` Linux ELF / `~50 KB` Win PE):**
-   ```bash
-   llirc <source.llir> -o <binary>
-   ```
-3. **Zero-Console Native Desktop GUI App (`--gui`):**
-   ```bash
-   llirc <gui_app.llir> --gui -o <app.exe>
-   ```
-4. **Emit Standalone POSIX/Win32 C:**
-   ```bash
-   llirc <source.llir> -c -o <output.c>
-   ```
+## CLI Commands & Flags (`llirc`)
 
-5. **Android Library / App Workflow (Experimental, `--target=android`):**
-   ```bash
-   llirc init --android [<dir>] [--llh] [--force]
-   llirc <module.llir|module.llh> -c --library --target=android --header mod.h -o mod.c
-   llirc build --target=android        # Requires Android SDK/NDK; runs Gradle :app:assembleDebug
-   llirc run --target=android          # Build + adb install/launch (requires connected device/emulator)
-   ```
-   The NDK/Gradle template (`templates/android/`) builds an experimental ABI smoke app. ABI v2 provides bounded `Bytes`, generation-checked handles, lifecycle admission/drain, and explicit handle borrow/release. The template connects Activity lifecycle and permission callbacks, NSD resolution, and dirty-mask UI updates through Java/JNI, with selected audio, network, storage, notification, and job-service bridge paths. These pieces do not amount to a supported Android framework. Two-device discovery/audio, API 37+ behavior, lifecycle recovery, broader device coverage, and reusable high-level LLIR APIs remain open. Keep Android experimental until those device and release gates pass. See `docs/ANDROID_SUPPORT_DECISION.md` and `docs/ANDROID_MODULE_ABI_V2.md`.
+```bash
+llirc <input.llir|.llh> [-o <out>] [--fast|-O0] [--gui] [--cap=<caps>] [--timings=json] [--diagnostics=json]
+llirc check [input.llir|.llh] [--cap=<caps>] [--fs-root=<path>] [--timings=json] [--diagnostics=json]
+llirc build [--target=host|android] [--fast] [--cap=<caps>] [--locked] [--diagnostics=json]
+llirc run <input.llir|.llh> [--target=host|android] [--fast] [--cap=<caps>]
+llirc watch <input.llir|.llh> [--gui]
+llirc fmt <input.llir> [--check] [--stdout] [--diagnostics=json]
+llirc convert <input.llir|.llh> --to <human|compact> (-o <out> | --stdout) [--force]
+llirc test [path] [--filter=<substr>] [--cap=<caps>] [--json]
+llirc inspect --ast <input.llir|.llh>
+llirc inspect --memory <input.llir|.llh> [--json]
+llirc inspect --ownership <input.llir|.llh> [--json]   # Opt-in advisory StrBuf/Mutex/Channel/FFI pass
+llirc effects <input.llir|.llh>                        # Direct/transitive capability JSON
+llirc explain <error-code>
+llirc verify [input.llir|.llh] [--cap=<caps>] [--json] # Check + link without running
+llirc bench [input.llir|.llh] [--iterations=N] [--cap=<caps>] [--json]
+llirc lsp                                              # Stdio LSP (LLIR_LSP_OWNERSHIP=1 opt-in)
+llirc <input.llir|.llh> -c [-o <output.c>] [--cap=<caps>]
+llirc init --android [<dir>] [--llh] [--force]
+llirc <module.llir|.llh> -c --library --target=android --header <module.h> -o <module.c>
+llirc --version | -v
+llirc --help | -h
+```
 
-## Grammar & Safety Rules
+- **Capabilities (`--cap`):** `net`, `sqlite`, `gpu`, `sh`, `fs`, `ffi`, `env`, `all`, `none`. Disabled operations fail at compile time with source-located `E_CAPABILITY`.
+- **Android (`--target=android`, Experimental):** ABI v2 provides bounded `Bytes` (max `4 MiB`, embedded NULs permitted), generation-checked `LlirAbiHandle`, lifecycle admission/drain, and explicit borrow/release. The Gradle/NDK template (`templates/android/`) connects Activity lifecycle and permission callbacks, NSD resolution, and dirty-mask UI updates via Java/JNI with selected audio, network, storage, notification, and job-service bridge paths. Two-device discovery/audio, API 37+ behavior, lifecycle recovery, broader device coverage, and reusable high-level LLIR APIs remain open. **Keep Android experimental** until those device and release gates pass. See [`docs/ANDROID_SUPPORT_DECISION.md`](../../../docs/ANDROID_SUPPORT_DECISION.md) and [`docs/ANDROID_MODULE_ABI_V2.md`](../../../docs/ANDROID_MODULE_ABI_V2.md).
 
-1. **Prefix S-Expressions:** All statements and expressions are `(...)`. Supports integers (`42`), floats (`3.14`), strings (`"hi\n"`), and symbols.
-2. **Strict Identifiers:** User names match `[A-Za-z][A-Za-z0-9_]*` (no C keywords, no leading `_` or `llir_`).
-3. **Inferred Types & Zero Leaks:** Static types (`Int`, `Flt`, `Str`, `Arr`, `Vec`/`DynVec`, `Map`/`DynMap`, `Dyn`) with automatic multi-pass `Fn` inference and arena/scratch cleanup (`llir_scratch_reset()` inside loops & HTTP requests).
+## Grammar: `.llir` (Compact) & `.llh` (Human)
 
-### Process execution and agent-controlled services
+### `.llir` rules
+- Prefix S-expressions `(...)`; `;` starts a line comment; UTF-8 strings with `\n`, `\r`, `\t`, `\"`, `\\`.
+- User identifiers match `[A-Za-z][A-Za-z0-9_]*` (no C keywords, no leading `_` or `llir_`).
+- Static inferred types: `Int`, `Flt`, `Str`, `Void`, `Arr`, `Vec`/`DynVec`, `Map`/`DynMap`, `Struct`, `Enum`, `Result`, `Dyn`, plus ABI v2 `Bytes` / `LlirAbiHandle`.
+- Imports: `(Import "std/http.llir")` resolves embedded `std/**/*.llir` modules (no download) or project-confined relative paths (no `..` escape, no cycles, max depth `16`). Source budget: `16 MiB` cumulative bytes.
+- Typed functions: `(Fn name ((a Int) (b Int)) -> Int (Ret (+ a b)))`. Untyped `(Fn name (a b) ...)` is also inferred. Call with `(Call name args...)`.
+- **`Result` discipline:** every `Result`-returning expression must be handled via `Set`, `Ret`, `Try`, `IsOk`, `ResultValue`, `ResultError`, or `UnwrapOr` (unused `Result` fails compile with `E_RESULT`).
+- **`P` arity:** `(P expr)` takes **one** argument. Combine strings with `(Cat ...)` and convert values with `(Str x)`.
+- **Shell output:** `(Sh "cmd")` executes a child process without capturing stdout — do **not** write `(P (Sh "echo ok"))`; use `(Do (Sh "echo ok") (P "ok"))`.
 
-- `Sh` and `Exec` spawn child processes when compiled with `--cap=sh`. This capability is not an operating-system sandbox and does not make an application safe to run with broad privileges.
-- Never pass user text, model-generated tool arguments, or network data as an executable path or process argument. Use fixed executable paths, fixed argument vectors, strict allowlists, finite timeouts, bounded output, and the least-privileged OS account.
-- For chat-operated service administration, authenticate the owner in application code, keep administrative commands in private messages, restrict actions to a small allowlist, and require explicit expiring confirmation for state-changing actions. Keep generic arbitrary-shell tools disabled.
-- Add tests for unauthorized callers, public-channel requests, forged model tool calls, malformed arguments, expired or wrong confirmations, and attempts to escape the allowlist. Use test mode or fake executables so tests never alter live services.
+### `.llh` rules
+- Readable brace syntax lowered into the exact same AST and C11 backend: `fn name(a: Int, b: Int) -> Int { return a + b; }`, `let x = 1;`, `if (c) { ... } else { ... }`, `while (c) { ... }`, `for i in 0..10 { ... }`, `loop { break; }`, `return expr;`.
+- Always include **parameter types (`x: Int`)**, **return type (`-> Int`)** when returning a value, **parentheses around `while (cond)`**, and **semicolons (`;`)** on statements.
+- Invoke built-in opcodes with `@Op(...)` (e.g., `@P(@Cat("sum=", @Str(x)));`, `@SBNew()`, `@ChanNew(4)`). Do **not** invent dotted method syntax (`x.push(...)`).
+- Convert either way with `llirc convert` to inspect canonical spelling.
 
-## Complete Opcode Reference
+## Diagnostic Codes (`llirc explain <code>`)
 
-### HTTP Server & Routing (`Serve`, `Route`) & Client (`Http`)
-| Opcode | Description | Example |
-| :--- | :--- | :--- |
-| `(Serve [ip] port handlers...)` | Concurrent HTTP/1.1 worker-pool server + graceful `SIGTERM` + isolated `Route` scopes | `(Serve "127.0.0.1" 8089 (Route "GET" "/health" ...))` |
-| `(ServeTLS [ip] port cert key handlers...)` | Concurrent HTTPS TLS server via `libssl` (`dlopen`) | `(ServeTLS 8443 "cert.pem" "key.pem" (Route ...))` |
-| `(Route <method> <pat> <body>...)` | Match method (`"*"` wildcard) & `{param}` segments | `(Route "POST" "/notes/{id}" ...)` |
-| `(Param <name>)` | Extracted `{param}` value (`Str`) | `(Param "id")` |
-| `(ReqMethod)`, `(ReqPath)`, `(ReqBody)` | Request metadata (`Str`), works inside `Fn` | `(ReqBody)` |
-| `(ReqQuery <name>)`, `(ReqHeader <name>)` | Decoded query arg & case-insensitive header (`Str`) | `(ReqHeader "x-api-key")` |
-| `(Resp [sock] <status> <ctype> <body>)` | Send HTTP response & close | `(Resp 200 "application/json" "{\"ok\":1}")` |
-| `(RespHdr <name> <val>)`, `(RespFile <status> <ctype> <path>)` | Set bounded response header / stream binary file response | `(RespHdr "Cache-Control" "no-store")` |
-| `(Http <method> <url> [body [headers]])` | Non-shell HTTPS request (`Map` or `Str` headers) | `(Http "POST" url json hdrs)` |
-| `(HttpStatus)` | HTTP status code of last `(Http ...)` (`Int`) | `(HttpStatus)` |
+| Code | Meaning |
+| :--- | :--- |
+| `E_SYNTAX` | Parse error (parens, escapes, missing `:`, `->`, `(`, `;`, or invalid import) |
+| `E_RESULT` | Unhandled `Result` value (use `Set`, `Ret`, `Try`, `IsOk`, `ResultValue`, `ResultError`, or `UnwrapOr`) |
+| `E_TYPE` | Incompatible types (use `(Str x)` to convert numbers to text) |
+| `E_ARITY` | Wrong number of arguments for function or opcode |
+| `E_UNBOUND` | Undefined variable/function (check spelling, scope, imports, and `Set`) |
+| `E_CAPABILITY` | Opcode requires disabled `--cap=<name>` (never auto-granted) |
+| `E_IO` | File access failed or exceeded `16 MiB` limit |
+| `E_NATIVE` | C compilation/linking failed |
+| `E_CODEGEN` | Lowering error (inspect with `llirc inspect --ast`) |
+| `E_CLI` | Invalid CLI command/flag combination |
+| `E_OWN_DOUBLE_FREE` | Opt-in ownership pass: handle freed more than once on a path |
+| `E_OWN_USE_AFTER_FREE` | Opt-in ownership pass: handle used after release (`SBFree`, `MutexDrop`, `ChanDrop`, `FFIClose`) |
+| `E_OWN_LEAK` | Opt-in ownership pass: handle acquired without release/return |
 
-### Discord Standard Library (`std/discord.llir`)
+## Complete Opcode Reference (221/221 Opcodes)
 
-Import the embedded Discord REST v10 and Gateway helpers explicitly and compile with `--cap=net`:
+Every opcode symbol accepted by `crates/llir-syntax/src/parser.rs` (`symbol_to_expr`) is listed below. Internal AST variants not spelled as keywords: `ConstI32`, `ConstF64`, `ConstStr`, `Syscall`.
 
+### Control Flow, Functions, Declarations & Imports (`--cap=none`; `Import` checks `fs`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Fn`, `Export`, `Call`, `Ret` | Function declaration, Android ABI export, invocation, return |
+| `Set`, `Do`, `If`, `Import` | Variable bind/assign, sequence block, conditional branch, module import |
+| `Loop`, `While`, `For`, `Break`, `Continue` | Loops (`(For i s e body...)`, `(While cond body...)`) and loop control |
+| `Sleep`, `Err`, `ErrClr`, `P` | Millisecond sleep, last error read/clear, single-arg print |
+| `ArgCount`, `ArgGet` | Process CLI argument count and indexed value (`Str`) |
+| `Env` (`--cap=env`) | `(Env name [default])` environment variable read |
+| `Sh`, `Exec` (`--cap=sh`) | Child process execution (does **not** capture stdout into `P`) |
+
+### Arithmetic, Comparisons & Logic (`--cap=none`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `+`, `-`, `*`, `/`, `%` | Add, subtract, multiply, divide, modulo |
+| `==`, `!=`, `<`, `<=`, `>`, `>=` | Numeric/value comparisons |
+| `And`, `Or`, `Not` | Short-circuit boolean logic |
+
+### Types, Structs, Enums, Results & Fixed Arrays (`--cap=none`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Struct`, `New`, `Field`, `FieldSet` | Struct declaration, allocation, field read, field write |
+| `Enum`, `Variant`, `Match` | Tagged union declaration, constructor, exhaustiveness-checked match |
+| `Ok`, `Fail`, `Result`, `IsOk`, `ResultValue`, `ResultError`, `Try`, `UnwrapOr` | Explicit error handling & propagation (`Result` type) |
+| `Arr`, `Put`, `Get` | Fixed-size array allocation, indexed write, indexed read |
+
+### Strings, Bytes, Formatting & `StrBuf` (`--cap=none`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Cat`, `Len`, `EqS`, `EqSCT`, `Has` | Concat, byte length, compare, constant-time compare, substring test |
+| `Sub`, `Idx`, `Starts`, `Ends`, `Trim`, `Lower`, `Upper`, `Rep` | Slicing, index lookup, prefix/suffix, trim, case, replace |
+| `Split`, `Words`, `Join` | Split/tokenize/join with `DynVec` |
+| `Str`, `Int`, `Flt`, `Round` | Conversions and rounding |
+| `ByteAt`, `Chr` | Byte read (`0..255` or `-1`) and single-byte string constructor |
+| `UrlEnc`, `UrlDec`, `B64Enc`, `B64Dec` | URL percent-coding and Base64 encode/decode |
+| `SBNew`, `SBPush`, `SBStr`, `SBLen`, `SBFree` | Generation-checked mutable `StrBuf` (do **not** invent `StrBuf`) |
+
+### Dynamic Collections, JSON, Regex, CSV & Time (`--cap=none`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Vec`, `V`, `Push`, `VGet`, `VSet`, `VLen` | Mutable vector / `DynVec` literal and operations |
+| `Map`, `M`, `MSet`, `MGet`, `MDel`, `MHas`, `MKeys` | Hash map / `DynMap` literal and operations |
+| `Each` | `(Each var col body...)` iteration over `Vec`/`Map`/`Dyn` |
+| `JDec`, `JEnc`, `JGet`, `JPath` | JSON decode, encode, string path extract, dynamic path extract |
+| `RxMatch`, `RxFind`, `RxRep` | ReDoS-guarded regex match, capture vector, replace (`$1`..`$9`) |
+| `CSVDec`, `CSVEnc` | RFC-4180 CSV decode and encode |
+| `Epoch`, `TParse`, `TFmt`, `UUID` | Unix epoch, time parse/format (UTC/`"IST"`/`+min`), UUID v4 |
+| `SHA256`, `HMAC` | FIPS SHA-256 and HMAC-SHA256 lowercase hex |
+
+### Filesystem & Key-Value Storage (`--cap=fs`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `FW`, `FR`, `FA`, `FE` | File write, read, append, exists (do **not** invent `WF`/`RF`) |
+| `FSumInts` | Streaming integer sum (`64 KiB` stack buffer, `0` B temp heap, returns `Result`) |
+| `Mkdir`, `Dir` | Create directory, list directory entries |
+| `KVSet`, `KVGet` | Persistent key-value store read/write |
+| `RespFile` | Stream rooted static file HTTP response (`fs`-gated) |
+
+### SQLite Database (`--cap=sqlite`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `SQL`, `SQLExec`, `SQLId` | Parameterized `?`-bound query (JSON `Str`), write (rows changed), last insert rowid |
+| `SQLTxBegin`, `SQLTxExec`, `SQLTxQuery`, `SQLTxCommit`, `SQLTxRollback` | Explicit transactional SQLite workflow |
+
+### HTTP, Raw Sockets & WebSockets (`--cap=net`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Serve`, `ServeTLS`, `Route`, `Param` | Concurrent HTTP/1.1 & TLS (`libssl`) server, routing (`{param}`), param read |
+| `ReqMethod`, `ReqPath`, `ReqBody`, `ReqQuery`, `ReqHeader`, `ReqId` | HTTP request metadata, query arg, header, correlation ID |
+| `Resp`, `RespHeader` | Send HTTP response, set bounded response header (not `RespHdr`) |
+| `Http`, `HttpStatus`, `HttpHeader`, `HttpRespHeader` | Non-shell HTTP/HTTPS client, status, request header helper, response header |
+| `S`, `B`, `L`, `A`, `W`, `R`, `C`, `ReadReq` | Raw socket: socket, bind, listen, accept, write, read, close, read request |
+| `WSConnect`, `WSSend`, `WSRecv`, `WSPoll`, `WSEof`, `WSCloseCode`, `WSClose` | RFC 6455 `ws://` / `wss://` WebSocket client |
+
+### Concurrency, Shared Ownership & Sync (`--cap=none`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `T`, `WaitTasks` | Spawn thread/task, wait for spawned tasks |
+| `Shared`, `Share`, `Weak`, `Upgrade`, `SharedGet`, `Drop` | Reference-counted shared/weak values |
+| `MutexNew`, `MutexLock`, `MutexUnlock`, `MutexDrop` | OS mutex (do **not** invent `Mutex`) |
+| `ChanNew`, `ChanSend`, `ChanRecv`, `ChanClose`, `ChanDrop` | Bounded thread-safe channel (do **not** invent `Channel`) |
+
+### FFI & SDL3 2D Graphics (`--cap=ffi`)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `FFIOpen`, `FFISym`, `FFICall0`, `FFICall1`, `FFICall2`, `FFIClose` | Dynamic native C library loading and calls |
+| `SdlOpen`, `SdlPollQuit`, `SdlClear`, `SdlRect`, `SdlText`, `SdlPresent`, `SdlClose` | SDL3 window, clear, rectangle, text, frame present, close |
+| `SdlSetVsync`, `SdlMouseX`, `SdlMouseY`, `SdlMouseDown`, `SdlWheel`, `SdlEdit`, `SdlKeyDown` | VSync, pointer/wheel, text edit, and keyboard input |
+
+### Native Desktop & Terminal UI (`--cap=none`; Win32 on Windows, ncurses on Linux)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `Msg`, `Win` | Message box, native window host loop |
+| `UILabel`, `UIInput`, `UIText`, `UIButton`, `UICheck`, `UIList` | Native controls |
+| `UIGet`, `UISet`, `UIAdd`, `UIClear`, `UIEnable`, `UIChecked` | Live widget state getters/mutators |
+
+### OpenCL GPU Compute (`--cap=gpu`, Experimental; CPU Fallback)
+| Opcodes | Purpose |
+| :--- | :--- |
+| `GPUAvailable`, `GPUInfo`, `GPUAdd`, `GPUMul`, `GPUDot`, `GPUMatMul`, `GPUKernel` | OpenCL 1.2 compute (`OpenCL.dll`/`libOpenCL.so.1`) with CPU fallback |
+
+## Standard Library & Frameworks (40 Modules, 459 Functions)
+
+Import explicitly; all modules are embedded by `llir-syntax`. See [stdlib-reference.md](stdlib-reference.md) for every signature.
+
+- **Core & CLI:** `std/cli.llir` (4), `std/cli/args.llir` (2), `std/env.llir` (3), `std/fs.llir` (7), `std/path.llir` (3), `std/strings.llir` (3), `std/result.llir` (2), `std/json.llir` (5), `std/crypto.llir` (6), `std/log.llir` (4), `std/metrics.llir` (3), `std/test.llir` (3).
+- **Concurrency & FFI:** `std/channel.llir` (5), `std/sync.llir` (4), `std/task.llir` (1), `std/ffi.llir` (6).
+- **Networking, HTTP & Database:** `std/net.llir` (4), `std/http.llir` (17), `std/http/sse.llir` (3), `std/http_client.llir` (3), `std/sqlite.llir` (17), `std/db/migrate.llir` (4).
+- **Web Framework (W1–W5):** `std/web/cookie.llir` (7), `std/web/form.llir` (7), `std/web/html.llir` (16), `std/web/http.llir` (3), `std/web/jobs.llir` (6), `std/web/middleware.llir` (4), `std/web/openapi.llir` (4), `std/web/security.llir` (4), `std/web/session.llir` (6), `std/web/static.llir` (3).
+- **Discord REST v10, Gateway & Framework:** `std/discord.llir` (129), `std/discord/framework.llir` (16). Note: `std/discord.llir` sends the required `DiscordBot (https://github.com/DivyanshuxOP/llir-next, 1.0)` `User-Agent` header (without it, Discord returns `HTTP 403` on `/channels/*`).
+- **Desktop & SDL3:** `std/ui.llir` (35), `std/ui/layout.llir` (9), `std/ui/state.llir` (6), `std/ui_sdl3.llir` (14).
+- **Android (Experimental, ABI v2):** `std/android.llir` (64), `std/android/audio.llir` (17).
+
+### Discord Quick Example (`--cap=net,env`)
 ```llir
 (Import "std/discord.llir")
 (Import "std/env.llir")
-
-(Set token (Env "DISCORD_TOKEN" ""))
-(If (== (Len token) 0) (Do (P "Set DISCORD_TOKEN first\n") (Ret 1)))
-(Set client (Call discord_client token))
-(Set result (Try (Call discord_send_message client "CHANNEL_ID" "Hello from LLIR")))
+(Fn send_hello ((channel_id Str)) -> Result
+    (Set token (Env "DISCORD_TOKEN" ""))
+    (If (== (Len token) 0) (Ret (Fail "Set DISCORD_TOKEN first")))
+    (Set bot (Call discord_client token))
+    (Ret (Call discord_send_message bot channel_id "Hello from LLIR")))
+(Set res (Call send_hello "CHANNEL_ID"))
+(If (Not (IsOk res)) (P (ResultError res)))
 ```
+Keep tokens out of source, examples, logs, and commits. Applications still own permissions, event dispatch, heartbeat scheduling, reconnect/backoff, and durable cooldowns (`discord_gateway_poll` performs one bounded poll).
 
-The module is embedded by `llir-syntax`; importing it does not download a package. It requires the `net` capability for live network operations. Keep bot tokens in environment variables or a secret manager—never in source, examples, logs, or committed config. Consume every Discord `Result` with `Try` or explicit result handling.
+## Runtime & Compiler Environment Variables
 
-Implemented REST and Gateway helper surface, covered by contract and mock E2E tests in `crates/llirc/tests/discord_tests.rs`:
+- **Compiler / LSP:** `LLIR_CC`, `LLIR_FAST_TCC`, `LLIR_LSP_OWNERSHIP` (`=1` opt-in advisory ownership diagnostics).
+- **Filesystem & Core:** `LLIR_FS_ROOT`, `LLIR_FS_TEST_FAULT`, `LLIR_ALLOC_STATS`, `LLIR_REQ_MEMORY_LIMIT`, `LLIR_SECURITY_LOG`.
+- **SQLite:** `LLIR_SQL_REUSE_READ_DB`, `LLIR_SQL_REUSE_WRITE_DB` (preserves `synchronous=FULL` unless `WEB_ENABLE_WAL=1`), `LLIR_SQL_STMT_CACHE`, `LLIR_SQLITE_BUSY_TIMEOUT_MS`, `WEB_BUSY_TIMEOUT_MS`, `WEB_ENABLE_WAL`.
+- **HTTP / TLS Server & Client:** `LLIR_ACCESS_LOG`, `LLIR_METRICS`, `LLIR_SERVE_WORKERS`, `LLIR_MAX_CONNS`, `LLIR_QUEUE_CAP`, `LLIR_MAX_HDR`, `LLIR_MAX_BODY`, `LLIR_INGRESS_BUFFER_MAX`, `LLIR_RESP_BUFFER_MAX`, `LLIR_RESP_FILE_MAX`, `LLIR_TLS_HANDSHAKE_TIMEOUT_MS`, `LLIR_HEADER_TIMEOUT_MS`, `LLIR_BODY_TIMEOUT_MS`, `LLIR_KEEPALIVE_TIMEOUT_MS`, `LLIR_WRITE_TIMEOUT_MS`, `LLIR_ALLOWED_ORIGIN`, `LLIR_REQUIRE_ORIGIN`, `LLIR_BLOCK_PRIVATE_NET`, `LLIR_HTTP_MAX_BODY`, `LLIR_EV_FAST_PATH`, `LLIR_LEGACY_SERVE`, `LLIR_REUSEPORT`, `LLIR_WIN_IOCP`, `LLIR_TEST_FAIL_RESP_ALLOC`.
+- **SDL3 / GPU:** `LLIR_SDL3_PATH`, `LLIR_SDL3_HIDDEN`, `LLIR_SDL3_BENCH`, `LLIR_SDL3_FRAME_PROFILE`, `LLIR_GPU_DEVICE_INDEX`, `LLIR_GPU_BENCH`, `LLIR_GPU_MATMUL`, `LLIR_GPU_MATMUL_MIN_OPS`.
 
-- **REST and messages:** client/base URL setup, auth headers, bounded 429 retry, current-user/channel/guild/member lookups, send/reply/edit/delete messages, list messages, reactions, pins, typing, and threads.
-- **Embeds and webhooks:** composable embed fields/footer/author/image/thumbnail and webhook sends.
-- **Application commands and interactions:** command option builders and global/guild sync, interaction parsing, reply/defer/follow-up, and chat-input/button/select/modal predicates.
-- **Components:** button/select/text-input/action-row builders, component updates, modal responses, and bounded component waiting.
-- **Gateway and prefix helpers:** connect/identify/resume/heartbeat/poll/close, event/opcode/sequence extraction, selected READY/message fields, prefix parsing, and bounded in-memory cooldown maps.
+## Security, Process Execution & Rollout Rules
 
-This is a stdlib client/helper layer, not a managed bot framework. Applications still own permission checks, command registration policy, event dispatch, heartbeat scheduling, reconnect/backoff policy, durable cooldowns, and handling Discord permission/rate-limit failures. `discord_gateway_poll` performs one bounded poll; it does not run a background Gateway supervisor. See `examples/discord_bot.llir` for a small token-from-environment example and `crates/llirc/tests/discord_tests.rs` for mock REST/Gateway contract coverage. Do not claim production deployment readiness solely from these offline tests.
+- `Sh`/`Exec` (`--cap=sh`) spawn child processes without an OS sandbox. Never pass user text, model output, or network input as executable paths or shell args. Use fixed paths, allowlists, finite timeouts, bounded output, and least-privilege accounts.
+- For runtime C changes, edit `crates/llirc/src/rt/*.c` and keep `rt_prelude.h` and `runtime_fwd.h` aligned; build with C11 `-Wall -Wextra -Werror` and sanitizers where supported.
+- Before claiming service performance, record compiler/binary SHA-256, validate status/correlation/body, prefer high-water RSS over sampled RSS, and run `python scripts/benchmark_m6.py --smoke` to verify benchmark wiring.
+- For Oracle/production rollouts: verify candidate binary and mock E2E first, back up active binary, replace atomically, restart only the target service, verify health/RSS/connections, and keep rollback intact. Never print secrets.
 
-### JSON & Polymorphic Collections (`JDec`, `JEnc`, `V`, `M`, `Each`)
-| Opcode | Description | Example |
-| :--- | :--- | :--- |
-| `(JDec <json>)` | Decode JSON into `Dyn` (`Map`/`Vec`/primitive) | `(Set d (JDec (ReqBody)))` |
-| `(JEnc <val>)` | Encode `Map`/`Vec`/`Dyn` as JSON `Str` | `(JEnc (M "ok" 1 "msg" "hi"))` |
-| `(JGet <json_or_dyn> <path>)` | Dot/index path extract as `Str` | `(JGet d "items.0.title")` |
-| `(JPath <json_or_dyn> <path>)` | Dot/index path extract as `Dyn` | `(JPath d "data.items")` |
-| `(V <items>...)`, `(M <k> <v>...)` | Literal `DynVec` / `DynMap` constructors | `(M "a" 1 "b" (V 10 20))` |
-| `(Vec <n>)`, `(Push v x)`, `(VGet v i)`, `(VSet v i x)`, `(VLen v)` | Mutable vectors (`Int` or auto-promoted `DynVec`) | `(Push items "hello")` |
-| `(Map <n>)`, `(MSet m k v)`, `(MGet m k)`, `(MDel m k)`, `(MHas m k)`, `(MKeys m)` | HashMaps (`Str` or auto-promoted `DynMap`) | `(If (MHas cfg "host") ...)` |
-| `(Each <var> <col> <body>...)` | Iterate `Vec`, `DynVec`, `Map`, `DynMap`, or `Dyn` | `(Each row rows (P (Str row)))` |
+## Current Verified Status (2026-12-24)
 
-### Parameterized SQLite (`SQL`, `SQLExec`, `SQLId`)
-| Opcode | Description | Example |
-| :--- | :--- | :--- |
-| `(SQL <db> <sql> [params...])` | Safe `?`-bound query returning JSON `Str` (`libsqlite3.so` on Linux, `winsqlite3.dll` on Windows) | `(SQL db "SELECT * FROM notes WHERE id = ?" nid)` |
-| `(SQLExec <db> <sql> [params...])` | Safe `?`-bound write returning rows changed (`Int`) | `(SQLExec db "INSERT INTO notes(t) VALUES(?)" title)` |
-| `(SQLId [db])` | Last inserted SQLite rowid (`Int`) | `(SQLId)` |
-
-### Strings, Numbers, Time, System & Control
-| Opcode | Description | Example |
-| :--- | :--- | :--- |
-| `(Cat ...)`, `(Len s)`, `(EqS a b)`, `(Has s sub)` | String concat, length, compare, search | `(Cat "hi " name)` |
-| `(Sub s start [len])`, `(Idx s sub)`, `(Trim s)`, `(Lower s)`, `(Upper s)`, `(Rep s o n)`, `(Starts s p)`, `(Ends s p)`, `(UrlEnc s)` | String slicing, case, replace, URL encoding | `(Trim (Lower s))` |
-| `(Split s sep)`, `(Words s)`, `(Join vec sep)` | Split/join to/from `DynVec` | `(Join (Split a ",") "\|")` |
-| `(Str x)`, `(Int x)`, `(Flt x)`, `(Round x [digits])` | Numeric/string casts & rounding | `(Round (/ 7.0 2.0) 2)` |
-| `(Epoch)`, `(TParse s [fmt])`, `(TFmt ep [fmt [tz]])` | Unix time, ISO parse, UTC/`"IST"`/`+min` format | `(TFmt (Epoch) "%Y-%m-%d %H:%M" "IST")` |
-| `(Env name [default])`, `(Sh cmd [args...])`, `(Err)`, `(ErrClr)` | Env vars, non-shell subprocesses, error state | `(Env "PORT" "8089")` |
-| `(Fn name (params...) body...)`, `(Call name args...)`, `(Do ...)`, `(If c t [e])`, `(While c ...)`, `(For i s e ...)`, `(Loop ...)`, `(Break)`, `(Continue)`, `(Import "<f>")`, `(Ret [v])` | Functions (type-inferred), imports, loop control, loops | `(For i 0 5 (P i))` |
-| `(FW p s)`, `(FA p s)`, `(FR p)`, `(FE p)`, `(Mkdir p)`, `(Dir p)` | File write/append/read/exists, mkdir, directory listing | `(FA "app.log" "ok\n")` |
-| `(SHA256 s)`, `(HMAC key s)` | FIPS SHA-256 & HMAC-SHA256 lowercase hex | `(HMAC secret payload)` |
-| `(WSConnect url)`, `(WSSend ws msg)`, `(WSRecv ws)`, `(WSClose ws)` | RFC 6455 `ws://` & `wss://` WebSocket client (`libssl` TLS) | `(WSSend ws "{\"op\":1}")` |
-| `(GPUAvailable)`, `(GPUInfo)`, `(GPUAdd a b)`, `(GPUMul a b)`, `(GPUDot a b)`, `(GPUMatMul a b m k n)`, `(GPUKernel src fn a [b])` | OpenCL 1.2 GPU compute (`OpenCL.dll`/`libOpenCL.so.1`) + CPU fallback | `(GPUMatMul a b 2 2 2)` |
-| `(RxMatch pat s)`, `(RxFind pat s)`, `(RxRep pat s repl)` | ReDoS-guarded regex match, capture vector, and replace (`$1`..`$9`) | `(RxFind "(\\w+)=(\\d+)" txt)` |
-| `(CSVDec csv)`, `(CSVEnc rows)` | RFC-4180 CSV parser (`DynVec` of rows) & encoder | `(CSVDec (FR "data.csv"))` |
-
-### Real Native Desktop & Terminal UI Widgets (Win32 on Windows, ncurses TUI on Linux)
-| Opcode | Description | Example |
-| :--- | :--- | :--- |
-| `(Win <title> <w> <h> [widgets...])` | Native OS window hosting controls & event loop | `(Win "App" 480 340 ...)` |
-| `(UILabel [var] <text> x y w h)` | Native static label (optional handle var) | `(UILabel status "Ready" 16 14 300 22)` |
-| `(UIInput var <text> x y w h)`, `(UIText var <text> x y w h)` | Single-line & multi-line scrollable text inputs | `(UIInput box "" 16 44 260 26)` |
-| `(UIButton <label> x y w h <on_click>...)` | Native button executing callback statements on click | `(UIButton "Save" 290 44 90 26 (UISet status (UIGet box)))` |
-| `(UICheck var <label> <0\|1> x y w h [on_toggle...])` | Native checkbox (`UIChecked var` -> `0`/`1`) | `(UICheck hi "Priority" 1 16 78 120 22)` |
-| `(UIList var x y w h [on_select...])` | Scrollable listbox (`UIAdd`, `UIClear`, `UIGet`) | `(UIList items 16 110 440 160 ...)` |
-| `(UIGet w)`, `(UISet w val)`, `(UIAdd w val)`, `(UIClear w)`, `(UIEnable w 0\|1)` | Read/update/append/clear/enable controls live | `(UIAdd items (UIGet box))` |
-
-## Performance, memory, and service rollout
-
-- Profile a named workload before changing the compiler or runtime. Keep correctness checks and performance measurements separate, and report medians, spread, machine/compiler versions, and peak RSS where available.
-- Run `python scripts/benchmark_m6.py --smoke` for benchmark wiring. The `json_encode` workload covers repeated JSON string encoding. Use several warm runs for performance comparisons and avoid general speed claims from one fixture.
-- For service comparisons, validate every response's status, correlation ID, and exact body. Keep integer behavior equivalent across languages, read HTTP requests using bounded framing, record the actual source and compiler-binary hashes plus tool versions, and prefer the process high-water RSS metric over periodic RSS samples. A fixed offered load measures behavior at that load point, not saturation capacity.
-- For runtime C changes, edit `crates/llirc/src/rt/*.c` and keep declarations in `rt_prelude.h` and `runtime_fwd.h` aligned. Require C11 `-Wall -Wextra -Werror` and sanitizer coverage on supported platforms.
-- Treat service rollout as a separate gate. Verify the exact candidate binary and service-specific mock E2E test first. Back up the active binary, replace it atomically, restart only the affected PM2 process, then verify health, process identity, RSS, swap, and connections. Keep a rollback path and never print or copy secret environment values into logs or documentation.
-- Match Linux compiler builds to the oldest target glibc, or test a static musl compiler on the host. `llirc --version` alone is insufficient; compile and run a small native probe on the target before rebuilding services.
-- Record live deployment results in an operational note that excludes credentials and private message contents. Offline tests cannot verify live upstream model latency or prove a production release ready.
-
-For current engineering status and baseline limits, read [`docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md`](../../../docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md) and [`docs/SERVICE_ROLLOUT_GUIDE.md`](../../../docs/SERVICE_ROLLOUT_GUIDE.md).
+- **Oracle A3 write-reuse loopback TLS (`docs/audit/a3/write-reuse-full.txt`):** `270,000/270,000` peak (`0` errors, `0` drops, `p50=0.98 ms`, `p95=2.96 ms`, `p99=7.80 ms`, `0.243 ms` CPU/req, `4.80 MiB` peak sampled RSS, `0.570 s` restore of `70,600` rows, `0.017 s` distinct-binary rollback). External alert delivery (`alert_delivered: false`) and fresh-host DR remain open.
+- **Discord live round-trip (`docs/performance/BOT06_LIVE_MESSAGE_ROUNDTRIP_2026-12-23.md`):** Gateway login/heartbeat/reconnect/resume (`probe_ok: true`) and REST send/verify/delete (`status: "ok"`).
+- **Ownership analysis M1–M10 (`docs/performance/M10_MEMORY_BUDGET_REPORT_2026-12-22.md`):** 10K-stmt peak RSS `107.48 → 16.99 MiB` (`-84.2%`); 30-min Windows soak (`3,600` edits, `56` handles flat, `21.37 MiB` peak edit RSS, `6.86 MiB` after close). Remains opt-in/advisory.
+- **D2 180-attempt Antigravity eval (`docs/audit/d2-antigravity-expanded-skill-full.md`):** `135/180` (`75.0%`) vs `0/180` baseline — `.llir` `77/90` (`85.6%`, `26/30` ≥2/3, `34,047` output tokens `-15.6%` vs `.llh`); `.llh` `58/90` (`64.4%`, `19/30` ≥2/3, `40,336` output tokens).
+- **Open/deferred boundaries:** Code signing deferred (`REL05`/`C1` open); human security review (`SEC07`) waived by owner; Android & GPU remain experimental; `llirc` remains Rust (`FUT05` not pursued).
+- Roadmaps: [`docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md`](../../../docs/LLIR_PERFORMANCE_MATURITY_ROADMAP.md) · [`docs/SERVICE_ROLLOUT_GUIDE.md`](../../../docs/SERVICE_ROLLOUT_GUIDE.md) · [`docs/audit/README.md`](../../../docs/audit/README.md).
 
 ---
 

@@ -6,25 +6,25 @@ See the [conversion protocol and milestones](SOURCE_CONVERSION_PROTOCOL.md) and 
 
 Keep `.llir` as the compact syntax for agents. Prototype `.llh` as a readable syntax for people. Both formats should compile through the existing LLIR type checker, C emitter, and runtime. The converter operates on source files. Programs built from either format have the same runtime performance and memory model when they lower to equivalent code.
 
-## What it could look like
+## Implemented Dual-Source Example
 
-Existing `.llir`:
+Compact `.llir`:
 
 ```lisp
 (Fn add ((a Int) (b Int)) -> Int (Ret (+ a b)))
 (P (Call add 2 3))
 ```
 
-Proposed `.llh`:
+Readable `.llh`:
 
 ```text
 fn add(a: Int, b: Int) -> Int {
-    return a + b
+    return a + b;
 }
-print(add(2, 3))
+@P(add(2, 3));
 ```
 
-Proposed CLI:
+CLI:
 
 ```text
 llirc convert example.llir --to human -o example.llh

@@ -1,7 +1,7 @@
 # LLIR v1.0 Normative Language Reference
 
 **Status:** Normative reference for the v1.0 source contract (`.llir` compact form and `.llh` readable form).  
-**Last reviewed:** 2026-12-19  
+**Last reviewed:** 2026-12-24  
 **Compatibility matrix:** [LANGUAGE_COMPATIBILITY_MATRIX.md](LANGUAGE_COMPATIBILITY_MATRIX.md) | **Converter protocol:** [SOURCE_CONVERSION_PROTOCOL.md](SOURCE_CONVERSION_PROTOCOL.md)
 
 ## LLIR-1.1 Lexical Structure & Bounds
@@ -36,13 +36,17 @@
 
 ## LLIR-1.5 Errors & Capabilities
 
-- `Result` values (`(Ok v)` / `(Fail msg)`) propagate via `(Try expr)` inside `Result`-returning functions. Unused `Result` values are rejected at compile time.
-- Privileged opcodes require explicit `--cap` permissions: `net`, `sqlite`, `gpu`, `sh`, `fs`, `ffi`, `env` (`all` or `none`). Disabled operations fail at compile time with source-located `E_CAPABILITY` diagnostics (`line:col`).
+- `Result` values (`(Ok v)` / `(Fail msg)`) propagate via `(Try expr)` inside `Result`-returning functions. Unused `Result` values are rejected at compile time with `E_RESULT`.
+- Diagnostics emit stable codes via `llirc explain <code>`: `E_SYNTAX`, `E_RESULT`, `E_TYPE`, `E_ARITY`, `E_UNBOUND`, `E_CAPABILITY`, `E_IO`, `E_NATIVE`, `E_CODEGEN`, `E_CLI`, plus opt-in advisory ownership codes `E_OWN_DOUBLE_FREE`, `E_OWN_USE_AFTER_FREE`, and `E_OWN_LEAK`.
+- Privileged opcodes require explicit `--cap` permissions: `net`, `sqlite`, `gpu`, `sh`, `fs`, `ffi`, `env` (`all` or `none`). Disabled operations fail at compile time with source-located `E_CAPABILITY` diagnostics (`line:col`). `llirc effects <file>` prints static direct/transitive capability JSON without compiling.
+- SQLite provides parameterized `SQL`/`SQLExec`/`SQLId` and explicit transaction opcodes `SQLTxBegin`/`SQLTxExec`/`SQLTxQuery`/`SQLTxCommit`/`SQLTxRollback` (plus opt-in `LLIR_SQL_REUSE_READ_DB` / `LLIR_SQL_REUSE_WRITE_DB`, preserving `synchronous=FULL` unless `WEB_ENABLE_WAL=1`).
+- Opt-in advisory ownership analysis (`llirc inspect --ownership`, `LLIR_LSP_OWNERSHIP=1`) tracks `StrBuf`, `Mutex`, `Channel`, and `FFI` handle lifetimes without affecting generated C11 or runtime behavior.
 - `llir.toml` path dependencies are confined to the project root and digested with **SHA-256** (`sha256:<64-hex>`); `git` dependencies require 40- or 64-char hex commit SHAs.
 
 ## LLIR-1.6 Dual-Source `.llir` / `.llh` Guarantee
 
 - `llirc convert` translates bidirectionally between compact `.llir` and readable `.llh` using the shared AST and compiler backend (`crates/llir-syntax/tests/convert_tests.rs`).
+- `.llh` requires typed parameters (`fn f(x: Int) -> Int`), parenthesized `while (cond)` conditions, semicolons on statements, and `@Op(...)` for built-in opcodes.
 - Direct `.llh` builds compile to identical C11 and native output semantics as equivalent `.llir`.
 
 ## LLIR-1.7 Compatibility & Versioning
