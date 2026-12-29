@@ -44,13 +44,13 @@ llirc --help | -h
 
 ### `.llir` rules
 - Prefix S-expressions `(...)`; `;` starts a line comment; UTF-8 strings with `\n`, `\r`, `\t`, `\"`, `\\`.
-- User identifiers match `[A-Za-z][A-Za-z0-9_]*` (no C keywords, no leading `_` or `llir_`).
+- User identifiers in either syntax are at most 64 characters and match `[A-Za-z][A-Za-z0-9_]*`. The compiler reserves C keywords, the `llir_` prefix, and names such as `send`, `recv`, `close`, and `exit`. Use descriptive names like `recv_result`.
 - Static inferred types: `Int`, `Flt`, `Str`, `Void`, `Arr`, `Vec`/`DynVec`, `Map`/`DynMap`, `Struct`, `Enum`, `Result`, `Dyn`, plus ABI v2 `Bytes` / `LlirAbiHandle`.
 - Imports: `(Import "std/http.llir")` resolves embedded `std/**/*.llir` modules (no download) or project-confined relative paths (no `..` escape, no cycles, max depth `16`). Source budget: `16 MiB` cumulative bytes.
 - Typed functions: `(Fn name ((a Int) (b Int)) -> Int (Ret (+ a b)))`. Untyped `(Fn name (a b) ...)` is also inferred. Call with `(Call name args...)`.
 - **`Result` discipline:** every `Result`-returning expression must be handled via `Set`, `Ret`, `Try`, `IsOk`, `ResultValue`, `ResultError`, or `UnwrapOr` (unused `Result` fails compile with `E_RESULT`).
 - **`P` arity:** `(P expr)` takes **one** argument. Combine strings with `(Cat ...)` and convert values with `(Str x)`.
-- **Shell output:** `(Sh "cmd")` executes a child process without capturing stdout — do **not** write `(P (Sh "echo ok"))`; use `(Do (Sh "echo ok") (P "ok"))`.
+- **Process output:** `Sh` starts an executable directly and returns its captured output as a string. The executable must exist on `PATH` or be named by path. Shell built-ins, pipes and redirection are unavailable through direct invocation. Clear the error before the call with `ErrClr`, then check `Err` to distinguish process failure from empty output.
 
 ### `.llh` rules
 - Readable brace syntax lowered into the exact same AST and C11 backend: `fn name(a: Int, b: Int) -> Int { return a + b; }`, `let x = 1;`, `if (c) { ... } else { ... }`, `while (c) { ... }`, `for i in 0..10 { ... }`, `loop { break; }`, `return expr;`.
@@ -89,7 +89,8 @@ Every opcode symbol accepted by `crates/llir-syntax/src/parser.rs` (`symbol_to_e
 | `Sleep`, `Err`, `ErrClr`, `P` | Millisecond sleep, last error read/clear, single-arg print |
 | `ArgCount`, `ArgGet` | Process CLI argument count and indexed value (`Str`) |
 | `Env` (`--cap=env`) | `(Env name [default])` environment variable read |
-| `Sh`, `Exec` (`--cap=sh`) | Child process execution (does **not** capture stdout into `P`) |
+| `Sh` (`--cap=sh`) | Direct child process execution with captured output. See the process example for platform details. |
+| `Exec` (`--cap=sh`) | Runs a command string through the system shell as a statement. It returns no captured string. |
 
 ### Arithmetic, Comparisons & Logic (`--cap=none`)
 | Opcodes | Purpose |
@@ -118,6 +119,9 @@ Every opcode symbol accepted by `crates/llir-syntax/src/parser.rs` (`symbol_to_e
 | `SBNew`, `SBPush`, `SBStr`, `SBLen`, `SBFree` | Generation-checked mutable `StrBuf` (do **not** invent `StrBuf`) |
 
 ### Dynamic Collections, JSON, Regex, CSV & Time (`--cap=none`)
+
+For populated collections, use `(M "k" "value")` and `(V 10 20)` in `.llir`, or `{"k": "value"}` and `[10, 20]` in `.llh`. The LLH opcode forms `@M("k", "value")` and `@V(10, 20)` also work. `(Map labels)` and `(Vec numbers)` initialize empty collections in named variables, as do `@Map(labels);` and `@Vec(numbers);` in `.llh`.
+
 | Opcodes | Purpose |
 | :--- | :--- |
 | `Vec`, `V`, `Push`, `VGet`, `VSet`, `VLen` | Mutable vector / `DynVec` literal and operations |

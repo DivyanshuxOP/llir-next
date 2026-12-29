@@ -156,22 +156,27 @@ Use `RespHeader` (not `RespHdr`).
 @Serve("127.0.0.1", 8089, @Route("GET", "/health", @RespHeader("Cache-Control", "no-store"), @Resp(200, "application/json", "{\"ok\":1}")));
 ```
 
-## 8. Filesystem & Shell (`--cap=fs` / `--cap=sh`)
+## 8. Filesystem and Child Processes (`--cap=fs,sh`)
 
 - Use `FW`/`FR`/`FA`/`FE` (not `WF`/`RF`).
-- `(Sh "cmd")` does **not** capture stdout — do **not** wrap `(P (Sh "echo ok"))`.
+- `Sh` returns captured standard output on Linux and combined standard output and error on Windows. Nothing is printed automatically. Prefer separate arguments for commands that take inputs. `Sh` invokes an executable directly, so a shell built-in is unavailable unless an equivalent executable is installed. The examples below require `cat` on `PATH`.
 
 ```llir
-(FW "out.txt" "ok\n")
-(P (FR "out.txt"))
-(Do (Sh "echo ok") (P "ok"))
+(FW "note.txt" "ready\n")
+(ErrClr)
+(Set output (Sh "cat" "note.txt"))
+(If (> (Len (Err)) 0) (Ret 1))
+(P output)
 ```
 
 ```llh
-@FW("out.txt", "ok\n");
-@P(@FR("out.txt"));
-@Sh("echo ok");
-@P("ok");
+@FW("note.txt", "ready\n");
+@ErrClr();
+let output = @Sh("cat", "note.txt");
+if (@Len(@Err()) > 0) {
+    return 1;
+}
+@P(output);
 ```
 
 ## 9. Common Diagnostics & Fixes
@@ -182,6 +187,9 @@ Use `RespHeader` (not `RespHdr`).
 - `E_SYNTAX` — Unexpected `.` in `.llh`: LLIR has no dotted methods; use `@Op(...)` or imported functions.
 - `E_RESULT` — Unused `Result`: bind with `Set`, return with `Ret`, or consume with `Try`, `IsOk`, `ResultValue`, `ResultError`, or `UnwrapOr`.
 - `E_ARITY` — `P` takes **one** argument: use `(P (Cat "a=" (Str x)))`.
+- `Malformed Map` / `Malformed Vec` — Use the literal forms `(M "k" "value")` and `(V 10 20)` or their `.llh` equivalents `{"k": "value"}` and `[10, 20]` when supplying entries. `Map` and `Vec` take a variable name and initialize it to an empty collection.
 - `E_UNBOUND` — Invented opcode or missing import: check `SKILL.md` (all 221 opcodes) and `stdlib-reference.md` (all 459 functions / 40 modules), and call imported functions with `(Call name args...)` in `.llir`.
+- `Reserved keyword cannot be used as identifier` — Rename variables such as `recv`, `send`, or `close` to descriptive names such as `recv_result` in either syntax.
 - `E_CAPABILITY` — Pass the minimal explicit `--cap=<name>` (`net`, `sqlite`, `gpu`, `sh`, `fs`, `ffi`, `env`). Never auto-grant capabilities.
+- Empty output from `Sh` — Check `Err` after clearing it before the call. Check whether the executable is installed in the target environment, including within the grading sandbox.
 - `E_OWN_DOUBLE_FREE` / `E_OWN_USE_AFTER_FREE` / `E_OWN_LEAK` — Opt-in (`llirc inspect --ownership` / `LLIR_LSP_OWNERSHIP=1`): copy `SBStr` before `SBFree`, release each handle once, and drop/return acquired handles before leaving scope.
