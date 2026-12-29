@@ -1,0 +1,1642 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-24",
+  "corpus": "f9_task_corpus (30 tasks)",
+  "matched_task_count": 26,
+  "matched_tasks": [
+    "fibonacci_sum",
+    "capability_shell_gate",
+    "cli_args_default",
+    "cli_env_missing_gate",
+    "cli_exit_math",
+    "import_std_strings",
+    "conv_loop_sum",
+    "conv_branch_else",
+    "conv_nested_calls",
+    "conv_string_escapes",
+    "dbg_result_ok_err",
+    "dbg_result_fail_msg",
+    "dbg_byte_at_bounds",
+    "dbg_strbuf_stale_handle",
+    "dbg_undef_guard",
+    "data_strbuf_build",
+    "data_vec_sum",
+    "data_word_count_stream",
+    "data_str_replace_len",
+    "conc_loop_hash",
+    "conc_sleep_zero",
+    "web_html_escape",
+    "web_sse_format",
+    "web_metrics_counter",
+    "web_fs_cap_gate",
+    "web_net_cap_gate"
+  ],
+  "wsl_verified_runs": 144,
+  "llir_verified_runs": 30,
+  "wsl_verify_seconds": 42.51,
+  "tokenizers": [
+    "o200k_base",
+    "cl100k_base"
+  ],
+  "summary": {
+    "llir": {
+      "supported_count": 30,
+      "unsupported_count": 0,
+      "unsupported_tasks": {},
+      "all_supported_o200k": 935,
+      "all_supported_cl100k": 933,
+      "all_supported_bytes": 2466,
+      "matched_o200k": 814,
+      "matched_cl100k": 812,
+      "matched_bytes": 2115,
+      "ratio_vs_llir_o200k": 1.0,
+      "ratio_vs_llir_cl100k": 1.0
+    },
+    "llh": {
+      "supported_count": 30,
+      "unsupported_count": 0,
+      "unsupported_tasks": {},
+      "all_supported_o200k": 1252,
+      "all_supported_cl100k": 1250,
+      "all_supported_bytes": 3606,
+      "matched_o200k": 1076,
+      "matched_cl100k": 1074,
+      "matched_bytes": 3080,
+      "ratio_vs_llir_o200k": 1.322,
+      "ratio_vs_llir_cl100k": 1.323
+    },
+    "python": {
+      "supported_count": 30,
+      "unsupported_count": 0,
+      "unsupported_tasks": {},
+      "all_supported_o200k": 819,
+      "all_supported_cl100k": 812,
+      "all_supported_bytes": 2368,
+      "matched_o200k": 731,
+      "matched_cl100k": 725,
+      "matched_bytes": 2095,
+      "ratio_vs_llir_o200k": 0.898,
+      "ratio_vs_llir_cl100k": 0.893
+    },
+    "js": {
+      "supported_count": 28,
+      "unsupported_count": 2,
+      "unsupported_tasks": {
+        "conc_channel_send_recv": "no stdlib bounded thread-safe channel in Node.js",
+        "conc_mutex_critical": "single-threaded event loop; no stdlib OS mutex"
+      },
+      "all_supported_o200k": 844,
+      "all_supported_cl100k": 831,
+      "all_supported_bytes": 2434,
+      "matched_o200k": 801,
+      "matched_cl100k": 788,
+      "matched_bytes": 2280,
+      "ratio_vs_llir_o200k": 0.984,
+      "ratio_vs_llir_cl100k": 0.97
+    },
+    "go": {
+      "supported_count": 30,
+      "unsupported_count": 0,
+      "unsupported_tasks": {},
+      "all_supported_o200k": 1382,
+      "all_supported_cl100k": 1376,
+      "all_supported_bytes": 4186,
+      "matched_o200k": 1211,
+      "matched_cl100k": 1207,
+      "matched_bytes": 3662,
+      "ratio_vs_llir_o200k": 1.488,
+      "ratio_vs_llir_cl100k": 1.486
+    },
+    "c": {
+      "supported_count": 27,
+      "unsupported_count": 3,
+      "unsupported_tasks": {
+        "data_map_lookup": "no stdlib hash map in C11",
+        "conc_sha256_len": "no stdlib SHA-256 in C11 (requires OpenSSL/libcrypto)",
+        "conc_channel_send_recv": "no stdlib bounded channel in C11"
+      },
+      "all_supported_o200k": 1576,
+      "all_supported_cl100k": 1565,
+      "all_supported_bytes": 4538,
+      "matched_o200k": 1510,
+      "matched_cl100k": 1505,
+      "matched_bytes": 4346,
+      "ratio_vs_llir_o200k": 1.855,
+      "ratio_vs_llir_cl100k": 1.853
+    },
+    "rust": {
+      "supported_count": 29,
+      "unsupported_count": 1,
+      "unsupported_tasks": {
+        "conc_sha256_len": "no stdlib SHA-256 in Rust std (requires external crate)"
+      },
+      "all_supported_o200k": 1248,
+      "all_supported_cl100k": 1242,
+      "all_supported_bytes": 3677,
+      "matched_o200k": 1098,
+      "matched_cl100k": 1094,
+      "matched_bytes": 3215,
+      "ratio_vs_llir_o200k": 1.349,
+      "ratio_vs_llir_cl100k": 1.347
+    }
+  },
+  "tasks": [
+    {
+      "task": "fibonacci_sum",
+      "category": "cli",
+      "expected": "55",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 47,
+          "cl100k": 47,
+          "bytes": 114
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 54,
+          "cl100k": 54,
+          "bytes": 145
+        },
+        "python": {
+          "supported": true,
+          "o200k": 36,
+          "cl100k": 36,
+          "bytes": 94
+        },
+        "js": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 39,
+          "bytes": 100
+        },
+        "go": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 142
+        },
+        "c": {
+          "supported": true,
+          "o200k": 48,
+          "cl100k": 48,
+          "bytes": 127
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 48,
+          "cl100k": 48,
+          "bytes": 118
+        }
+      }
+    },
+    {
+      "task": "capability_shell_gate",
+      "category": "cli",
+      "expected": "ok",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 29
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 21,
+          "cl100k": 21,
+          "bytes": 56
+        },
+        "python": {
+          "supported": true,
+          "o200k": 25,
+          "cl100k": 25,
+          "bytes": 100
+        },
+        "js": {
+          "supported": true,
+          "o200k": 26,
+          "cl100k": 24,
+          "bytes": 100
+        },
+        "go": {
+          "supported": true,
+          "o200k": 37,
+          "cl100k": 36,
+          "bytes": 115
+        },
+        "c": {
+          "supported": true,
+          "o200k": 40,
+          "cl100k": 40,
+          "bytes": 127
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 42,
+          "cl100k": 42,
+          "bytes": 156
+        }
+      }
+    },
+    {
+      "task": "cli_args_default",
+      "category": "cli",
+      "expected": "fallback",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 23,
+          "cl100k": 22,
+          "bytes": 74
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 27,
+          "bytes": 97
+        },
+        "python": {
+          "supported": true,
+          "o200k": 32,
+          "cl100k": 31,
+          "bytes": 111
+        },
+        "js": {
+          "supported": true,
+          "o200k": 43,
+          "cl100k": 42,
+          "bytes": 144
+        },
+        "go": {
+          "supported": true,
+          "o200k": 68,
+          "cl100k": 68,
+          "bytes": 191
+        },
+        "c": {
+          "supported": true,
+          "o200k": 74,
+          "cl100k": 74,
+          "bytes": 223
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 74,
+          "cl100k": 74,
+          "bytes": 236
+        }
+      }
+    },
+    {
+      "task": "cli_env_missing_gate",
+      "category": "cli",
+      "expected": "0",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 18,
+          "cl100k": 17,
+          "bytes": 47
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 26,
+          "cl100k": 25,
+          "bytes": 76
+        },
+        "python": {
+          "supported": true,
+          "o200k": 23,
+          "cl100k": 22,
+          "bytes": 73
+        },
+        "js": {
+          "supported": true,
+          "o200k": 21,
+          "cl100k": 20,
+          "bytes": 70
+        },
+        "go": {
+          "supported": true,
+          "o200k": 35,
+          "cl100k": 34,
+          "bytes": 113
+        },
+        "c": {
+          "supported": true,
+          "o200k": 56,
+          "cl100k": 55,
+          "bytes": 178
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 37,
+          "cl100k": 36,
+          "bytes": 122
+        }
+      }
+    },
+    {
+      "task": "cli_exit_math",
+      "category": "cli",
+      "expected": "10",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 63,
+          "cl100k": 63,
+          "bytes": 150
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 81,
+          "cl100k": 81,
+          "bytes": 215
+        },
+        "python": {
+          "supported": true,
+          "o200k": 55,
+          "cl100k": 55,
+          "bytes": 144
+        },
+        "js": {
+          "supported": true,
+          "o200k": 58,
+          "cl100k": 58,
+          "bytes": 142
+        },
+        "go": {
+          "supported": true,
+          "o200k": 67,
+          "cl100k": 67,
+          "bytes": 185
+        },
+        "c": {
+          "supported": true,
+          "o200k": 66,
+          "cl100k": 66,
+          "bytes": 168
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 70,
+          "cl100k": 70,
+          "bytes": 167
+        }
+      }
+    },
+    {
+      "task": "import_std_strings",
+      "category": "conversion",
+      "expected": "ok",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 23,
+          "cl100k": 23,
+          "bytes": 77
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 100
+        },
+        "python": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 11,
+          "bytes": 43
+        },
+        "js": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 28,
+          "bytes": 92
+        },
+        "go": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 114
+        },
+        "c": {
+          "supported": true,
+          "o200k": 61,
+          "cl100k": 61,
+          "bytes": 178
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 99
+        }
+      }
+    },
+    {
+      "task": "conv_loop_sum",
+      "category": "conversion",
+      "expected": "55",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 38,
+          "cl100k": 38,
+          "bytes": 81
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 131
+        },
+        "python": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 58
+        },
+        "js": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 67
+        },
+        "go": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 39,
+          "bytes": 101
+        },
+        "c": {
+          "supported": true,
+          "o200k": 47,
+          "cl100k": 47,
+          "bytes": 120
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 43,
+          "cl100k": 43,
+          "bytes": 108
+        }
+      }
+    },
+    {
+      "task": "conv_branch_else",
+      "category": "conversion",
+      "expected": "even:odd",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 49,
+          "cl100k": 49,
+          "bytes": 126
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 62,
+          "cl100k": 62,
+          "bytes": 186
+        },
+        "python": {
+          "supported": true,
+          "o200k": 36,
+          "cl100k": 34,
+          "bytes": 92
+        },
+        "js": {
+          "supported": true,
+          "o200k": 38,
+          "cl100k": 36,
+          "bytes": 96
+        },
+        "go": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 158
+        },
+        "c": {
+          "supported": true,
+          "o200k": 52,
+          "cl100k": 51,
+          "bytes": 145
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 137
+        }
+      }
+    },
+    {
+      "task": "conv_nested_calls",
+      "category": "conversion",
+      "expected": "14",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 45,
+          "cl100k": 45,
+          "bytes": 119
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 52,
+          "cl100k": 52,
+          "bytes": 138
+        },
+        "python": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 74
+        },
+        "js": {
+          "supported": true,
+          "o200k": 35,
+          "cl100k": 35,
+          "bytes": 83
+        },
+        "go": {
+          "supported": true,
+          "o200k": 49,
+          "cl100k": 49,
+          "bytes": 146
+        },
+        "c": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 138
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 48,
+          "cl100k": 48,
+          "bytes": 112
+        }
+      }
+    },
+    {
+      "task": "conv_string_escapes",
+      "category": "conversion",
+      "expected": "3",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 12,
+          "cl100k": 12,
+          "bytes": 31
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 22,
+          "cl100k": 22,
+          "bytes": 65
+        },
+        "python": {
+          "supported": true,
+          "o200k": 11,
+          "cl100k": 11,
+          "bytes": 29
+        },
+        "js": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 45
+        },
+        "go": {
+          "supported": true,
+          "o200k": 24,
+          "cl100k": 24,
+          "bytes": 79
+        },
+        "c": {
+          "supported": true,
+          "o200k": 34,
+          "cl100k": 34,
+          "bytes": 114
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 18,
+          "cl100k": 18,
+          "bytes": 59
+        }
+      }
+    },
+    {
+      "task": "dbg_result_ok_err",
+      "category": "debugging",
+      "expected": "1:5",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 68,
+          "cl100k": 68,
+          "bytes": 181
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 82,
+          "cl100k": 82,
+          "bytes": 236
+        },
+        "python": {
+          "supported": true,
+          "o200k": 52,
+          "cl100k": 52,
+          "bytes": 144
+        },
+        "js": {
+          "supported": true,
+          "o200k": 61,
+          "cl100k": 61,
+          "bytes": 162
+        },
+        "go": {
+          "supported": true,
+          "o200k": 94,
+          "cl100k": 94,
+          "bytes": 251
+        },
+        "c": {
+          "supported": true,
+          "o200k": 96,
+          "cl100k": 96,
+          "bytes": 262
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 78,
+          "cl100k": 78,
+          "bytes": 206
+        }
+      }
+    },
+    {
+      "task": "dbg_result_fail_msg",
+      "category": "debugging",
+      "expected": "0:neg",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 57,
+          "cl100k": 57,
+          "bytes": 159
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 71,
+          "cl100k": 71,
+          "bytes": 215
+        },
+        "python": {
+          "supported": true,
+          "o200k": 45,
+          "cl100k": 45,
+          "bytes": 133
+        },
+        "js": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 51,
+          "bytes": 139
+        },
+        "go": {
+          "supported": true,
+          "o200k": 88,
+          "cl100k": 88,
+          "bytes": 251
+        },
+        "c": {
+          "supported": true,
+          "o200k": 88,
+          "cl100k": 88,
+          "bytes": 248
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 69,
+          "cl100k": 69,
+          "bytes": 195
+        }
+      }
+    },
+    {
+      "task": "dbg_byte_at_bounds",
+      "category": "debugging",
+      "expected": "66:-1",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 67
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 37,
+          "cl100k": 37,
+          "bytes": 100
+        },
+        "python": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 39,
+          "bytes": 81
+        },
+        "js": {
+          "supported": true,
+          "o200k": 46,
+          "cl100k": 46,
+          "bytes": 121
+        },
+        "go": {
+          "supported": true,
+          "o200k": 69,
+          "cl100k": 69,
+          "bytes": 195
+        },
+        "c": {
+          "supported": true,
+          "o200k": 77,
+          "cl100k": 77,
+          "bytes": 228
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 65,
+          "cl100k": 65,
+          "bytes": 163
+        }
+      }
+    },
+    {
+      "task": "dbg_strbuf_stale_handle",
+      "category": "debugging",
+      "expected": "hi:-1",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 40,
+          "cl100k": 40,
+          "bytes": 108
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 57,
+          "cl100k": 57,
+          "bytes": 161
+        },
+        "python": {
+          "supported": true,
+          "o200k": 103,
+          "cl100k": 103,
+          "bytes": 354
+        },
+        "js": {
+          "supported": true,
+          "o200k": 45,
+          "cl100k": 45,
+          "bytes": 147
+        },
+        "go": {
+          "supported": true,
+          "o200k": 90,
+          "cl100k": 89,
+          "bytes": 291
+        },
+        "c": {
+          "supported": true,
+          "o200k": 109,
+          "cl100k": 109,
+          "bytes": 323
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 99,
+          "cl100k": 97,
+          "bytes": 320
+        }
+      }
+    },
+    {
+      "task": "dbg_undef_guard",
+      "category": "debugging",
+      "expected": "42",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 32
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 69
+        },
+        "python": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 25
+        },
+        "js": {
+          "supported": true,
+          "o200k": 17,
+          "cl100k": 17,
+          "bytes": 40
+        },
+        "go": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 75
+        },
+        "c": {
+          "supported": true,
+          "o200k": 31,
+          "cl100k": 31,
+          "bytes": 79
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 24,
+          "cl100k": 24,
+          "bytes": 58
+        }
+      }
+    },
+    {
+      "task": "data_strbuf_build",
+      "category": "data",
+      "expected": "ABCDE",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 54,
+          "cl100k": 54,
+          "bytes": 128
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 73,
+          "cl100k": 73,
+          "bytes": 194
+        },
+        "python": {
+          "supported": true,
+          "o200k": 25,
+          "cl100k": 25,
+          "bytes": 76
+        },
+        "js": {
+          "supported": true,
+          "o200k": 34,
+          "cl100k": 32,
+          "bytes": 90
+        },
+        "go": {
+          "supported": true,
+          "o200k": 51,
+          "cl100k": 50,
+          "bytes": 160
+        },
+        "c": {
+          "supported": true,
+          "o200k": 57,
+          "cl100k": 57,
+          "bytes": 138
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 41,
+          "cl100k": 41,
+          "bytes": 118
+        }
+      }
+    },
+    {
+      "task": "data_vec_sum",
+      "category": "data",
+      "expected": "3",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 17,
+          "cl100k": 17,
+          "bytes": 34
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 68
+        },
+        "python": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 31
+        },
+        "js": {
+          "supported": true,
+          "o200k": 17,
+          "cl100k": 17,
+          "bytes": 47
+        },
+        "go": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 86
+        },
+        "c": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 38,
+          "bytes": 105
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 23,
+          "cl100k": 23,
+          "bytes": 65
+        }
+      }
+    },
+    {
+      "task": "data_map_lookup",
+      "category": "data",
+      "expected": "val",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 18,
+          "cl100k": 18,
+          "bytes": 39
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 73
+        },
+        "python": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 31
+        },
+        "js": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 42
+        },
+        "go": {
+          "supported": true,
+          "o200k": 30,
+          "cl100k": 30,
+          "bytes": 98
+        },
+        "c": {
+          "supported": false,
+          "reason": "no stdlib hash map in C11"
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 37,
+          "bytes": 131
+        }
+      }
+    },
+    {
+      "task": "data_word_count_stream",
+      "category": "data",
+      "expected": "4",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 42
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 21,
+          "cl100k": 21,
+          "bytes": 71
+        },
+        "python": {
+          "supported": true,
+          "o200k": 11,
+          "cl100k": 11,
+          "bytes": 43
+        },
+        "js": {
+          "supported": true,
+          "o200k": 18,
+          "cl100k": 18,
+          "bytes": 64
+        },
+        "go": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 29,
+          "bytes": 115
+        },
+        "c": {
+          "supported": true,
+          "o200k": 95,
+          "cl100k": 94,
+          "bytes": 282
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 20,
+          "cl100k": 19,
+          "bytes": 81
+        }
+      }
+    },
+    {
+      "task": "data_str_replace_len",
+      "category": "data",
+      "expected": "a_b_c:5",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 25,
+          "cl100k": 25,
+          "bytes": 66
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 37,
+          "cl100k": 37,
+          "bytes": 104
+        },
+        "python": {
+          "supported": true,
+          "o200k": 20,
+          "cl100k": 20,
+          "bytes": 53
+        },
+        "js": {
+          "supported": true,
+          "o200k": 21,
+          "cl100k": 20,
+          "bytes": 73
+        },
+        "go": {
+          "supported": true,
+          "o200k": 43,
+          "cl100k": 43,
+          "bytes": 136
+        },
+        "c": {
+          "supported": true,
+          "o200k": 63,
+          "cl100k": 63,
+          "bytes": 176
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 29,
+          "bytes": 88
+        }
+      }
+    },
+    {
+      "task": "conc_loop_hash",
+      "category": "concurrency",
+      "expected": "867",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 67,
+          "cl100k": 67,
+          "bytes": 152
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 81,
+          "cl100k": 81,
+          "bytes": 201
+        },
+        "python": {
+          "supported": true,
+          "o200k": 42,
+          "cl100k": 42,
+          "bytes": 92
+        },
+        "js": {
+          "supported": true,
+          "o200k": 54,
+          "cl100k": 54,
+          "bytes": 115
+        },
+        "go": {
+          "supported": true,
+          "o200k": 65,
+          "cl100k": 65,
+          "bytes": 162
+        },
+        "c": {
+          "supported": true,
+          "o200k": 73,
+          "cl100k": 73,
+          "bytes": 179
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 64,
+          "cl100k": 64,
+          "bytes": 149
+        }
+      }
+    },
+    {
+      "task": "conc_sha256_len",
+      "category": "concurrency",
+      "expected": "64",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 10,
+          "cl100k": 10,
+          "bytes": 26
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 18,
+          "cl100k": 18,
+          "bytes": 55
+        },
+        "python": {
+          "supported": true,
+          "o200k": 17,
+          "cl100k": 16,
+          "bytes": 63
+        },
+        "js": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 112
+        },
+        "go": {
+          "supported": true,
+          "o200k": 40,
+          "cl100k": 39,
+          "bytes": 131
+        },
+        "c": {
+          "supported": false,
+          "reason": "no stdlib SHA-256 in C11 (requires OpenSSL/libcrypto)"
+        },
+        "rust": {
+          "supported": false,
+          "reason": "no stdlib SHA-256 in Rust std (requires external crate)"
+        }
+      }
+    },
+    {
+      "task": "conc_channel_send_recv",
+      "category": "concurrency",
+      "expected": "1:1",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 58,
+          "cl100k": 58,
+          "bytes": 175
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 78,
+          "cl100k": 78,
+          "bytes": 232
+        },
+        "python": {
+          "supported": true,
+          "o200k": 38,
+          "cl100k": 38,
+          "bytes": 111
+        },
+        "js": {
+          "supported": false,
+          "reason": "no stdlib bounded thread-safe channel in Node.js"
+        },
+        "go": {
+          "supported": true,
+          "o200k": 61,
+          "cl100k": 61,
+          "bytes": 172
+        },
+        "c": {
+          "supported": false,
+          "reason": "no stdlib bounded channel in C11"
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 69,
+          "cl100k": 69,
+          "bytes": 196
+        }
+      }
+    },
+    {
+      "task": "conc_mutex_critical",
+      "category": "concurrency",
+      "expected": "99",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 35,
+          "cl100k": 35,
+          "bytes": 111
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 53,
+          "cl100k": 53,
+          "bytes": 166
+        },
+        "python": {
+          "supported": true,
+          "o200k": 20,
+          "cl100k": 20,
+          "bytes": 68
+        },
+        "js": {
+          "supported": false,
+          "reason": "single-threaded event loop; no stdlib OS mutex"
+        },
+        "go": {
+          "supported": true,
+          "o200k": 40,
+          "cl100k": 39,
+          "bytes": 123
+        },
+        "c": {
+          "supported": true,
+          "o200k": 66,
+          "cl100k": 60,
+          "bytes": 192
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 42,
+          "cl100k": 42,
+          "bytes": 135
+        }
+      }
+    },
+    {
+      "task": "conc_sleep_zero",
+      "category": "concurrency",
+      "expected": "done",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 12,
+          "cl100k": 12,
+          "bytes": 26
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 20,
+          "cl100k": 20,
+          "bytes": 53
+        },
+        "python": {
+          "supported": true,
+          "o200k": 12,
+          "cl100k": 12,
+          "bytes": 40
+        },
+        "js": {
+          "supported": true,
+          "o200k": 12,
+          "cl100k": 11,
+          "bytes": 42
+        },
+        "go": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 90
+        },
+        "c": {
+          "supported": true,
+          "o200k": 39,
+          "cl100k": 38,
+          "bytes": 122
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 25,
+          "cl100k": 25,
+          "bytes": 98
+        }
+      }
+    },
+    {
+      "task": "web_html_escape",
+      "category": "web",
+      "expected": "route",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 22,
+          "cl100k": 22,
+          "bytes": 76
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 27,
+          "bytes": 99
+        },
+        "python": {
+          "supported": true,
+          "o200k": 11,
+          "cl100k": 11,
+          "bytes": 42
+        },
+        "js": {
+          "supported": true,
+          "o200k": 32,
+          "cl100k": 31,
+          "bytes": 93
+        },
+        "go": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 29,
+          "bytes": 113
+        },
+        "c": {
+          "supported": true,
+          "o200k": 83,
+          "cl100k": 83,
+          "bytes": 246
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 26,
+          "cl100k": 26,
+          "bytes": 98
+        }
+      }
+    },
+    {
+      "task": "web_sse_format",
+      "category": "web",
+      "expected": "24",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 24,
+          "cl100k": 24,
+          "bytes": 70
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 29,
+          "bytes": 93
+        },
+        "python": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 42
+        },
+        "js": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 51
+        },
+        "go": {
+          "supported": true,
+          "o200k": 26,
+          "cl100k": 26,
+          "bytes": 90
+        },
+        "c": {
+          "supported": true,
+          "o200k": 33,
+          "cl100k": 33,
+          "bytes": 114
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 20,
+          "cl100k": 20,
+          "bytes": 67
+        }
+      }
+    },
+    {
+      "task": "web_metrics_counter",
+      "category": "web",
+      "expected": "12",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 23,
+          "cl100k": 23,
+          "bytes": 71
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 94
+        },
+        "python": {
+          "supported": true,
+          "o200k": 9,
+          "cl100k": 9,
+          "bytes": 28
+        },
+        "js": {
+          "supported": true,
+          "o200k": 11,
+          "cl100k": 11,
+          "bytes": 37
+        },
+        "go": {
+          "supported": true,
+          "o200k": 22,
+          "cl100k": 22,
+          "bytes": 76
+        },
+        "c": {
+          "supported": true,
+          "o200k": 29,
+          "cl100k": 29,
+          "bytes": 100
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 16,
+          "cl100k": 16,
+          "bytes": 53
+        }
+      }
+    },
+    {
+      "task": "web_fs_cap_gate",
+      "category": "web",
+      "expected": "0",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 11,
+          "cl100k": 11,
+          "bytes": 35
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 19,
+          "cl100k": 19,
+          "bytes": 64
+        },
+        "python": {
+          "supported": true,
+          "o200k": 22,
+          "cl100k": 22,
+          "bytes": 71
+        },
+        "js": {
+          "supported": true,
+          "o200k": 27,
+          "cl100k": 26,
+          "bytes": 89
+        },
+        "go": {
+          "supported": true,
+          "o200k": 50,
+          "cl100k": 50,
+          "bytes": 157
+        },
+        "c": {
+          "supported": true,
+          "o200k": 43,
+          "cl100k": 43,
+          "bytes": 132
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 28,
+          "cl100k": 28,
+          "bytes": 95
+        }
+      }
+    },
+    {
+      "task": "web_net_cap_gate",
+      "category": "web",
+      "expected": "7",
+      "langs": {
+        "llir": {
+          "supported": true,
+          "o200k": 7,
+          "cl100k": 7,
+          "bytes": 20
+        },
+        "llh": {
+          "supported": true,
+          "o200k": 15,
+          "cl100k": 15,
+          "bytes": 49
+        },
+        "python": {
+          "supported": true,
+          "o200k": 6,
+          "cl100k": 6,
+          "bytes": 22
+        },
+        "js": {
+          "supported": true,
+          "o200k": 8,
+          "cl100k": 8,
+          "bytes": 31
+        },
+        "go": {
+          "supported": true,
+          "o200k": 19,
+          "cl100k": 19,
+          "bytes": 70
+        },
+        "c": {
+          "supported": true,
+          "o200k": 26,
+          "cl100k": 26,
+          "bytes": 94
+        },
+        "rust": {
+          "supported": true,
+          "o200k": 13,
+          "cl100k": 13,
+          "bytes": 47
+        }
+      }
+    }
+  ],
+  "extra_unexecuted_reference": {
+    "tcp_echo_server": {
+      "llir": {
+        "o200k": 29,
+        "cl100k": 29,
+        "bytes": 59
+      },
+      "llh": {
+        "o200k": 39,
+        "cl100k": 39,
+        "bytes": 76
+      },
+      "python": {
+        "o200k": 89,
+        "cl100k": 89,
+        "bytes": 304
+      },
+      "js": {
+        "o200k": 32,
+        "cl100k": 31,
+        "bytes": 88
+      },
+      "go": {
+        "o200k": 76,
+        "cl100k": 75,
+        "bytes": 208
+      },
+      "c": {
+        "o200k": 154,
+        "cl100k": 153,
+        "bytes": 489
+      },
+      "rust": {
+        "o200k": 134,
+        "cl100k": 134,
+        "bytes": 420
+      }
+    }
+  }
+}
