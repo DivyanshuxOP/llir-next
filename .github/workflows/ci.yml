@@ -2,7 +2,7 @@ name: LLIR CI & Release
 
 on:
   push:
-    branches: [main, master, codex/llir-rc2]
+    branches: [main, master, codex/llir-rc2, codex/llir-1.0.1-rc.1]
     tags: ["v*"]
   pull_request:
     branches: [main, master]
@@ -219,6 +219,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/verify_release_pair.py staged
-          gh release create "$GITHUB_REF_NAME" staged/* --verify-tag --draft \
+          python3 scripts/generate_sbom.py --rc-dir staged --out SBOM.json --verify
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" staged/* SBOM.json --verify-tag --draft "${flags[@]}" \
             --title "$GITHUB_REF_NAME" --notes-file "docs/releases/${GITHUB_REF_NAME}-release-notes.md"
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release edit "$GITHUB_REF_NAME" --draft=false "${flags[@]}"

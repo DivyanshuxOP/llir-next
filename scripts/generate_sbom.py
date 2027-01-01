@@ -127,8 +127,9 @@ def build_sbom(root: Path, rc_dir: Path | None) -> dict:
     dyn_libs = scan_dynamic_loads(root / "crates" / "llirc" / "src" / "rt")
     artifacts = []
     if rc_dir and rc_dir.is_dir():
-        for rel in ("pair/llirc-windows-x86_64.zip", "pair/llirc-linux-x86_64.tar.gz"):
-            p = rc_dir / rel
+        pair = rc_dir / "pair" if (rc_dir / "pair").is_dir() else rc_dir
+        for rel in ("llirc-windows-x86_64.zip", "llirc-linux-x86_64.tar.gz"):
+            p = pair / rel
             if p.is_file():
                 artifacts.append(verify_sha256_sidecar(p))
         src_zip = rc_dir / "llir-source.zip"
@@ -142,9 +143,9 @@ def build_sbom(root: Path, rc_dir: Path | None) -> dict:
         "schema_version": 1,
         "format": "LLIR-SBOM",
         "project": "LLIR",
-        "version": "1.0.0-rc.1-local",
+        "version": next(p["version"] for p in lock_pkgs if p["name"] == "llirc"),
         "license": "MIT",
-        "signing_status": "unsigned (deferred by owner decision; REL05/C1 remain open)",
+        "signing_status": "unsigned",
         "cargo_lock_sha256": sha256_file(root / "Cargo.lock"),
         "license_sha256": sha256_file(root / "LICENSE"),
         "rust_packages": lock_pkgs,
@@ -166,6 +167,9 @@ def main() -> int:
     sbom = build_sbom(ROOT, args.rc_dir)
     if args.verify:
         bad = [a for a in sbom["release_artifacts"] if "sidecar_ok" in a and not a["sidecar_ok"]]
+        if sum("sidecar_ok" in a for a in sbom["release_artifacts"]) != 2:
+            print("ERROR: expected both platform archives", file=sys.stderr)
+            return 1
         if bad:
             print(f"ERROR: artifact checksum verification failed: {bad}", file=sys.stderr)
             return 1

@@ -24,7 +24,7 @@ fn test_cli_version_flag() {
         .expect("failed to execute process");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("llirc 1.0.0"));
+    assert_eq!(stdout.trim(), concat!("llirc ", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

@@ -1433,18 +1433,21 @@ fn print_usage() {
     println!(
         "  llirc fmt <input.llir> [--check] [--stdout] [--diagnostics=json]    Format LLIR source"
     );
+    println!("  llirc convert <input.llir|input.llh> --to <human|compact> (-o <out> | --stdout) [--force]  Convert syntax");
     println!("  llirc test [path] [--filter=<substr>] [--cap=<caps>] [--json]       Discover and run .llir tests");
     println!("  llirc inspect --ast <input.llir>                                     Print the parsed tree after resolving imports");
-    println!("  llirc inspect --memory <input.llir> [--json]                        Count memory operations in the parsed tree");
+    println!("  llirc inspect --memory <input.llir> [--json]                        Count memory operations and handle balance");
+    println!("  llirc inspect --ownership <input.llir> [--json]                     Advisory StrBuf/Mutex/Channel/FFI ownership pass");
+    println!("  llirc effects <input.llir|input.llh>                                Emit static direct/transitive capability JSON");
     println!("  llirc explain <error-code>                                           Explain a compiler diagnostic");
     println!("  llirc verify [input.llir] [--cap=<caps>] [--json]                   Check and link without running (locked project by default)");
     println!("  llirc bench [input.llir] [--iterations=N] [--cap=<caps>] [--json]   Time repeated native process runs");
-    println!("  llirc lsp                                                           Start stdio Language Server");
+    println!("  llirc lsp                                                           Start stdio Language Server (LLIR_LSP_OWNERSHIP=1 opt-in)");
     println!(
         "  llirc run <input.llir> [--target=host|android] [--fast] [--cap=<caps>]  Run script or deploy Android APK"
     );
     println!("  llirc watch <input.llir> [--gui]                                    Auto-recompile & restart on edit");
     println!("  llirc <input.llir> -c [-o <output.c>] [--cap=<caps>]                Emit standalone POSIX/Win32 C code");
-    println!("  llirc <module.llir> -c --library --target=android --header <module.h> -o <module.c>  Emit an ABI v1 module and C header");
-    println!("  Capabilities (--cap): net,sqlite,gpu,sh,fs,ffi (or all, none)");
+    println!("  llirc <module.llir> -c --library --target=android --header <module.h> -o <module.c>  Emit an ABI v2 module and C header");
+    println!("  Capabilities (--cap): net,sqlite,gpu,sh,fs,ffi,env (or all, none)");
 }

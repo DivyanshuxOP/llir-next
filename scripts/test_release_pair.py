@@ -66,15 +66,18 @@ class ReleasePairTests(unittest.TestCase):
         run = textwrap.dedent(job.split("        run: |\n", 1)[1])
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/verify_release_pair.py", self.root / "scripts")
+        shutil.copy(ROOT / "scripts/generate_sbom.py", self.root / "scripts")
+        for filename in ("Cargo.lock", "LICENSE"):
+            shutil.copy(ROOT / filename, self.root)
         # Limit PATH to a private directory so even a broken mock cannot publish.
         (self.root / "python3").symlink_to(sys.executable)
         mock = 'gh() { echo "$@" >> calls; return "$MOCK_STATUS"; }\n'
         calls = self.root / "calls"
 
-        def rehearse(status):
+        def rehearse(status, tag="v1.0.0"):
             return subprocess.run(
                 ["/bin/bash", "-c", mock + run], cwd=self.root, capture_output=True,
-                env={"PATH": str(self.root), "MOCK_STATUS": str(status), "GITHUB_REF_NAME": "v1.0.0"},
+                env={"PATH": str(self.root), "MOCK_STATUS": str(status), "GITHUB_REF_NAME": tag},
             )
 
         failed = rehearse(1)
@@ -86,6 +89,16 @@ class ReleasePairTests(unittest.TestCase):
         create, edit = calls.read_text().splitlines()
         self.assertIn("--draft", create)
         self.assertIn("--draft=false", edit)
+        calls.unlink()
+        self.assertNotIn("--prerelease", create + edit)
+        rc = rehearse(0, "v1.0.1-rc.1")
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        create, edit = calls.read_text().splitlines()
+        self.assertIn("SBOM.json", create)
+        self.assertTrue((self.root / "SBOM.json").is_file())
+        for line in (create, edit):
+            self.assertIn("--prerelease", line)
+            self.assertIn("--latest=false", line)
         calls.unlink()
         (self.staged / ARCHIVES[1]).unlink()
         self.assertNotEqual(rehearse(0).returncode, 0)
