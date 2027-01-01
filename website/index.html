@@ -35,7 +35,7 @@
     <section class="hero shell" id="top">
       <div class="hero-copy">
         <h1>Write compact.<br><span>Build native.</span></h1>
-        <p class="hero-lede">LLIR is a statically typed systems language for agents and engineers. Write compact <code>.llir</code> or human-readable <code>.llh</code>, convert losslessly with <code>llirc convert</code>, and compile through C11 to standalone Windows and Linux binaries.</p>
+        <p class="hero-lede">LLIR is a statically typed language and native compiler. Write compact <code>.llir</code> or readable <code>.llh</code>, then compile through C11 to Windows or Linux programs.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="get-started.html">Get started →</a>
           <a class="button button-outline" href="downloads.html">Downloads &amp; Skill ↓</a>
@@ -136,7 +136,7 @@ fn main() -> Int {
       <div class="shell">
         <div class="section-split">
           <h2>What ships in v1.0<br>and what is still maturing.</h2>
-          <p class="section-lead">LLIR v1.0.0 is a working native compiler and modular C runtime. Planned platform milestones are labeled clearly.</p>
+          <p class="section-lead">LLIR Core v1.0.1-rc.1 is an unsigned prerelease for Windows and Linux x86-64. The earlier v1.0.0 stable release remains available.</p>
         </div>
 
         <div class="ruled-list">
@@ -152,12 +152,12 @@ fn main() -> Int {
           </div>
           <div class="ruled-row">
             <h3>Desktop UI &amp; GPU</h3>
-            <p>Win32/ncurses widgets, SDL3 rendering adapter, and OpenCL 1.2 compute with AVX/CPU fallback.</p>
+            <p>Desktop UI, SDL3 rendering, and OpenCL are experimental with limited device and workload coverage.</p>
             <span class="status-pill status-early">Early</span>
           </div>
           <div class="ruled-row">
             <h3>Web Framework &amp; Android</h3>
-            <p>W1–W5 provide HTTP helpers, progressive enhancement, and starter apps. Android has an ABI v2 and a working experimental template with partial platform bridges.</p>
+            <p>W1–W5 provide HTTP helpers, progressive enhancement, and starter apps. Live web service deployment needs separate external TLS and recovery qualification. Android ABI v2 and the template remain experimental.</p>
             <span class="status-pill status-early">Early</span>
           </div>
         </div>
@@ -215,7 +215,7 @@ fn main() -> Int {
       <div class="shell section-split">
         <div>
           <h2>Start building or<br>install the agent skill.</h2>
-          <p class="section-lead" style="margin-top: 14px;">Download the v1.0.0 compiler, grab the offline reference bundle, or drop <code>SKILL.md</code> into your coding agent.</p>
+      <p class="section-lead" style="margin-top: 14px;">Download the unsigned v1.0.1-rc.1 compiler, read the offline reference, or add <code>SKILL.md</code> to your coding agent.</p>
         </div>
         <div class="hero-actions" style="margin-top: 8px;">
           <a class="button button-lime" href="get-started.html">Follow quick start →</a>
@@ -250,7 +250,7 @@ fn main() -> Int {
       </div>
       <div class="footer-bottom">
         <span>LLIR · MIT License</span>
-        <span>Compiler v1.0.0 · Dual-Source .llir/.llh</span>
+        <span>Core v1.0.1-rc.1 · Unsigned prerelease · .llir/.llh</span>
       </div>
     </div>
   </footer>

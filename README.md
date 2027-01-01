@@ -1,66 +1,74 @@
 # LLIR
 
-[Next release plan](docs/strategy/LLIR_NEXT.md) · [Language comparison](docs/strategy/COMPARISON.md) · [Open gates](docs/strategy/GATES.csv)
+LLIR is a statically typed language and native compiler. It accepts compact `.llir` files and readable `.llh` files, checks capabilities and types, then emits C11 and invokes a system C compiler to build a native program.
 
-![LLIR logo](assets/llir-logo.svg)
+## Current release
 
-LLIR is a statically typed programming language with compact, prefix-style syntax. Its Rust compiler translates `.llir` programs to C11 and invokes a native C toolchain, producing Windows or Linux executables. The project includes a C runtime for HTTP services, files, SQLite, JSON, WebSockets, and other system features.
+The current candidate is **LLIR Core v1.0.1-rc.1**, an unsigned prerelease for Windows and Linux x86-64. The prior stable v1.0.0 release remains available. Checksums and an SBOM accompany the prerelease archives. Checksums detect changed files but do not authenticate an unsigned publisher.
 
-LLIR v1.0.0 is the first stable release. LLIR is a language and runtime, not a full web framework. See [ABOUT.md](ABOUT.md) for the architecture, source map, security model, research references, and measured performance comparisons.
+Core means the language, compiler, standard library, and native runtime. Desktop UI, Android, GPU/OpenCL, and external FFI adapters remain experimental. The ownership checker is advisory. The compiler prerelease does not qualify a deployed web service for production.
 
-## Try LLIR
+- [Download v1.0.1-rc.1](https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.1-rc.1)
+- [Stable v1.0.0](https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.0)
+- [Release readiness tracker](docs/LLIR_EXECUTION_BACKLOG.csv)
+- [Open ecosystem work](docs/LLIR_ECOSYSTEM_BACKLOG.csv)
 
-To build LLIR from source, install Rust/Cargo. To compile LLIR programs to native executables, install a C compiler (`gcc` on Linux or Clang from llvm-mingw on Windows).
+## Get started
 
-You can also install a prebuilt compiler from a platform release archive; Rust/Cargo is not required for that. The compiler is installed under `~/.local/bin` on Linux or `%USERPROFILE%\.local\bin` on Windows. Add that directory to your `PATH` if needed. See the [release installation notes](docs/releases/v1.0.0-release-notes.md).
+### Install a prebuilt compiler
 
-Build the compiler from source with:
+Download the Windows ZIP or Linux tarball from the [release page](https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.1-rc.1). Verify its matching SHA-256 file, extract it, and run the included installer. Linux needs GCC, and Windows needs Clang from llvm-mingw, to link programs you compile. The prebuilt `llirc` itself does not require Rust.
 
-```sh
-cargo build --release --bin llirc
-```
+### Compile a program
 
-Save this as `hello.llir`:
+Create `hello.llir`:
 
 ```llir
 (P "Hello from LLIR")
 ```
 
-Run it through Cargo:
+Check it and build a native executable:
 
 ```sh
-cargo run --release -p llirc -- run hello.llir
+llirc check hello.llir
+llirc hello.llir -o hello
 ```
 
-Use `llirc inspect --ast hello.llir` to inspect the parsed program after import resolution. It prints one top-level expression per line without type checking, linking, or executing the program. The debug format may change between releases.
+Run `./hello` on Linux or `hello.exe` on Windows. You can also use readable `.llh` source:
 
-Compile a native executable:
+```llh
+fn main() -> Int {
+    print("Hello from LLIR");
+}
+```
+
+Use `llirc convert hello.llir --to human -o hello.llh` to convert between formats. Both formats use the same compiler and can be converted losslessly.
+
+## Capabilities and security
+
+Programs request runtime features through `--cap`, for example `--cap=fs,sqlite`. `--cap=none` disables optional capabilities. The compiler checks requested capabilities, and filesystem operations can be confined with `--fs-root`. Native code uses the platform C runtime and linked system libraries. LLIR does not claim language-wide memory safety.
+
+## Build and test LLIR
+
+To build the compiler from source, install Rust and Cargo. Native program tests also need the platform C toolchain and required system libraries.
 
 ```sh
-cargo run --release -p llirc -- hello.llir -o hello
+cargo build --release --bin llirc
+cargo test --workspace -- --test-threads=4
 ```
 
-For native HTTP services, filesystem capabilities, or standalone C emission, read the [technical guide](docs/LLIR_TECHNICAL_GUIDE.md) and browse [`examples/`](examples/).
-
-## Build and test
-
-```sh
-cargo build --release --workspace
-cargo test --workspace
-```
-
-Windows and Linux are the primary tested targets. Some features link to system libraries; see the runtime and platform notes in [ABOUT.md](ABOUT.md).
-
-GPU/OpenCL support is experimental. Device and workload coverage is limited. See the [GPU profile](docs/performance/GPU_RTX3050_PROFILE_2026-12-20.md) for measured results.
+The release workflow runs checks on Windows and Ubuntu, then builds and smoke-tests platform archives. See [CI and release workflow](.github/workflows/ci.yml).
 
 ## Documentation
 
-- [Project overview, architecture, source tree, security model, research and benchmarks](ABOUT.md)
-- [Full technical guide, parser/runtime limits, pipelining and library strategy](docs/LLIR_TECHNICAL_GUIDE.md)
-- [Documentation index](docs/README.md)
-- [Performance research and code audit](docs/performance/llir-performance-research-2026-12-03.md)
-- [Windows IOCP/Rust/Go/Node comparison](docs/performance/windows-iocp-comparison-2026-12-03.md)
-- [Security and memory audit](docs/security-and-memory-audit.md)
-- [Web framework background](docs/llir-web-framework-background.md)
+- [Getting started and language reference](docs/README.md)
+- [Technical guide](docs/LLIR_TECHNICAL_GUIDE.md)
+- [Architecture and project overview](ABOUT.md)
+- [Offline documentation bundle](website/llir-docs-bundle.md)
+- [LLIR coding agent skill](website/llir-skill.md)
+- [Examples](examples/)
+- [Website source](website/index.html)
 
-Performance figures describe the named test programs, host, client, and workload. They are not claims that LLIR is faster than Rust, Go, or Node in general.
+## Project status
+
+Windows and Ubuntu 24.04 x86-64 are the verified core targets. Web and Discord libraries are available for application development, while production service deployment still requires its own external TLS, recovery, and operations qualification. See the release tracker for current gates and evidence.
