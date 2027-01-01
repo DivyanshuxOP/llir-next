@@ -10,6 +10,8 @@ Core means the language, compiler, standard library, and native runtime. Desktop
 
 - [Download v1.0.1-rc.1](https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.1-rc.1)
 - [Stable v1.0.0](https://github.com/DivyanshuxOP/llir-next/releases/tag/v1.0.0)
+- [Project website](https://divyanshuxop.github.io/llir-next/)
+- [What is published and what remains open](docs/release/CURRENT_STATUS.md)
 - [Release readiness tracker](docs/LLIR_EXECUTION_BACKLOG.csv)
 - [Open ecosystem work](docs/LLIR_ECOSYSTEM_BACKLOG.csv)
 

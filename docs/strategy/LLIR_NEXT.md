@@ -12,7 +12,7 @@ The queue links 19 Proposed items to their release decisions. X5 is the only Pla
 
 D2 and DEV04 met the [frozen v2 benchmark](../audit/d2-antigravity-v2-skill-full.md) target. LLIR passed 88/90 attempts and solved 30/30 tasks in at least two trials each. LLH passed 87/90 and solved 29/30. All five compiler failures passed [separate targeted retests](../audit/d2-antigravity-v2-five-retest.md) with the updated skill and a newer CLI. The full score remains 175/180. DEV08 still requires a fresh held-out set and matched control.
 
-The owner approved **unsigned RC2** and waived the two friends’ reports and the seven-day two-user pilot (REL07). These exceptions apply to RC2 only. Label both archives unsigned and preserve checksums, dependency inventory, licenses and provenance. Replacing bytes invalidates digest-specific evidence.
+The owner approved **unsigned RC2** and waived the two friends’ reports and the seven-day two-user pilot (REL07). These exceptions apply to this candidate only. See [the published Core prerelease and open qualification work](../release/CURRENT_STATUS.md). Label both archives unsigned and preserve checksums, dependency inventory, licenses and provenance. Replacing bytes invalidates digest-specific evidence.
 
 In the queue, Needs lists prerequisite engineering tasks. Related release gates lists decisions that consume the evidence. Overlap refers to L1–L5 below and identifies opportunities to share work. It adds no prerequisites. Review rows can still have unmet dependencies, including AND04 after AND03 and DEV05–07 after DEV04. Recheck these before relying on them.
 
