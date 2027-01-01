@@ -42,21 +42,15 @@
     (Do
         (P "ERROR: SQLite pragma setup failed\n")
         (Ret 1)))
-(ErrClr)
-(SQLExec web_db "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
-(If (> (Len (Err)) 0)
-    (Do
-        (P "ERROR: SQLite schema initialization failed\n")
-        (Ret 1)))
-(ErrClr)
-(SQLExec web_db "CREATE TABLE IF NOT EXISTS issue_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-(SQLExec web_db "INSERT OR IGNORE INTO issue_meta (key, value) VALUES ('total', (SELECT COUNT(*) FROM issues))")
-(SQLExec web_db "CREATE TRIGGER IF NOT EXISTS trg_issues_inc AFTER INSERT ON issues BEGIN UPDATE issue_meta SET value = value + 1 WHERE key = 'total'; END")
-(SQLExec web_db "CREATE TRIGGER IF NOT EXISTS trg_issues_dec AFTER DELETE ON issues BEGIN UPDATE issue_meta SET value = value - 1 WHERE key = 'total'; END")
-(If (> (Len (Err)) 0)
-    (Do
-        (P "ERROR: SQLite issue_meta trigger initialization failed\n")
-        (Ret 1)))
+; Supported writes use INSERT, UPDATE and DELETE. INSERT OR REPLACE is unsupported
+; because SQLite may suppress its implicit DELETE trigger.
+(Fn init_issue_schema ((tx Int)) -> Result
+    (Try (Call db_tx_exec tx "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')"))
+    (Try (Call db_tx_exec tx "CREATE TABLE IF NOT EXISTS issue_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"))
+    (Try (Call db_tx_exec tx "INSERT OR IGNORE INTO issue_meta (key, value) VALUES ('total', (SELECT COUNT(*) FROM issues))"))
+    (Try (Call db_tx_exec tx "CREATE TRIGGER IF NOT EXISTS trg_issues_inc AFTER INSERT ON issues BEGIN UPDATE issue_meta SET value = value + 1 WHERE key = 'total'; END"))
+    (Try (Call db_tx_exec tx "CREATE TRIGGER IF NOT EXISTS trg_issues_dec AFTER DELETE ON issues BEGIN UPDATE issue_meta SET value = value - 1 WHERE key = 'total'; END"))
+    (Ret (Ok 1)))
 
 (Set begin_res (Call db_tx_begin web_db))
 (If (Not (IsOk begin_res))
