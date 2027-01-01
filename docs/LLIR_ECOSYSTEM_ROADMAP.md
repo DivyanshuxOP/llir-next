@@ -1,12 +1,14 @@
 # LLIR ecosystem roadmap
 
+[Next release plan](strategy/LLIR_NEXT.md) · [Language comparison](strategy/COMPARISON.md) · [Open gates](strategy/GATES.csv)
+
 **Recommended first release** — Ship a verified native compiler and CLI package for Windows and Linux x86_64. Qualify the single-node web stack separately. Develop desktop as the next complete application experience. Keep device, bot, compute and research releases independent so one unavailable platform cannot stall the rest.
 
 [Sortable engineering backlog](LLIR_ECOSYSTEM_BACKLOG.csv) · [Existing release tracker](LLIR_EXECUTION_BACKLOG.csv) · [Production gates](LLIR_PRODUCTION_GAMEPLAN.md) · [Product direction](LLIR_PRODUCT_ROADMAP.md) · [Maturity rubric](LLIR_5_OF_5_PROGRAM.md)
 
 ## What is already built
 
-Planning snapshot based on local commit `9fbf723` and the working tree. The release tracker records **29 Review, 3 Planned, 0 Passed**. Review means some evidence exists. The old tracker remains authoritative for its 32 decisions. The 160 rows below break down unfinished work and proposed extensions. They overlap those decisions and should never be added together as 192 independent features. Reuse verified work by linking matching evidence, including the exact revision. Never reimplement a working feature simply to close a row.
+The current release tracker records **30 Review, 2 Planned, 0 Passed**. Earlier evidence below describes the indicated revisions. Review means some evidence exists. The old tracker remains authoritative for its 32 decisions. The 160 rows below break down unfinished work and proposed extensions. They overlap those decisions and should never be added together as 192 independent features. Reuse verified work by linking matching evidence, including the exact revision. Never reimplement a working feature simply to close a row.
 
 | Existing evidence | Remaining decision |
 |---|---|

@@ -65,6 +65,67 @@ def build_schedule(seed: int = 20261219) -> list[dict]:
     return schedule
 
 
+def identity_digest(value) -> str:
+    """Hash canonical JSON without recording task contents or configuration."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def evaluation_identity(schedule: list[dict], model: str, max_repairs: int,
+                        seed: int, endpoint: str) -> dict:
+    """Bind resume to the actual task, prompts, configuration and local harness."""
+    from f9_task_corpus import TOKENIZER_NAME
+    from urllib.parse import urlsplit
+    url = urlsplit(endpoint)
+    if url.username or url.password or url.query or url.fragment:
+        raise ValueError("D2_API_BASE must not contain credentials, query or fragment")
+    def file_digest(path):
+        h = hashlib.sha256()
+        with Path(path).open("rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(block)
+        return h.hexdigest()
+    corpus = Path(__file__).with_name("f9_task_corpus.py")
+    return {
+        "version": 1,
+        "model": model,
+        "config_sha256": identity_digest({
+            "seed": seed, "max_repairs": max_repairs, "temperature": 0,
+            "endpoint": endpoint.rstrip("/"), "tokenizer": TOKENIZER_NAME,
+            "system_prompt": SYSTEM_PROMPT, "task_specs": TASK_SPECS,
+            "schedule": schedule,
+        }),
+        "harness_sha256": identity_digest({
+            "runner": file_digest(__file__), "corpus": file_digest(corpus),
+            "compiler": file_digest(LLIRC),
+        }),
+    }
+
+
+def load_completed(path: Path, schedule: list[dict], identity: dict) -> dict[str, dict]:
+    """Reject stale, malformed or duplicate records before appending anything."""
+    expected = {a["attempt_id"]: a for a in schedule}
+    completed = {}
+    if not path.exists():
+        return completed
+    with path.open(encoding="utf-8") as f:
+        for line_no, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                aid = rec["attempt_id"]
+                task = expected[aid]
+                if (aid in completed or rec.get("evaluation_identity") != identity
+                        or rec.get("model") != identity["model"]
+                        or any(rec.get(k) != task[k] for k in ("task", "category", "format", "trial"))):
+                    raise ValueError
+                completed[aid] = rec
+            except (ValueError, TypeError, KeyError):
+                raise ValueError(f"invalid or incompatible saved attempt at line {line_no}") from None
+    return completed
+
+
 def call_chat_api(base_url: str, api_key: str, model: str, messages: list[dict], timeout: int = 60) -> dict:
     url = base_url.rstrip("/") + "/chat/completions"
     payload = {
@@ -310,6 +371,13 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=20261219)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
+    if args.max_repairs < 0:
+        ap.error("--max-repairs must be nonnegative")
+
+    if args.verify_all_oracles:
+        rc, report = verify_all_oracles()
+        print(json.dumps(report, indent=2))
+        return rc
 
     if args.verify_all_oracles:
         rc, report = verify_all_oracles()
@@ -416,13 +484,15 @@ def main() -> int:
         return 2
 
     out_path = Path(args.out_jsonl)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    completed: dict[str, dict] = {}
-    if args.resume and out_path.is_file():
-        for line in out_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rec = json.loads(line)
-                completed[rec["attempt_id"]] = rec
+    try:
+        identity = evaluation_identity(schedule, model, args.max_repairs, args.seed, base_url)
+        if not args.resume and out_path.exists() and out_path.stat().st_size:
+            raise ValueError("output already contains attempts; use --resume or a new output")
+        completed = load_completed(out_path, schedule, identity) if args.resume else {}
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     with tempfile.TemporaryDirectory(prefix="llir_d2_live_") as tmp, out_path.open("a", encoding="utf-8") as log_fh:
         tmp_dir = Path(tmp)
@@ -463,6 +533,7 @@ def main() -> int:
                 "format": attempt["format"],
                 "trial": attempt["trial"],
                 "model": model,
+                "evaluation_identity": identity,
                 "system_prompt_sha256_prefix": prompt_hash,
                 "repairs": repairs,
                 "first_pass": grade["passed"] and repairs == 0,
@@ -480,6 +551,7 @@ def main() -> int:
 
     summary = summarize(list(completed.values()))
     summary["model"] = model
+    summary["evaluation_identity"] = identity
     summary["system_prompt_sha256_prefix"] = prompt_hash
     summary_path = Path(args.summary_out)
     summary_path.parent.mkdir(parents=True, exist_ok=True)

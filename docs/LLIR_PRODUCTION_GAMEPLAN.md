@@ -1,5 +1,7 @@
 # LLIR production roadmap and execution backlog
 
+[Next release plan](strategy/LLIR_NEXT.md) · [Language comparison](strategy/COMPARISON.md) · [Open gates](strategy/GATES.csv)
+
 **Decision proposed for the next release** — Qualify the Windows and Linux x86_64 compiler, installed CLI and standard modules first. Qualify the single-node web starter independently on a named host. Keep Discord, desktop, GPU and Android decisions separate. A failed shared runtime check blocks every consumer using that path.
 
 The first useful release should let someone install LLIR on a blank machine, edit either syntax, ship a file-processing CLI, and upgrade or revert it without a source checkout. The second should let an operator run and recover a SQLite-backed web service under a documented load. Preserve C11, the two source formats and optional native adapters through both releases.

@@ -359,6 +359,9 @@ fn test_issue_tracker_reference_app_e2e() {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let bin = abs_out.join(format!("issue_tracker{ext}"));
     let db_path = abs_out.join("issues.db");
+    let css_src = root.join("examples/issue_tracker/public/style.css");
+    fs::create_dir(abs_out.join("public")).unwrap();
+    fs::copy(&css_src, abs_out.join("public/style.css")).unwrap();
 
     assert!(Command::new(llirc)
         .args([
@@ -426,8 +429,21 @@ fn test_issue_tracker_reference_app_e2e() {
         "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
     );
     assert!(metrics.contains("issue_tracker_total 1"), "{metrics}");
+    let css = send_http(
+        port,
+        "GET /static/style.css HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
 
     let _ = child.kill();
     let _ = child.wait();
     let _ = fs::remove_dir_all(&out_dir);
+    let (headers, body) = css.split_once("\r\n\r\n").unwrap();
+    assert!(headers.contains("HTTP/1.1 200"), "{headers}");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("content-type: text/css"),
+        "{headers}"
+    );
+    assert_eq!(body, fs::read_to_string(css_src).unwrap());
 }

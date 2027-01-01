@@ -1,5 +1,7 @@
 # LLIR Performance, Memory, and Ecosystem Roadmap
 
+[Next release plan](strategy/LLIR_NEXT.md) · [Language comparison](strategy/COMPARISON.md) · [Open gates](strategy/GATES.csv)
+
 **Scope:** next engineering cycle after LLIR `1.0.0`  
 **Status:** proposed work plan; performance targets below are goals, not measured results  
 **Last reviewed:** 2026-12-19

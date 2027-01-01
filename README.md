@@ -1,5 +1,7 @@
 # LLIR
 
+[Next release plan](docs/strategy/LLIR_NEXT.md) · [Language comparison](docs/strategy/COMPARISON.md) · [Open gates](docs/strategy/GATES.csv)
+
 ![LLIR logo](assets/llir-logo.svg)
 
 LLIR is a statically typed programming language with compact, prefix-style syntax. Its Rust compiler translates `.llir` programs to C11 and invokes a native C toolchain, producing Windows or Linux executables. The project includes a C runtime for HTTP services, files, SQLite, JSON, WebSockets, and other system features.
@@ -48,6 +50,8 @@ cargo test --workspace
 ```
 
 Windows and Linux are the primary tested targets. Some features link to system libraries; see the runtime and platform notes in [ABOUT.md](ABOUT.md).
+
+GPU/OpenCL support is experimental. Device and workload coverage is limited. See the [GPU profile](docs/performance/GPU_RTX3050_PROFILE_2026-12-20.md) for measured results.
 
 ## Documentation
 

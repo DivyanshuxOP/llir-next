@@ -58,6 +58,19 @@
         (P "ERROR: SQLite issue_meta trigger initialization failed\n")
         (Ret 1)))
 
+(Set begin_res (Call db_tx_begin web_db))
+(If (Not (IsOk begin_res))
+    (Do (P "ERROR: SQLite migration begin failed\n") (Ret 1)))
+(Set migration_tx (Int (ResultValue begin_res)))
+(Set init_res (Call init_issue_schema migration_tx))
+(If (Not (IsOk init_res))
+    (Do
+        (Set rollback_res (Call db_tx_rollback migration_tx))
+        (P "ERROR: SQLite issue schema initialization failed\n")
+        (Ret 1)))
+(Set commit_res (Call db_tx_commit migration_tx))
+(If (Not (IsOk commit_res))
+    (Do (P "ERROR: SQLite migration commit failed\n") (Ret 1)))
 (Fn render_issues ((db_path Str) (csrf_tok Str)) -> Str
     (Set rows (Call db_query_rows db_path "SELECT id, title, status FROM issues ORDER BY id DESC LIMIT 50"))
     (Set n (VLen rows))

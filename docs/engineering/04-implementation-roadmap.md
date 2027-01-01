@@ -1,12 +1,14 @@
 # 4. Implementation roadmap from current tree to release
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 Use the [160-task CSV](../LLIR_ECOSYSTEM_BACKLOG.csv) for individual changes and the [32-gate CSV](../LLIR_EXECUTION_BACKLOG.csv) for release decisions. The [ecosystem plan](../LLIR_ECOSYSTEM_ROADMAP.md) defines internal dependencies. Related release IDs indicate which decisions consume the evidence. They do not make every extension a prerequisite for the compiler.
 
 ## First review meeting
 
 1. Choose a release lead, a runtime owner, an operator and an independent reviewer. One person may own several areas. A change author cannot supply their own independent approval.
 2. Freeze the source candidate. Keep the scratch directory, private state and unrelated benchmark edits outside the manifest. Explicitly identify whether local installer and CI changes are included. Record the actual source digest, compiler hashes and target matrix.
-3. Validate both CSV headers, row widths, unique IDs, dependency existence and cycles. Correct the three field-count discrepancies described in [guide 1](01-research-and-decisions.md) before importing results into another system. Preserve the prior text in a reviewed diff.
+3. Validate both CSV headers, row widths, unique IDs, dependency existence and cycles. Run `python scripts/check_strategy.py` to validate the action queue against both ledgers. Preserve the prior text in a reviewed diff.
 4. Separate outstanding work into local changes, lab work, hosted CI, operator actions and independent decisions. Book equipment and reviewers while implementation proceeds. Record what was requested and when to check again.
 5. For every Review row, compare each clause of Acceptance evidence against the actual artifact. A task number alone is insufficient if another person cannot retrieve the run. Split mixed verdicts into proven and open clauses in Decision.
 

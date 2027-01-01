@@ -176,6 +176,7 @@ fn test_discord_rest_webhook_and_gateway_bot_e2e() {
             reader.read_line(&mut req_line).unwrap();
             let mut content_len = 0usize;
             let mut auth_ok = false;
+            let mut agent_ok = false;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
@@ -188,7 +189,12 @@ fn test_discord_rest_webhook_and_gateway_bot_e2e() {
                 if lower.starts_with("authorization: bot test-bot-token") {
                     auth_ok = true;
                 }
+                if lower.starts_with("user-agent:") {
+                    agent_ok = line.trim().split_once(':').unwrap().1.trim()
+                        == "DiscordBot (https://github.com/DivyanshuxOP/llir-next, 1.0)";
+                }
             }
+            assert!(agent_ok, "missing DiscordBot User-Agent");
             let mut body = vec![0u8; content_len];
             if content_len > 0 {
                 reader.read_exact(&mut body).unwrap();
@@ -1215,7 +1221,7 @@ fn test_discord_gateway_step_action_and_cached_headers() {
     (Set h1 (Call discord_headers client))
     (Set h2 (Call discord_headers client))
     (If (Not (EqS (Str (MGet h1 "Authorization")) "Bot tok_opt")) (Ret 1))
-    (If (Not (EqS (Str (MGet h2 "User-Agent")) "LLIR-Discord/1.0")) (Ret 2))
+    (If (Not (EqS (Str (MGet h2 "User-Agent")) "DiscordBot (https://github.com/DivyanshuxOP/llir-next, 1.0)")) (Ret 2))
 
     (Set st (Call discord_gateway_state_new "tok_opt" 512 "wss://gw.test"))
     (If (Not (EqS (Call discord_gateway_step_action st 1000 "{\"op\":10,\"d\":{\"heartbeat_interval\":40000}}") "identify")) (Ret 3))

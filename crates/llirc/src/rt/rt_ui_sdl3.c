@@ -10,6 +10,7 @@
 #define LLIR_SDL_INIT_VIDEO  0x00000020u
 #define LLIR_SDL_EVENT_QUIT  0x100u
 #define LLIR_SDL_EVENT_WINDOW_CLOSE_REQUESTED 0x210u
+#define LLIR_SDL_FRAME_BUCKETS 1001
 
 typedef struct LlirSdlFRect {
     float x;
@@ -49,6 +50,7 @@ typedef struct LlirSdlCtx {
     uint64_t frame_count;
     uint64_t first_frame_ns;
     uint64_t last_frame_ns;
+    uint64_t* frame_histogram;
     uint32_t (*sdl_was_init)(uint32_t flags);
     bool (*sdl_init)(uint32_t flags);
     void* (*sdl_create_window)(const char* title, int w, int h, uint64_t flags);
@@ -325,8 +327,10 @@ LLIR_FN LlirVal llir_sdl_open(const char* title, int width, int height) {
         const char* rname = ctx->sdl_get_renderer_name ? ctx->sdl_get_renderer_name(ctx->ren) : "unknown";
         printf("[SDL3_RENDERER:%s]\n", rname ? rname : "unknown");
     }
+    const char* profile = getenv("LLIR_SDL3_FRAME_PROFILE");
+    if (profile && strcmp(profile, "1") == 0)
+        ctx->frame_histogram = (uint64_t*)calloc(LLIR_SDL_FRAME_BUCKETS, sizeof(uint64_t));
     llir_sdl_unlock();
-
     LlirVal v = { .tag = LLIR_VAL_SDL_WIN, .i = packed };
     return llir_result_ok(v);
 }
@@ -486,7 +490,15 @@ LLIR_FN int llir_sdl_present(LlirVal handle) {
     }
     llir_sdl_flush_batch(ctx);
     int ok = ctx->sdl_render_present(ctx->ren) ? 1 : 0;
-    ctx->last_frame_ns = llir_sdl_now_ns();
+    uint64_t now = llir_sdl_now_ns();
+    if (ctx->frame_histogram && ctx->frame_count && now >= ctx->last_frame_ns) {
+        uint64_t delta = now - ctx->last_frame_ns;
+        /* Upper bounds in 0.1 ms units. Last bucket contains intervals over 100 ms. */
+        uint64_t bucket = delta / 100000u + (delta % 100000u != 0);
+        if (bucket >= LLIR_SDL_FRAME_BUCKETS) bucket = LLIR_SDL_FRAME_BUCKETS - 1;
+        ctx->frame_histogram[bucket]++;
+    }
+    ctx->last_frame_ns = now;
     ctx->frame_count++;
     ctx->edit_count = 0;
     if (ctx->wheel >= 1 || ctx->wheel <= -1) ctx->wheel = 0;
@@ -526,6 +538,21 @@ LLIR_FN int llir_sdl_close(LlirVal handle) {
                (unsigned long long)ctx->frame_count, loop_ms, avg_frame_ms, fps);
     }
 
+    if (ctx->frame_histogram) {
+        uint64_t total = 0, cumulative = 0;
+        double p95 = -1, p99 = -1;
+        for (int i = 0; i < LLIR_SDL_FRAME_BUCKETS; ++i) total += ctx->frame_histogram[i];
+        for (int i = 0; i < LLIR_SDL_FRAME_BUCKETS; ++i) {
+            cumulative += ctx->frame_histogram[i];
+            if (total && p95 < 0 && cumulative >= (total * 95 + 99) / 100)
+                p95 = i == LLIR_SDL_FRAME_BUCKETS - 1 ? -2 : i / 10.0;
+            if (total && p99 < 0 && cumulative >= (total * 99 + 99) / 100)
+                p99 = i == LLIR_SDL_FRAME_BUCKETS - 1 ? -2 : i / 10.0;
+        }
+        printf("[SDL3_FRAME_PROFILE samples=%llu p95_upper_ms=%.1f p99_upper_ms=%.1f]\n",
+               (unsigned long long)total, p95, p99);
+        free(ctx->frame_histogram);
+    }
     if (ctx->ren && ctx->sdl_destroy_renderer) ctx->sdl_destroy_renderer(ctx->ren);
     if (ctx->win && ctx->sdl_destroy_window) ctx->sdl_destroy_window(ctx->win);
     int video_shutdown = remaining == 0 ? llir_sdl_shutdown_owned_video_if_idle() : 0;

@@ -68,7 +68,7 @@
     (Ret (M
         "Authorization" (Cat "Bot " token)
         "Content-Type" "application/json"
-        "User-Agent" "LLIR-Discord/1.0")))
+        "User-Agent" "DiscordBot (https://github.com/DivyanshuxOP/llir-next, 1.0)")))
 
 (Fn discord_client_with_base ((token Str) (base_url Str)) -> Dyn
     (Ret (M
@@ -478,7 +478,7 @@
     (Set payload (If (> (Len username) 0)
         (M "content" content "username" username "allowed_mentions" (Call discord_no_mentions))
         (M "content" content "allowed_mentions" (Call discord_no_mentions))))
-    (Set hdrs (M "Content-Type" "application/json" "User-Agent" "LLIR-Discord/1.0"))
+    (Set hdrs (M "Content-Type" "application/json" "User-Agent" "DiscordBot (https://github.com/DivyanshuxOP/llir-next, 1.0)"))
     (Set resp (Http "POST" webhook_url (JEnc payload) hdrs))
     (Set st (HttpStatus))
     (If (And (>= st 200) (< st 300))

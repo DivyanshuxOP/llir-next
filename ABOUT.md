@@ -12,7 +12,7 @@ Read the [architecture map](docs/ARCHITECTURE.md) for module ownership and build
 
 - **A small, explicit language surface.** Expressions and statements are forms such as `(Set count 3)`, `(If condition ...)`, and `(Call handler request)`. Types are inferred from expressions and function signatures.
 - **Native compilation.** `llirc` emits C11, then builds a native program with the system C toolchain. It can also emit standalone C with `-c`.
-- **System and service operations.** The runtime includes HTTP/1.1 `Serve` and `ServeTLS`, routing, request metadata, filesystem operations, SQLite, HTTP clients, WebSockets, JSON, CSV, regular expressions, hashing, and optional GPU and native UI support.
+- **System and service operations.** The runtime includes HTTP/1.1 `Serve` and `ServeTLS`, routing, request metadata, filesystem operations, SQLite, HTTP clients, WebSockets, JSON, CSV, regular expressions, hashing, and optional native UI support. GPU/OpenCL support is experimental, with limited device and workload coverage.
 - **Explicit capability selection.** `--cap=...` enables or restricts language operations at compile time. `--fs-root=...` confines supported filesystem opcodes to a configured root. These controls reduce access through LLIR features; they are not an operating-system sandbox for arbitrary native code.
 - **Request-scoped memory management.** HTTP handlers use request arenas for eligible temporary allocations. The runtime is implemented in C, so LLIR should not be described as formally memory-safe; pointer lifetime and native runtime correctness still matter.
 

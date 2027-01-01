@@ -16,6 +16,17 @@ val generateLlirModule by tasks.registering(Exec::class) {
     val configuredBin = (project.findProperty("llircBin") as String?)
         ?: System.getenv("LLIRC_BIN")
         ?: "llirc"
+    val executableName = if (System.getProperty("os.name").startsWith("Windows") &&
+        !configuredBin.endsWith(".exe", ignoreCase = true)) "$configuredBin.exe" else configuredBin
+    val explicitPath = File(executableName).isAbsolute ||
+        executableName.contains('/') || executableName.contains('\\')
+    val compiler = (if (explicitPath) listOf(file(executableName)) else
+        (System.getenv("PATH") ?: "").split(File.pathSeparatorChar)
+            .filter { it.isNotBlank() }.map { File(it, executableName) })
+        .firstOrNull { it.isFile && it.canExecute() }?.canonicalFile
+        ?: throw GradleException("LLIR compiler not found: $configuredBin. Set -PllircBin to its absolute path.")
+    inputs.property("llircCommand", compiler.absolutePath)
+    inputs.file(compiler)
 
     doFirst {
         llirGeneratedC.parentFile.mkdirs()
@@ -23,7 +34,7 @@ val generateLlirModule by tasks.registering(Exec::class) {
     }
 
     commandLine(
-        configuredBin,
+        compiler.absolutePath,
         llirSourceFile.absolutePath,
         "-c",
         "--library",

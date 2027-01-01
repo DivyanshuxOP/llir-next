@@ -1,5 +1,7 @@
 # 2. System architecture and ownership
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 Use this chapter to determine which interfaces a change can affect. The [source architecture map](../ARCHITECTURE.md) gives additional file-level detail. Solid connections below describe existing paths. Sections marked proposed describe future boundaries.
 
 ## Build and execution paths

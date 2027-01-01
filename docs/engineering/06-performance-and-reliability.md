@@ -1,5 +1,7 @@
 # 6. Performance, memory and reliability experiments
 
+[Next release plan](../strategy/LLIR_NEXT.md) · [Language comparison](../strategy/COMPARISON.md) · [Open gates](../strategy/GATES.csv)
+
 A useful result explains which build performed which work, what it cost and how often it failed. A fast response with a wrong body is a failed request. Keep the [measurement ledger](../performance/MEASUREMENT_LEDGER_2026-12-20.md) as historical context. Store new raw samples under a distinct candidate identifier.
 
 ## Reproduce before optimizing

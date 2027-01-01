@@ -1,9 +1,15 @@
 # LLIR Web & Discord Release Readiness Matrix (Step 12)
 
+[Next release plan](strategy/LLIR_NEXT.md) · [Language comparison](strategy/COMPARISON.md) · [Open gates](strategy/GATES.csv)
+
 **Date:** 2026-12-11  
 **Scope:** Single-node SSR/HTMX web backend (`std/web/`, `examples/web_starter/`, `examples/web_htmx_starter/`) and single-shard Discord REST/Gateway client (`std/discord.llir`, `examples/discord_bot.llir`).
 
 > **Current decision: Verified local implementation; operator-owned live checks pending before production sign-off.** All local code, security, benchmark, and staging-exercise gates below are verified on Windows 11 and WSL2 Ubuntu. The previously exposed Discord bot token has been rotated (operator-confirmed). External TLS reverse-proxy deployment and a live Discord test-guild smoke test remain operator-owned before production release. See [the follow-up review](PRODUCTION_READINESS_REVIEW_2026-12-11.md).
+
+## A3 qualification update
+
+The [counter candidate report](audit/a3/counter-155bc63.md) records a passing five-minute steady and 30-minute peak TLS workload on the isolated same-host setup. The later transactional startup fix has [short smoke evidence](audit/a3/migration-smoke.txt) only. The [machine grade](audit/a3/counter-grade.json) leaves stage evidence and production acceptance open. External alert receipt, authorized routing and certificate rotation, fresh-host recovery, final artifact qualification and independent W5 approval remain outstanding.
 
 ## 1. Support Matrix
 
@@ -18,6 +24,7 @@
 | Discord Delivery | Single-shard Gateway WebSocket + REST v10 (`https://discord.com/api/v10`) | Local gates verified; live smoke pending |
 | Discord Intents | Least-privilege default (`discord_intents_safe`); `MESSAGE_CONTENT` opt-in (`DISCORD_ENABLE_CONTENT_INTENT=1`) | Implemented & Verified |
 | Discord Advanced | Multi-shard coordinator, Voice, HTTP Ed25519 interactions | Out of scope (deferred) |
+| GPU / OpenCL | Limited device and workload experiments | Experimental; no general performance or inference support claim |
 
 ## 2. Go / No-Go Checklist
 
